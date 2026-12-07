@@ -33,8 +33,7 @@
 #include "application/uwf/contracts/UwfCapability.h"
 #include "cases/presentation/views/application/ApplicationUiFixture.h"
 #include "cases/presentation/views/application/ApplicationUiTest.h"
-#include "composition/desktop/MainWindowComposition.h"
-#include "composition/desktop/ViewModelComposition.h"
+#include "composition/desktop/DesktopComposition.h"
 #include "domain/uwf/model/UwfModel.h"
 #include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
@@ -51,6 +50,7 @@
 #include "simulation/app/ConfigurationState.h"
 #include "simulation/app/EnhancedMode.h"
 #include "simulation/app/MemoryFileStagingStore.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/ConfigurationFixture.h"
 #include "support/ui/DesktopPlatformFixture.h"
@@ -98,6 +98,15 @@ app::AutomaticCommitSummary automaticSummary(const std::initializer_list<app::Au
 }
 }  // namespace
 
+namespace {
+std::shared_ptr<uwf::compat::Uwf> unavailableSimulatedUwf() {
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  backend->setCapability(uwf::compat::GetBoolean{uwf::compat::BooleanProperty::FilterEnabled},
+                         {uwf::compat::Support::Unsupported, "UWF unavailable in fixture"});
+  return uwf::simulation::makeSimulatedUwf(backend);
+}
+}  // namespace
+
 void ApplicationEnhancedModeTests::enhancedModeHeroAndActionsUseTheirRenderedCenters_data() { enhancedModeInlineGraphicsFollowTheFirstVisibleLine_data(); }
 
 void ApplicationEnhancedModeTests::enhancedModeHeroAndActionsUseTheirRenderedCenters() {
@@ -114,8 +123,8 @@ void ApplicationEnhancedModeTests::enhancedModeHeroAndActionsUseTheirRenderedCen
   ui::ThemeManager::instance().apply(dark ? app::Theme::Dark : app::Theme::Light);
   auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   service->current = uwf::simulation::application::completeEnhancedModeStatus();
-  auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
-  app::EnhancedModeManager manager(service, app::uwfMaintenanceRepository(system), app::UwfCapability::Unavailable);
+  auto system = unavailableSimulatedUwf();
+  auto manager = std::make_shared<app::EnhancedModeManager>(service, app::uwfMaintenanceRepository(system));
   auto model = composition::createViewModelFactory(system, test::localDesktopPorts())->enhancedMode(manager);
   ui::EnhancedModeDialog dialog(model);
   dialog.resize(test::boundedWindowSize(dialog, QSize(width, 690)));
@@ -142,11 +151,11 @@ void ApplicationEnhancedModeTests::enhancedModeHeroAndActionsUseTheirRenderedCen
     if (state == 1) service->current = {};
     if (state == 2) {
       service->current.state = app::EnhancedModeState::Stopped;
-      service->current.running = service->current.preshutdownAccepted = false;
+      service->current.service->runtime.running = service->current.service->runtime.preshutdownAccepted = false;
     }
     if (state == 3) {
       service->current.state = app::EnhancedModeState::RepairRequired;
-      service->current.executableMatches = false;
+      service->current.service->config.executableMatches = false;
     }
     if (state == 4) service->queryFailure = QStringLiteral("Pixel audit query failure");
     model->refreshStatus();
@@ -265,8 +274,8 @@ void ApplicationEnhancedModeTests::enhancedModeInlineGraphicsFollowTheFirstVisib
   ui::ThemeManager::instance().apply(dark ? app::Theme::Dark : app::Theme::Light);
   auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   service->current = uwf::simulation::application::completeEnhancedModeStatus();
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
-  app::EnhancedModeManager manager(service, app::uwfMaintenanceRepository(system), app::UwfCapability::Unavailable);
+  const auto system = unavailableSimulatedUwf();
+  auto manager = std::make_shared<app::EnhancedModeManager>(service, app::uwfMaintenanceRepository(system));
   auto model = composition::createViewModelFactory(system, test::localDesktopPorts())->enhancedMode(manager);
   ui::EnhancedModeDialog dialog(model);
   dialog.resize(test::boundedWindowSize(dialog, QSize(width, 690)));
@@ -400,12 +409,12 @@ void ApplicationEnhancedModeTests::enhancedModeInstallsTheLocalizedServiceDescri
   const auto restoreLanguage = qScopeGuard([previousLanguage] { ui::I18n::instance().setLang(previousLanguage); });
   ui::I18n::instance().setLang(language);
   auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
-  app::EnhancedModeManager manager(service, app::uwfMaintenanceRepository(std::make_shared<uwf::simulation::FakeUwfBackend>()),
-                                   app::UwfCapability::Unavailable);
-  auto model = composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), test::localDesktopPorts())->enhancedMode(manager);
+  auto manager = std::make_shared<app::EnhancedModeManager>(service, app::uwfMaintenanceRepository(unavailableSimulatedUwf()));
+  auto model = composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), test::localDesktopPorts())->enhancedMode(manager);
   model->refreshStatus();
+  QTRY_VERIFY(!model->busy());
   model->applyRequestedState();
-  QTRY_VERIFY(!manager.operationInProgress());
+  QTRY_VERIFY(!manager->operationInProgress());
   QCOMPARE(service->installs, 1);
   QCOMPARE(service->installedDescription, description);
 }
@@ -416,12 +425,12 @@ void ApplicationEnhancedModeTests::enhancedModeUsesPlainChineseForDisabledState(
   ui::I18n::instance().setLang(ui::I18n::Lang::Zh_CN);
   auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   service->current = uwf::simulation::application::completeEnhancedModeStatus();
-  app::EnhancedModeManager manager(service, app::uwfMaintenanceRepository(std::make_shared<uwf::simulation::FakeUwfBackend>()),
-                                   app::UwfCapability::Unavailable);
-  auto model = composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), test::localDesktopPorts())->enhancedMode(manager);
+  auto manager = std::make_shared<app::EnhancedModeManager>(service, app::uwfMaintenanceRepository(unavailableSimulatedUwf()));
+  auto model = composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), test::localDesktopPorts())->enhancedMode(manager);
   model->refreshStatus();
+  QTRY_VERIFY(!model->busy());
   model->applyRequestedState();
-  QTRY_VERIFY(!manager.operationInProgress());
+  QTRY_VERIFY(!manager->operationInProgress());
   QCOMPARE(model->statusText().label, QStringLiteral("已停用"));
   QCOMPARE(model->statusText().startup, QStringLiteral("已禁用"));
   QCOMPARE(model->statusText().action, QStringLiteral("启用增强模式"));
@@ -443,8 +452,8 @@ void ApplicationEnhancedModeTests::enhancedModeDialogUpdatesAutomaticCommitPause
   ui::I18n::instance().setLang(language);
   auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   service->current = uwf::simulation::application::completeEnhancedModeStatus();
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
-  app::EnhancedModeManager manager(service, app::uwfMaintenanceRepository(system), app::UwfCapability::Unavailable);
+  const auto system = unavailableSimulatedUwf();
+  auto manager = std::make_shared<app::EnhancedModeManager>(service, app::uwfMaintenanceRepository(system));
   auto model = composition::createViewModelFactory(system, test::localDesktopPorts())->enhancedMode(manager);
   const auto retained = automaticSummary({Disposition::SkipRetainedOverlay});
   model->setAutomaticCommitSummary(retained);
@@ -557,11 +566,15 @@ void ApplicationEnhancedModeTests::enhancedModePathsShowSelectionAndCopyComplete
                                        : QStringLiteral("C:/Apps");
   qputenv("ProgramFiles", programFiles.toUtf8());
   const auto expected = QDir::toNativeSeparators(QDir(programFiles).filePath(QStringLiteral("UWF Manager/Service/UWF.exe")));
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = unavailableSimulatedUwf();
   auto serviceControl = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
-  app::EnhancedModeManager manager(serviceControl, uwf::app::uwfMaintenanceRepository(system), app::UwfCapability::Unavailable);
+  serviceControl->current = uwf::simulation::application::completeEnhancedModeStatus();
+  serviceControl->current.service->executablePath = QStringLiteral(R"(D:\Previous installation\UWF.exe)");
+  serviceControl->current.service->config.executableMatches = false;
+  serviceControl->current.state = app::EnhancedModeState::RepairRequired;
+  auto manager = std::make_shared<app::EnhancedModeManager>(serviceControl, uwf::app::uwfMaintenanceRepository(system));
   ui::EnhancedModeDialog dialog(
-      composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())->enhancedMode(manager));
+      composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts())->enhancedMode(manager));
   dialog.resize(test::boundedWindowSize(dialog, QSize(wrapped ? 540 : 740, 690)));
   auto* safety = dialog.findChild<ui::Disclosure*>(QStringLiteral("enhancedModeSafety"));
   auto* details = dialog.findChild<ui::Disclosure*>(QStringLiteral("enhancedServiceDetails"));
@@ -613,6 +626,8 @@ void ApplicationEnhancedModeTests::enhancedModePathsShowSelectionAndCopyComplete
   for (int index = 0; index < 5; ++index) {
     auto* value = dialog.findChild<ui::ContentHintBox*>(QStringLiteral("enhancedModeServiceValue%1").arg(index));
     QVERIFY(value && !value->toPlainText().isEmpty());
+    if (index == 0) QCOMPARE(value->toPlainText(), serviceControl->current.service->serviceName);
+    if (index == 3) QCOMPARE(value->toPlainText(), serviceControl->current.service->executablePath);
     QCOMPARE(value->focusPolicy(), Qt::ClickFocus);
     value->selectAll();
     const auto text = value->toPlainText();
@@ -623,12 +638,12 @@ void ApplicationEnhancedModeTests::enhancedModePathsShowSelectionAndCopyComplete
 }
 
 void ApplicationEnhancedModeTests::enhancedModeDialogReflectsDisabledEnabledAndRepairStates() {
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = unavailableSimulatedUwf();
   auto serviceControlOwner = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   auto& serviceControl = *serviceControlOwner;
-  app::EnhancedModeManager manager(serviceControlOwner, uwf::app::uwfMaintenanceRepository(system), uwf::app::UwfCapability::Unavailable);
+  auto manager = std::make_shared<app::EnhancedModeManager>(serviceControlOwner, uwf::app::uwfMaintenanceRepository(system));
   ui::EnhancedModeDialog dialog(
-      uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())->enhancedMode(manager));
+      uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts())->enhancedMode(manager));
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
 
@@ -636,43 +651,52 @@ void ApplicationEnhancedModeTests::enhancedModeDialogReflectsDisabledEnabledAndR
   auto* change = dialog.findChild<QPushButton*>(QStringLiteral("enhancedModeChangeButton"));
   auto* remove = dialog.findChild<QPushButton*>(QStringLiteral("enhancedModeRemoveButton"));
   QVERIFY(status && change && remove);
-  QCOMPARE(status->text(), QStringLiteral("Disabled"));
+  QTRY_COMPARE(status->text(), QStringLiteral("Disabled"));
   QCOMPARE(change->text(), QStringLiteral("Enable enhanced mode"));
+  auto* serviceName = dialog.findChild<ui::ContentHintBox*>(QStringLiteral("enhancedModeServiceValue0"));
+  auto* servicePath = dialog.findChild<ui::ContentHintBox*>(QStringLiteral("enhancedModeServiceValue3"));
+  QVERIFY(serviceName && servicePath);
+  QVERIFY(serviceName->toPlainText().isEmpty());
+  QVERIFY(servicePath->toPlainText().isEmpty());
   QVERIFY(!remove->isEnabled());
   QTest::mouseClick(change, Qt::LeftButton);
-  QTRY_VERIFY(!manager.operationInProgress());
+  QTRY_VERIFY(!manager->operationInProgress());
   QCOMPARE(serviceControl.installs, 1);
   QCOMPARE(serviceControl.installedDescription, QStringLiteral("UWF Manager enhanced mode helper service"));
+  QVERIFY(serviceControl.current.service);
+  QCOMPARE(serviceName->toPlainText(), serviceControl.current.service->serviceName);
+  QCOMPARE(servicePath->toPlainText(), serviceControl.current.service->executablePath);
   QCOMPARE(status->text(), QStringLiteral("Enabled"));
   QCOMPARE(change->text(), QStringLiteral("Disable enhanced mode"));
   QVERIFY(remove->isEnabled());
 
   const int queriesBeforeAgentStateChanges = serviceControl.queries;
-  manager.setAgentState(app::EnhancedModeAgentState::Connecting);
+  manager->setAgentState(app::EnhancedModeAgentState::Connecting);
   auto* issue = dialog.findChild<ui::Notice*>(QStringLiteral("enhancedModeIssue"));
   QVERIFY(issue);
   QCOMPARE(issue->text(), QStringLiteral("Waiting for the UI agent to complete authentication."));
 
-  manager.setAgentState(app::EnhancedModeAgentState::Disconnected);
+  manager->setAgentState(app::EnhancedModeAgentState::Disconnected);
   QCOMPARE(status->text(), QStringLiteral("Enabled"));
   QCOMPARE(change->text(), QStringLiteral("Disable enhanced mode"));
   QCOMPARE(issue->text(), QStringLiteral("The service is running, but no authenticated UI agent is connected."));
 
-  manager.setAgentState(app::EnhancedModeAgentState::Connected);
+  manager->setAgentState(app::EnhancedModeAgentState::Connected);
   QVERIFY(!issue->isVisible());
   QCOMPARE(serviceControl.queries, queriesBeforeAgentStateChanges);
 
   QTest::mouseClick(change, Qt::LeftButton);
-  QTRY_VERIFY(!manager.operationInProgress());
+  QTRY_VERIFY(!manager->operationInProgress());
   QCOMPARE(serviceControl.disables, 1);
   QCOMPARE(serviceControl.removals, 0);
-  QCOMPARE(status->text(), QStringLiteral("Disabled"));
+  QTRY_COMPARE(status->text(), QStringLiteral("Disabled"));
   QCOMPARE(change->text(), QStringLiteral("Enable enhanced mode"));
-  QVERIFY(serviceControl.current.serviceExists);
-  QVERIFY(serviceControl.current.serviceRegistryPresent);
-  QVERIFY(serviceControl.current.startupDisabled);
-  QVERIFY(!serviceControl.current.automaticStart);
-  QVERIFY(!serviceControl.current.running);
+  QVERIFY(serviceControl.current.service);
+  QVERIFY(serviceControl.current.service->exists);
+  QVERIFY(serviceControl.current.service->registryPresent);
+  QVERIFY(serviceControl.current.service->config.startupDisabled);
+  QVERIFY(!serviceControl.current.service->config.automaticStart);
+  QVERIFY(!serviceControl.current.service->runtime.running);
   QVERIFY(!issue->isVisible());
   QVERIFY(remove->isEnabled());
   auto* startup = dialog.findChild<ui::ContentHintBox*>(QStringLiteral("enhancedModeServiceValue2"));
@@ -680,81 +704,82 @@ void ApplicationEnhancedModeTests::enhancedModeDialogReflectsDisabledEnabledAndR
   QCOMPARE(startup->toPlainText(), QStringLiteral("Disabled"));
 
   QTest::mouseClick(change, Qt::LeftButton);
-  QTRY_VERIFY(!manager.operationInProgress());
+  QTRY_VERIFY(!manager->operationInProgress());
   QCOMPARE(serviceControl.installs, 2);
   QCOMPARE(status->text(), QStringLiteral("Enabled"));
-  QVERIFY(serviceControl.current.automaticStart);
-  QVERIFY(!serviceControl.current.startupDisabled);
+  QVERIFY(serviceControl.current.service->config.automaticStart);
+  QVERIFY(!serviceControl.current.service->config.startupDisabled);
 
   QTest::mouseClick(remove, Qt::LeftButton);
-  QTRY_VERIFY(!manager.operationInProgress());
+  QTRY_VERIFY(!manager->operationInProgress());
   QCOMPARE(serviceControl.removals, 1);
   QCOMPARE(serviceControl.disables, 1);
-  QCOMPARE(status->text(), QStringLiteral("Disabled"));
-  QVERIFY(!serviceControl.current.serviceExists);
+  QTRY_COMPARE(status->text(), QStringLiteral("Disabled"));
+  QVERIFY(!serviceControl.current.service || !serviceControl.current.service->exists);
   QCOMPARE(serviceControl.activeDeletionBarriers, 0);
   QVERIFY(!serviceControl.queriedDuringDeletion);
   QVERIFY(!remove->isEnabled());
 
   serviceControl.current = {};
   serviceControl.current.state = app::EnhancedModeState::Stopped;
-  serviceControl.current.serviceExists = true;
-  serviceControl.current.ownProcess = true;
-  serviceControl.current.automaticStart = true;
-  serviceControl.current.localSystemAccount = true;
-  serviceControl.current.executableMatches = true;
-  serviceControl.current.preshutdownTimeoutConfigured = true;
-  serviceControl.current.requiredPrivilegesConfigured = true;
-  serviceControl.current.serviceRegistryPresent = true;
+  auto& stoppedSvc = serviceControl.current.service.emplace();
+  stoppedSvc.exists = true;
+  stoppedSvc.config.ownProcess = true;
+  stoppedSvc.config.automaticStart = true;
+  stoppedSvc.config.localSystemAccount = true;
+  stoppedSvc.config.executableMatches = true;
+  stoppedSvc.config.preshutdownTimeoutConfigured = true;
+  stoppedSvc.config.requiredPrivilegesConfigured = true;
+  stoppedSvc.registryPresent = true;
   ui::EnhancedModeDialog stopped(
-      uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())->enhancedMode(manager));
+      uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts())->enhancedMode(manager));
   auto* start = stopped.findChild<QPushButton*>(QStringLiteral("enhancedModeChangeButton"));
   auto* stoppedStatus = stopped.findChild<QLabel*>(QStringLiteral("enhancedModeStatus"));
   auto* stoppedIssue = stopped.findChild<ui::Notice*>(QStringLiteral("enhancedModeIssue"));
   QVERIFY(start && stoppedStatus && stoppedIssue);
-  QCOMPARE(stoppedStatus->text(), QStringLiteral("Service stopped"));
+  QTRY_COMPARE(stoppedStatus->text(), QStringLiteral("Service stopped"));
   QCOMPARE(start->text(), QStringLiteral("Start service"));
   QVERIFY(!stoppedIssue->isHidden());
   QVERIFY(stoppedIssue->text().contains(QStringLiteral("installed but stopped")));
   QTest::mouseClick(start, Qt::LeftButton);
-  QTRY_VERIFY(!manager.operationInProgress());
+  QTRY_VERIFY(!manager->operationInProgress());
   QCOMPARE(serviceControl.starts, 1);
   QCOMPARE(serviceControl.installs, 2);
-  QCOMPARE(stoppedStatus->text(), QStringLiteral("Enabled"));
+  QTRY_COMPARE(stoppedStatus->text(), QStringLiteral("Enabled"));
 
-  serviceControl.current.running = true;
+  serviceControl.current.service->runtime.running = true;
   serviceControl.current.state = app::EnhancedModeState::RepairRequired;
-  serviceControl.current.executableMatches = false;
+  serviceControl.current.service->config.executableMatches = false;
   ui::EnhancedModeDialog repairRequired(
-      uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())->enhancedMode(manager));
+      uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts())->enhancedMode(manager));
   auto* repair = repairRequired.findChild<QPushButton*>(QStringLiteral("enhancedModeChangeButton"));
   auto* repairStatus = repairRequired.findChild<QLabel*>(QStringLiteral("enhancedModeStatus"));
   auto* repairIssue = repairRequired.findChild<ui::Notice*>(QStringLiteral("enhancedModeIssue"));
   QVERIFY(repair && repairStatus && repairIssue);
-  QCOMPARE(repairStatus->text(), QStringLiteral("Repair required"));
+  QTRY_COMPARE(repairStatus->text(), QStringLiteral("Repair required"));
   QCOMPARE(repair->text(), QStringLiteral("Repair enhanced mode"));
   QVERIFY(repairIssue->text().contains(QStringLiteral("executable path or startup arguments")));
 
   serviceControl.current = {};
   serviceControl.current.state = app::EnhancedModeState::RepairRequired;
-  serviceControl.current.serviceRegistryPresent = true;
+  serviceControl.current.service.emplace().registryPresent = true;
   ui::EnhancedModeDialog residual(
-      uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())->enhancedMode(manager));
+      uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts())->enhancedMode(manager));
   auto* residualRemove = residual.findChild<QPushButton*>(QStringLiteral("enhancedModeRemoveButton"));
   auto* residualIssue = residual.findChild<ui::Notice*>(QStringLiteral("enhancedModeIssue"));
   QVERIFY(residualRemove && residualIssue);
-  QVERIFY(residualRemove->isEnabled());
+  QTRY_VERIFY(residualRemove->isEnabled());
   QCOMPARE(residualIssue->text(), QStringLiteral("The service is absent, but its service registry data remains."));
 
   serviceControl.queryFailure = QStringLiteral("SCM unavailable");
   ui::EnhancedModeDialog unavailable(
-      uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())->enhancedMode(manager));
+      uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts())->enhancedMode(manager));
   auto* unavailableStatus = unavailable.findChild<QLabel*>(QStringLiteral("enhancedModeStatus"));
   auto* unavailableChange = unavailable.findChild<QPushButton*>(QStringLiteral("enhancedModeChangeButton"));
   auto* unavailableRemove = unavailable.findChild<QPushButton*>(QStringLiteral("enhancedModeRemoveButton"));
   auto* unavailableIssue = unavailable.findChild<ui::Notice*>(QStringLiteral("enhancedModeIssue"));
   QVERIFY(unavailableStatus && unavailableChange && unavailableRemove && unavailableIssue);
-  QCOMPARE(unavailableStatus->text(), QStringLiteral("Status unavailable"));
+  QTRY_COMPARE(unavailableStatus->text(), QStringLiteral("Status unavailable"));
   QVERIFY(unavailableIssue->text().contains(QStringLiteral("service status could not be read")));
   bool hasDiagnostic = false;
   for (auto texts = unavailable.findChildren<ui::ContentHintBox*>(); const auto* text : std::as_const(texts))
@@ -767,14 +792,14 @@ void ApplicationEnhancedModeTests::enhancedModeDialogReflectsDisabledEnabledAndR
   serviceControl.current = uwf::simulation::application::completeEnhancedModeStatus();
   const int queriesBeforeRetry = serviceControl.queries;
   QTest::mouseClick(unavailableChange, Qt::LeftButton);
+  QTRY_COMPARE(unavailableStatus->text(), QStringLiteral("Enabled"));
   QCOMPARE(serviceControl.queries, queriesBeforeRetry + 1);
-  QCOMPARE(unavailableStatus->text(), QStringLiteral("Enabled"));
   QCOMPARE(unavailableChange->text(), QStringLiteral("Disable enhanced mode"));
   QVERIFY(unavailableRemove->isEnabled());
 }
 
 void ApplicationEnhancedModeTests::mainWindowEnhancedModeActionTracksTheServiceLifecycle() {
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = unavailableSimulatedUwf();
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto serviceControlOwner = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   auto& serviceControl = *serviceControlOwner;
@@ -784,8 +809,13 @@ void ApplicationEnhancedModeTests::mainWindowEnhancedModeActionTracksTheServiceL
   source.snapshot.uwfAvailable = false;
   source.snapshot.elevated = true;
 
-  ui::MainWindow window(uwf::composition::mainWindowServices(system, source, stagingOwner, uwf::test::localDesktopPorts(), serviceControlOwner, &agent),
-                        {.uwfCapability = uwf::app::UwfCapability::Unavailable, .compatibilityMode = false});
+  ui::MainWindow window(uwf::composition::mainWindowServices({.system = system,
+                                                              .state = &source,
+                                                              .staging = stagingOwner,
+                                                              .ports = uwf::test::localDesktopPorts(),
+                                                              .enhancedMode = serviceControlOwner,
+                                                              .agentFactory = uwf::test::borrowedAgent(agent)}),
+                        {.compatibilityMode = false});
   window.show();
   QTRY_COMPARE_WITH_TIMEOUT(source.reads, 1, 1000);
 
@@ -799,7 +829,7 @@ void ApplicationEnhancedModeTests::mainWindowEnhancedModeActionTracksTheServiceL
   QVERIFY(enhancedButton);
   QTRY_COMPARE(enhancedButton->toolButtonStyle(), Qt::ToolButtonIconOnly);
   auto& theme = ui::ThemeManager::instance();
-  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::Sem::Fg)));
+  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::design::Color::Text)));
 
   const auto changeService = [&](const QString& initialStatus, auto verifyChange) {
     return test::driveModalDialog(
@@ -822,7 +852,7 @@ void ApplicationEnhancedModeTests::mainWindowEnhancedModeActionTracksTheServiceL
   QCOMPARE(serviceControl.installs, 1);
   QCOMPARE(serviceControl.current.state, app::EnhancedModeState::Enabled);
   QCOMPARE(agent.starts, 1);
-  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::Sem::Accent)));
+  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::design::Color::Accent)));
 
   const bool disableDialogObserved =
       changeService(QStringLiteral("Enabled"), [](QLabel& status, ui::Notice&) { QTRY_COMPARE(status.text(), QStringLiteral("Disabled")); });
@@ -830,10 +860,10 @@ void ApplicationEnhancedModeTests::mainWindowEnhancedModeActionTracksTheServiceL
   QCOMPARE(serviceControl.disables, 1);
   QCOMPARE(serviceControl.removals, 0);
   QCOMPARE(serviceControl.current.state, app::EnhancedModeState::Disabled);
-  QVERIFY(serviceControl.current.serviceExists);
-  QVERIFY(serviceControl.current.startupDisabled);
+  QVERIFY(serviceControl.current.service && serviceControl.current.service->exists);
+  QVERIFY(serviceControl.current.service->config.startupDisabled);
   QCOMPARE(agent.stops, 1);
-  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::Sem::Fg)));
+  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::design::Color::Text)));
 }
 
 void ApplicationEnhancedModeTests::mainWindowEnhancedModeIconUsesStatusColors_data() {
@@ -841,17 +871,17 @@ void ApplicationEnhancedModeTests::mainWindowEnhancedModeIconUsesStatusColors_da
   QTest::addColumn<int>("serviceState");
   QTest::addColumn<int>("agentState");
   QTest::addColumn<int>("expectedColor");
-  const auto row = [](const char* name, const app::EnhancedModeState service, const app::EnhancedModeAgentState agent, const ui::Sem color) {
+  const auto row = [](const char* name, const app::EnhancedModeState service, const app::EnhancedModeAgentState agent, const ui::design::Color color) {
     for (const bool dark : {false, true})
       QTest::newRow(qUtf8Printable(QStringLiteral("%1-%2").arg(QString::fromLatin1(name), dark ? "dark" : "light")))
           << dark << static_cast<int>(service) << static_cast<int>(agent) << static_cast<int>(color);
   };
-  row("disabled", app::EnhancedModeState::Disabled, app::EnhancedModeAgentState::Unobserved, ui::Sem::Fg);
-  row("connecting", app::EnhancedModeState::Enabled, app::EnhancedModeAgentState::Connecting, ui::Sem::Accent);
-  row("connected", app::EnhancedModeState::Enabled, app::EnhancedModeAgentState::Connected, ui::Sem::AddOk);
-  row("disconnected", app::EnhancedModeState::Enabled, app::EnhancedModeAgentState::Disconnected, ui::Sem::Accent);
-  row("stopped", app::EnhancedModeState::Stopped, app::EnhancedModeAgentState::Unobserved, ui::Sem::Warn);
-  row("repair-required", app::EnhancedModeState::RepairRequired, app::EnhancedModeAgentState::Unobserved, ui::Sem::Warn);
+  row("disabled", app::EnhancedModeState::Disabled, app::EnhancedModeAgentState::Unobserved, ui::design::Color::Text);
+  row("connecting", app::EnhancedModeState::Enabled, app::EnhancedModeAgentState::Connecting, ui::design::Color::Accent);
+  row("connected", app::EnhancedModeState::Enabled, app::EnhancedModeAgentState::Connected, ui::design::Color::Success);
+  row("disconnected", app::EnhancedModeState::Enabled, app::EnhancedModeAgentState::Disconnected, ui::design::Color::Accent);
+  row("stopped", app::EnhancedModeState::Stopped, app::EnhancedModeAgentState::Unobserved, ui::design::Color::Warning);
+  row("repair-required", app::EnhancedModeState::RepairRequired, app::EnhancedModeAgentState::Unobserved, ui::design::Color::Warning);
 }
 
 void ApplicationEnhancedModeTests::mainWindowEnhancedModeIconUsesStatusColors() {
@@ -864,14 +894,14 @@ void ApplicationEnhancedModeTests::mainWindowEnhancedModeIconUsesStatusColors() 
   const auto restore = qScopeGuard([&] { theme.apply(originalTheme); });
   theme.apply(dark ? app::Theme::Dark : app::Theme::Light);
 
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = unavailableSimulatedUwf();
   auto staging = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   const auto state = static_cast<app::EnhancedModeState>(serviceState);
   if (state != app::EnhancedModeState::Disabled) service->current = uwf::simulation::application::completeEnhancedModeStatus();
   service->current.state = state;
-  if (state == app::EnhancedModeState::Stopped) service->current.running = false;
-  if (state == app::EnhancedModeState::RepairRequired) service->current.executableMatches = false;
+  if (state == app::EnhancedModeState::Stopped) service->current.service->runtime.running = false;
+  if (state == app::EnhancedModeState::RepairRequired) service->current.service->config.executableMatches = false;
   uwf::simulation::application::MemoryEnhancedModeAgent agent;
   agent.connectOnStart = agentState == static_cast<int>(app::EnhancedModeAgentState::Connected);
   agent.canStart = agentState != static_cast<int>(app::EnhancedModeAgentState::Disconnected);
@@ -879,8 +909,13 @@ void ApplicationEnhancedModeTests::mainWindowEnhancedModeIconUsesStatusColors() 
   source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported}};
   source.snapshot.uwfAvailable = false;
   source.snapshot.elevated = true;
-  ui::MainWindow window(uwf::composition::mainWindowServices(system, source, staging, uwf::test::localDesktopPorts(), service, &agent),
-                        {.uwfCapability = app::UwfCapability::Unavailable, .compatibilityMode = false});
+  ui::MainWindow window(uwf::composition::mainWindowServices({.system = system,
+                                                              .state = &source,
+                                                              .staging = staging,
+                                                              .ports = uwf::test::localDesktopPorts(),
+                                                              .enhancedMode = service,
+                                                              .agentFactory = uwf::test::borrowedAgent(agent)}),
+                        {.compatibilityMode = false});
   window.show();
   QTRY_VERIFY(refreshCompleted(window));
   window.resize(test::boundedWindowSize(window, QSize(ui::design::smallMainWidth, ui::design::smallMainHeight)));
@@ -890,43 +925,50 @@ void ApplicationEnhancedModeTests::mainWindowEnhancedModeIconUsesStatusColors() 
   QVERIFY(button);
   QTRY_COMPARE(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
   QVERIFY(button->isEnabled());
-  QVERIFY(renderedIconHasColor(*button, theme.color(static_cast<ui::Sem>(expectedColor))));
+  QVERIFY(renderedIconHasColor(*button, theme.color(static_cast<ui::design::Color>(expectedColor))));
 
   if (state == app::EnhancedModeState::Enabled) {
     agent.publishConnectionState(true);
-    QVERIFY(renderedIconHasColor(*button, theme.color(ui::Sem::AddOk)));
+    QVERIFY(renderedIconHasColor(*button, theme.color(ui::design::Color::Success)));
     agent.publishConnectionState(false);
-    QVERIFY(renderedIconHasColor(*button, theme.color(ui::Sem::Accent)));
+    QVERIFY(renderedIconHasColor(*button, theme.color(ui::design::Color::Accent)));
   }
   theme.toggle();
-  const auto finalColor = state == app::EnhancedModeState::Enabled ? ui::Sem::Accent : static_cast<ui::Sem>(expectedColor);
+  const auto finalColor = state == app::EnhancedModeState::Enabled ? ui::design::Color::Accent : static_cast<ui::design::Color>(expectedColor);
   QVERIFY(renderedIconHasColor(*button, theme.color(finalColor)));
 }
 
 void ApplicationEnhancedModeTests::mainWindowCreatesAndOwnsTheInjectedAgent() {
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  backend->setCapability(compat::GetBoolean{compat::BooleanProperty::FilterEnabled}, {compat::Support::Unsupported, "UWF unavailable in fixture"});
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto serviceControlOwner = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   MutableApplicationStateSource source;
   int created = 0;
   QPointer<uwf::simulation::application::MemoryEnhancedModeAgent> agent;
-  auto services = uwf::composition::mainWindowServices(system, source, stagingOwner, uwf::test::localDesktopPorts(), serviceControlOwner, nullptr, [&] {
-    ++created;
-    auto owned = std::make_unique<uwf::simulation::application::MemoryEnhancedModeAgent>();
-    agent = owned.get();
-    return owned;
-  });
+  auto services = uwf::composition::mainWindowServices({.system = system,
+                                                        .state = &source,
+                                                        .staging = stagingOwner,
+                                                        .ports = uwf::test::localDesktopPorts(),
+                                                        .enhancedMode = serviceControlOwner,
+                                                        .agentFactory = [&]() -> std::shared_ptr<app::EnhancedModeAgentConnection> {
+                                                          ++created;
+                                                          auto owned = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
+                                                          agent = owned.get();
+                                                          return owned;
+                                                        }});
   {
-    ui::MainWindow window(std::move(services), {.uwfCapability = app::UwfCapability::Unavailable});
+    ui::MainWindow window(std::move(services), {});
     QCOMPARE(created, 1);
     QVERIFY(agent);
-    QVERIFY(uwf::test::writeRequests(*system).empty());
+    QVERIFY(uwf::test::writeRequests(*backend).empty());
   }
   QVERIFY(agent.isNull());
 }
 
 void ApplicationEnhancedModeTests::mainWindowRetriesTransientEnhancedModeStatusFailures() {
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = unavailableSimulatedUwf();
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto serviceControlOwner = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   auto& serviceControl = *serviceControlOwner;
@@ -937,8 +979,13 @@ void ApplicationEnhancedModeTests::mainWindowRetriesTransientEnhancedModeStatusF
   source.snapshot.uwfAvailable = false;
   source.snapshot.elevated = true;
 
-  ui::MainWindow window(uwf::composition::mainWindowServices(system, source, stagingOwner, uwf::test::localDesktopPorts(), serviceControlOwner, &agent),
-                        {.uwfCapability = uwf::app::UwfCapability::Unavailable, .compatibilityMode = false});
+  ui::MainWindow window(uwf::composition::mainWindowServices({.system = system,
+                                                              .state = &source,
+                                                              .staging = stagingOwner,
+                                                              .ports = uwf::test::localDesktopPorts(),
+                                                              .enhancedMode = serviceControlOwner,
+                                                              .agentFactory = uwf::test::borrowedAgent(agent)}),
+                        {.compatibilityMode = false});
   window.show();
   QTRY_COMPARE_WITH_TIMEOUT(source.reads, 1, 1000);
 
@@ -950,16 +997,18 @@ void ApplicationEnhancedModeTests::mainWindowRetriesTransientEnhancedModeStatusF
   QVERIFY(enhancedButton);
   QTRY_COMPARE(enhancedButton->toolButtonStyle(), Qt::ToolButtonIconOnly);
   auto& theme = ui::ThemeManager::instance();
-  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::Sem::Warn)));
+  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::design::Color::Warning)));
   QCOMPARE(serviceControl.queries, 1);
 
   serviceControl.queryFailure.clear();
-  QTRY_VERIFY_WITH_TIMEOUT(serviceControl.queries >= 2, 2500);
-  QVERIFY(renderedIconHasColor(*enhancedButton, theme.color(ui::Sem::Fg)));
+  QTRY_VERIFY_WITH_TIMEOUT(renderedIconHasColor(*enhancedButton, theme.color(ui::design::Color::Text)), 2500);
+  QVERIFY(serviceControl.queries >= 2);
 }
 
 void ApplicationEnhancedModeTests::mainWindowTreatsAuthenticatedServiceConnectionAsStatusOnly() {
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  backend->setCapability(compat::GetBoolean{compat::BooleanProperty::FilterEnabled}, {compat::Support::Unsupported, "UWF unavailable in fixture"});
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto& staging = *stagingOwner;
   staging.entries = {{app::FileStagingKind::File, QStringLiteral("C:\\State\\pending.bin")}};
@@ -972,10 +1021,15 @@ void ApplicationEnhancedModeTests::mainWindowTreatsAuthenticatedServiceConnectio
   source.snapshot.uwfAvailable = false;
   source.snapshot.elevated = true;
 
-  auto services = uwf::composition::mainWindowServices(system, source, stagingOwner, uwf::test::localDesktopPorts(), serviceControlOwner, &agent);
+  auto services = uwf::composition::mainWindowServices({.system = system,
+                                                        .state = &source,
+                                                        .staging = stagingOwner,
+                                                        .ports = uwf::test::localDesktopPorts(),
+                                                        .enhancedMode = serviceControlOwner,
+                                                        .agentFactory = uwf::test::borrowedAgent(agent)});
   const auto workflows = std::make_shared<CapturingWindowWorkflows>(services.workflows);
   services.workflows = workflows;
-  ui::MainWindow window(std::move(services), {.uwfCapability = uwf::app::UwfCapability::Unavailable, .compatibilityMode = false});
+  ui::MainWindow window(std::move(services), {.compatibilityMode = false});
   window.show();
   QTRY_COMPARE_WITH_TIMEOUT(source.reads, 1, 1000);
 
@@ -991,7 +1045,7 @@ void ApplicationEnhancedModeTests::mainWindowTreatsAuthenticatedServiceConnectio
   const int queriesBeforeAuthentication = serviceControl.queries;
   const int loadsBeforeAuthentication = staging.loads;
   const int readsBeforeAuthentication = source.reads;
-  const auto requestsBeforeAuthentication = system->trace().size();
+  const auto requestsBeforeAuthentication = backend->trace().size();
   agent.publishConnectionState(true);
   QCoreApplication::processEvents();
   QCOMPARE(workflows->observed->enhancedModeStatus().agentState, app::EnhancedModeAgentState::Connected);
@@ -999,7 +1053,7 @@ void ApplicationEnhancedModeTests::mainWindowTreatsAuthenticatedServiceConnectio
   QCOMPARE(staging.loads, loadsBeforeAuthentication);
   QCOMPARE(source.reads, readsBeforeAuthentication);
   QVERIFY(!maintenance->busy());
-  QCOMPARE(system->trace().size(), requestsBeforeAuthentication);
+  QCOMPARE(backend->trace().size(), requestsBeforeAuthentication);
 }
 
 QTEST_MAIN(ApplicationEnhancedModeTests)

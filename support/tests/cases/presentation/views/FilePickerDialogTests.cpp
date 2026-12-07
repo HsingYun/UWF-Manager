@@ -515,8 +515,9 @@ class FilePickerDialogTests final : public QObject {
   void cancelDuringLoadingCannotAcceptOrReopen() {
     class Browser final : public app::FileBrowser {
      public:
+      std::shared_ptr<test::WorkerGate> gate = std::make_shared<test::WorkerGate>();
       QVector<app::FileBrowserEntry> list(const QString&, std::stop_token stop) const override {
-        while (!stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        gate->wait(stop, true);
         return {};
       }
       app::FileBrowserEntry inspect(const QString& path) const override { return {path, path, true}; }
@@ -524,12 +525,18 @@ class FilePickerDialogTests final : public QObject {
       void createDirectory(const QString&) const override {}
     };
     QTemporaryDir temporary;
-    auto model = std::make_shared<Model>(Model::Mode::Directory, std::make_shared<Browser>());
+    auto browser = std::make_shared<Browser>();
+    const auto unblock = qScopeGuard([&] {
+      browser->gate->release();
+      QThreadPool::globalInstance()->waitForDone(2000);
+    });
+    auto model = std::make_shared<Model>(Model::Mode::Directory, browser);
     ui::FilePickerDialog dialog(model, QStringLiteral("Select folder"));
     model->start(temporary.path());
     dialog.resize(720, 550);
     dialog.show();
     QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QTRY_COMPARE(browser->gate->started.load(), 1);
     QTRY_VERIFY(model->progressVisible());
     auto* placeholder = dialog.findChild<QWidget*>(QStringLiteral("filePickerPlaceholder"));
     QVERIFY(placeholder && placeholder->isVisible());
@@ -546,7 +553,9 @@ class FilePickerDialogTests final : public QObject {
     QVERIFY(open && !open->isEnabled());
     QTest::keyClick(&dialog, Qt::Key_Escape);
     QCOMPARE(dialog.result(), QDialog::Rejected);
-    QTest::qWait(1200);
+    QTRY_COMPARE(browser->gate->finished.load(), 1);
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(2000));
+    QCoreApplication::sendPostedEvents();
     QVERIFY(!dialog.isVisible());
     QVERIFY(dialog.selectedPaths().isEmpty());
     QCOMPARE(model->loadState(), presentation::ContentLoadState::Canceled);

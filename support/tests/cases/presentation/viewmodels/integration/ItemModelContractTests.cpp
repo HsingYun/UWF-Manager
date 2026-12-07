@@ -112,9 +112,10 @@ PublicationHarness publicationHarness(const PublicationModel kind) {
   PublicationHarness result;
   switch (kind) {
     case PublicationModel::Exclusions: {
-      auto model = std::make_unique<presentation::ExclusionListViewModel>(app::ExclusionEditor::Kind::File);
-      model->setDriveLetter(QStringLiteral("C:"));
-      result.publish = [target = model.get()](const int value) { target->importAdd(QStringLiteral("C:\\entry%1").arg(value)); };
+      auto editor = std::make_shared<app::ExclusionEditor>(app::ExclusionEditor::Kind::File);
+      editor->setDriveLetter(QStringLiteral("C:"));
+      auto model = std::make_unique<presentation::ExclusionListViewModel>(editor);
+      result.publish = [editor](const int value) { editor->importAdd(QStringLiteral("C:\\entry%1").arg(value)); };
       result.appends = true;
       result.model = std::move(model);
       break;
@@ -244,15 +245,16 @@ void ItemModelContractTests::destructionAtPublicationBoundariesStopsFurtherAcces
 void ItemModelContractTests::itemModelsHonorTheQtContractAcrossUpdates() {
   using Tester = QAbstractItemModelTester;
   using Mode = Tester::FailureReportingMode;
-  presentation::ExclusionListViewModel exclusions(presentation::ExclusionListViewModel::Kind::File);
+  auto exclusionEditor = std::make_shared<app::ExclusionEditor>(app::ExclusionEditor::Kind::File);
+  presentation::ExclusionListViewModel exclusions(exclusionEditor);
   Tester exclusionContract(&exclusions, Mode::QtTest);
-  exclusions.setDriveLetter(QStringLiteral("C:"));
-  exclusions.setBaseline({QStringLiteral("C:\\Alpha")}, {QStringLiteral("C:\\Alpha"), QStringLiteral("C:\\Beta")});
+  exclusionEditor->setDriveLetter(QStringLiteral("C:"));
+  exclusionEditor->setBaseline({QStringLiteral("C:\\Alpha")}, {QStringLiteral("C:\\Alpha"), QStringLiteral("C:\\Beta")});
   QCOMPARE(exclusions.rowCount(), 2);
   QPersistentModelIndex old = exclusions.index(0, 0);
-  QCOMPARE(exclusions.importAdd(QStringLiteral("C:\\Gamma")), app::ExclusionImportOutcome::Applied);
+  QCOMPARE(exclusionEditor->importAdd(QStringLiteral("C:\\Gamma")), app::ExclusionImportOutcome::Applied);
   QVERIFY(!old.isValid());
-  exclusions.resetPending();
+  exclusionEditor->resetPending();
   auto storeOwner = std::make_shared<MemoryStagingStore>();
   auto& store = *storeOwner;
   app::FileStagingDraft draft(storeOwner);

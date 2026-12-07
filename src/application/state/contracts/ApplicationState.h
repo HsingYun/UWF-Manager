@@ -3,6 +3,7 @@
 #pragma once
 
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "application/overlay/contracts/OverlayPolicy.h"
@@ -14,11 +15,11 @@ struct ApplicationState {
   std::vector<core::VolumeInfo> volumes;
   core::UwfSnapshot snapshot;
   OverlayPolicySnapshot overlayPolicy{};
-  // This runtime fact is independent of OverlayFlags. Execution prechecks use
-  // the shared UWF state rather than querying through this presentation view.
-  std::optional<bool> hormEnabled{};
   // Configuration-only publication must not replace a newer live usage sample.
   bool overlayUsageSampled = true;
+  std::optional<std::string> overlayUsageError{};
+  // Distinguishes a cached startup prewarm snapshot from a fresh live refresh in diagnostics.
+  bool servedFromStartupCache = false;
 };
 
 }  // namespace uwf::app

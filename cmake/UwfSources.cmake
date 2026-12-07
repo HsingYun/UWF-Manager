@@ -14,8 +14,6 @@ set(UWF_FOUNDATION_SOURCES
     src/foundation/paths/DriveLetter.h
     src/foundation/paths/RegistryPath.cpp
     src/foundation/paths/RegistryPath.h
-    src/foundation/text/ByteFormat.cpp
-    src/foundation/text/ByteFormat.h
     src/foundation/text/ObjectNameComparison.h
     src/foundation/text/StringUtil.cpp
     src/foundation/text/StringUtil.h
@@ -38,7 +36,7 @@ set(UWF_QT_DESIGN_FONT_SOURCES
 
 
 set(UWF_OBJECT_NAME_COMPARISON_SOURCES
-    src/infrastructure/windows/text/WindowsObjectIdentity.cpp
+    src/infrastructure/windows/text/ObjectNameComparison.cpp
 )
 
 
@@ -50,27 +48,31 @@ set(UWF_DOMAIN_SOURCES
     src/domain/uwf/contracts/Requests.h
     src/domain/uwf/contracts/Types.h
     src/domain/uwf/contracts/UwfStateFacts.h
+    src/domain/uwf/contracts/UwfStateEnvironment.h
+    src/domain/uwf/contracts/VolumeProtectionInventory.cpp
+    src/domain/uwf/contracts/VolumeProtectionInventory.h
+    src/domain/uwf/model/Observed.h
+    src/domain/uwf/model/OverlayFlags.h
+    src/domain/uwf/model/OverlayType.h
+    src/domain/uwf/model/TargetValidation.cpp
+    src/domain/uwf/model/TargetValidation.h
     src/domain/uwf/model/UwfModel.cpp
     src/domain/uwf/model/UwfModel.h
-    src/domain/uwf/policies/AllVolumeProtectionProjection.cpp
-    src/domain/uwf/policies/AllVolumeProtectionProjection.h
-    src/domain/uwf/policies/ExclusionCoverage.cpp
-    src/domain/uwf/policies/ExclusionCoverage.h
-    src/domain/uwf/policies/FileExclusionPolicy.cpp
-    src/domain/uwf/policies/FileExclusionPolicy.h
-    src/domain/uwf/policies/IndividualCommitPolicy.cpp
-    src/domain/uwf/policies/IndividualCommitPolicy.h
+    src/domain/uwf/model/VolumeIdentity.cpp
+    src/domain/uwf/model/VolumeIdentity.h
+    src/domain/uwf/policies/CommitPolicy.h
+    src/domain/uwf/policies/CompatPolicies.cpp
+    src/domain/uwf/policies/CompatPolicies.h
     src/domain/uwf/policies/ConfigurationModePolicy.h
-    src/domain/uwf/policies/OverlayWritePlan.cpp
-    src/domain/uwf/policies/OverlayWritePlan.h
-    src/domain/uwf/policies/RegistryCommitPolicy.cpp
-    src/domain/uwf/policies/RegistryCommitPolicy.h
-    src/domain/uwf/policies/RegistryExclusionPolicy.cpp
-    src/domain/uwf/policies/RegistryExclusionPolicy.h
+    src/domain/uwf/policies/ExclusionPolicy.cpp
+    src/domain/uwf/policies/ExclusionPolicy.h
+    src/domain/uwf/policies/OverlayPolicy.cpp
+    src/domain/uwf/policies/OverlayPolicy.h
+    src/domain/uwf/policies/RequestAdmissionRules.cpp
+    src/domain/uwf/policies/RequestAdmissionRules.h
     src/domain/uwf/policies/UwfConstraints.h
-    src/domain/uwf/policies/VolumeAdmissionPolicy.h
-    src/domain/uwf/policies/VolumeIdentityPolicy.cpp
-    src/domain/uwf/policies/VolumeIdentityPolicy.h
+    src/domain/uwf/policies/VolumePolicy.cpp
+    src/domain/uwf/policies/VolumePolicy.h
 )
 
 
@@ -86,41 +88,34 @@ set(UWF_CONTRACT_SOLVER_SOURCES
     src/domain/uwf/solvers/UwfFailureSolver.h
 )
 
-set(UWF_ALL_VOLUME_PROTECTION_SOLVER_SOURCES
-    src/domain/uwf/solvers/AllVolumeProtectionSolver.cpp
-    src/domain/uwf/solvers/AllVolumeProtectionSolver.h
-)
-set(UWF_ALL_VOLUME_PROTECTION_SOURCES
-    src/application/uwf/CompositeAllVolumeProtection.cpp
-    src/application/uwf/CompositeAllVolumeProtection.h
-)
-
-set(UWF_OPERATION_EXECUTION_SOURCES
+set(UWF_REQUEST_PRECHECK_SOURCES
     src/application/uwf/UwfOperations.cpp
     src/application/uwf/UwfOperations.h
-)
-set(UWF_REQUEST_PRECHECK_SOURCES
     src/application/uwf/UwfRequestPrecheck.cpp
     src/application/uwf/UwfRequestPrecheck.h
+    src/application/uwf/UwfStateRefresh.cpp
+    src/application/uwf/UwfStateRefresh.h
     src/application/uwf/UwfStateUpdates.cpp
     src/application/uwf/UwfStateUpdates.h
+)
+set(UWF_SESSION_COMPOSITION_SOURCES
+    src/composition/uwf/UwfSession.cpp
+    src/composition/uwf/UwfSession.h
 )
 
 
 set(UWF_APPLICATION_CONTRACTS_SOURCES
     src/application/paths/contracts/WindowsPathOperations.h
-    src/application/commit/contracts/CommitBatchRequest.h
-    src/application/commit/contracts/CommitInteraction.h
     src/application/commit/contracts/CommitPlan.h
     src/application/commit/contracts/CommitResult.h
     src/application/commit/contracts/CommitTraversalSource.h
     src/application/configuration/contracts/ConfigurationActions.h
     src/application/configuration/contracts/ConfigurationChanges.h
-    src/application/configuration/contracts/ConfigurationEditing.h
     src/application/configuration/contracts/ConfigurationPlan.h
     src/application/configuration/contracts/ConfigurationRepository.h
     src/application/configuration/contracts/ConfiguredExclusionIdentity.h
     src/application/configuration/contracts/ExclusionImportOutcome.h
+    src/application/console/contracts/ConsoleEnvironment.h
     src/application/diagnostics/contracts/DiagnosticReportTypes.h
     src/application/diagnostics/contracts/LogSource.h
     src/application/diagnostics/contracts/SystemInformation.h
@@ -131,28 +126,24 @@ set(UWF_APPLICATION_CONTRACTS_SOURCES
     src/application/enhanced/contracts/EnhancedModeStatus.h
     src/application/enhanced/contracts/PreshutdownCommitControl.h
     src/application/files/contracts/FileBrowser.h
-    src/application/files/contracts/TextFileCreator.h
-    src/application/files/contracts/TextFileReader.h
-    src/application/files/contracts/TextFileWriter.h
+    src/application/files/contracts/TextFileIo.h
     src/application/identity/contracts/ObjectIdentity.h
     src/application/operations/contracts/OperationError.h
-    src/application/overlay/contracts/OverlayFileLoader.h
     src/application/overlay/contracts/OverlayFilesTypes.h
     src/application/overlay/contracts/OverlayPolicy.h
     src/application/overlay/contracts/OverlayMaintenance.h
     src/application/overlay/contracts/HormEligibilityTypes.h
     src/application/overlay/contracts/MaintenanceValidation.h
-    src/application/overlay/contracts/OverlayPolicyActions.h
     src/application/overlay/contracts/OverlayPolicyError.h
-    src/application/overlay/contracts/OverlayPolicyOperations.h
     src/application/overlay/contracts/OverlayUsage.h
-    src/application/overlay/contracts/OverlayUsageReader.h
     src/application/power/contracts/PowerInteraction.h
     src/application/power/contracts/PowerTypes.h
     src/application/registry/contracts/RegistryBrowser.h
     src/application/registry/contracts/RegistryCommitTypes.h
     src/application/registry/contracts/RegistryValueInfo.h
+    src/application/staging/contracts/AutomaticCommitDisposition.h
     src/application/staging/contracts/FileStagingEditing.h
+    src/application/staging/contracts/FileStagingPersistence.h
     src/application/staging/contracts/FileStagingStorage.h
     src/application/staging/contracts/FileStagingStore.h
     src/application/staging/contracts/FileStagingTypes.h
@@ -162,20 +153,17 @@ set(UWF_APPLICATION_CONTRACTS_SOURCES
     src/application/uwf/contracts/UwfCapability.h
     src/application/uwf/contracts/UwfMaintenanceRepository.h
     src/application/volumes/contracts/VolumeRepository.h
-    src/application/volumes/contracts/AllVolumeProtection.h
 )
 
 
 set(UWF_APPLICATION_SOURCES
-    src/application/commit/CommitBatchExecution.cpp
-    src/application/commit/CommitBatchExecution.h
-    src/application/commit/CommitFailure.cpp
-    src/application/commit/CommitFailure.h
     src/application/commit/CommitPlanner.cpp
     src/application/commit/CommitPlanner.h
     src/application/commit/CommitTarget.h
     src/application/commit/CommitWorkflow.cpp
     src/application/commit/CommitWorkflow.h
+    src/application/commit/FileProtectionStatus.cpp
+    src/application/commit/FileProtectionStatus.h
     src/application/configuration/commands/UwfmgrCommand.h
     src/application/configuration/commands/UwfmgrCommandCodec.cpp
     src/application/configuration/commands/UwfmgrCommandCodec.h
@@ -187,12 +175,16 @@ set(UWF_APPLICATION_SOURCES
     src/application/configuration/editing/ConfigurationDraft.h
     src/application/configuration/editing/ConfigurationEditSession.cpp
     src/application/configuration/editing/ConfigurationEditSession.h
+    src/application/configuration/editing/ConfigurationEditSessionState.h
     src/application/configuration/editing/ConfigurationState.h
+    src/application/configuration/editing/DraftMerge.h
     src/application/configuration/editing/EditorUpdate.h
     src/application/configuration/editing/GlobalConfigurationEditor.cpp
     src/application/configuration/editing/GlobalConfigurationEditor.h
     src/application/configuration/editing/OverlayMaintenanceEditor.cpp
     src/application/configuration/editing/OverlayMaintenanceEditor.h
+    src/application/configuration/editing/OverlayPolicyEditor.cpp
+    src/application/configuration/editing/OverlayPolicyEditor.h
     src/application/configuration/editing/OverlaySettingsEditSession.cpp
     src/application/configuration/editing/OverlaySettingsEditSession.h
     src/application/configuration/exclusions/ExclusionDraft.cpp
@@ -201,8 +193,6 @@ set(UWF_APPLICATION_SOURCES
     src/application/configuration/exclusions/ExclusionEditor.h
     src/application/configuration/exclusions/ExclusionRules.cpp
     src/application/configuration/exclusions/ExclusionRules.h
-    src/application/configuration/execution/CompositeConfigurationRepository.cpp
-    src/application/configuration/execution/CompositeConfigurationRepository.h
     src/application/configuration/execution/ConfigurationExecutor.cpp
     src/application/configuration/execution/ConfigurationExecutor.h
     src/application/configuration/execution/ConfigurationPlanExecution.cpp
@@ -211,16 +201,11 @@ set(UWF_APPLICATION_SOURCES
     src/application/configuration/execution/ConfigurationResult.h
     src/application/configuration/importing/ConfigurationImporter.cpp
     src/application/configuration/importing/ConfigurationImporter.h
+    src/application/configuration/importing/ConfigurationImportTransaction.cpp
     src/application/configuration/importing/ImportReport.cpp
     src/application/configuration/importing/ImportReport.h
     src/application/configuration/importing/RecommendedExclusions.cpp
     src/application/configuration/importing/RecommendedExclusions.h
-    src/application/configuration/overlay/OverlayPolicyConstraints.cpp
-    src/application/configuration/overlay/OverlayPolicyConstraints.h
-    src/application/configuration/overlay/OverlayPolicyDraft.cpp
-    src/application/configuration/overlay/OverlayPolicyDraft.h
-    src/application/configuration/overlay/OverlayPolicyEditor.cpp
-    src/application/configuration/overlay/OverlayPolicyEditor.h
     src/application/configuration/planning/ConfigurationPhases.cpp
     src/application/configuration/planning/ConfigurationPlan.cpp
     src/application/configuration/planning/ConfigurationScript.cpp
@@ -254,10 +239,8 @@ set(UWF_APPLICATION_SOURCES
     src/application/overlay/files/OverlayFilesQueryManager.cpp
     src/application/overlay/files/OverlayFilesQueryManager.h
     src/application/overlay/policy/OverlayPolicy.cpp
-    src/application/overlay/policy/OverlayPolicyRepository.cpp
-    src/application/overlay/policy/OverlayPolicyRepository.h
-    src/application/overlay/policy/OverlayPolicyService.cpp
-    src/application/overlay/policy/OverlayPolicyService.h
+    src/application/overlay/policy/OverlayPolicyConstraints.cpp
+    src/application/overlay/policy/OverlayPolicyConstraints.h
     src/application/paths/ExclusionCoverage.cpp
     src/application/paths/ExclusionCoverage.h
     src/application/paths/PathPolicy.cpp
@@ -280,20 +263,13 @@ set(UWF_APPLICATION_SOURCES
     src/application/staging/editing/FileStagingEditor.h
     src/application/staging/editing/FileStagingEntries.cpp
     src/application/staging/editing/FileStagingEntries.h
-    src/application/staging/editing/FileStagingPath.cpp
-    src/application/staging/editing/FileStagingPath.h
-    src/application/staging/execution/FileStagingCommandResult.cpp
-    src/application/staging/execution/FileStagingCommandResult.h
     src/application/staging/execution/FileStagingCommitter.cpp
     src/application/staging/execution/FileStagingCommitter.h
     src/application/staging/execution/FileStagingTask.cpp
     src/application/staging/execution/FileStagingTask.h
     src/application/staging/policy/AutomaticCommitPolicy.h
-    src/application/staging/contracts/AutomaticCommitDisposition.h
     src/application/staging/persistence/DurableFileStagingStore.cpp
     src/application/staging/persistence/DurableFileStagingStore.h
-    src/application/staging/persistence/FileStagingRegistry.cpp
-    src/application/staging/persistence/FileStagingRegistry.h
     src/application/startup/ApplicationCommand.h
     src/application/startup/StartupOptions.cpp
     src/application/startup/StartupOptions.h
@@ -307,12 +283,8 @@ set(UWF_APPLICATION_SOURCES
     src/application/uwf/adapters/UwfConfigurationRepository.h
     src/application/uwf/adapters/UwfMaintenanceRepositoryFactory.cpp
     src/application/uwf/adapters/UwfMaintenanceRepositoryFactory.h
-    src/application/uwf/adapters/UwfOverlayOperations.cpp
-    src/application/uwf/adapters/UwfOverlayOperations.h
     src/application/uwf/adapters/UwfOverlayMaintenance.cpp
     src/application/uwf/adapters/UwfOverlayMaintenance.h
-    src/application/uwf/adapters/UwfOverlayReaders.cpp
-    src/application/uwf/adapters/UwfOverlayReaders.h
     src/application/uwf/adapters/UwfApplicationStateSource.cpp
     src/application/uwf/adapters/UwfApplicationStateSource.h
     src/application/uwf/adapters/UwfReadState.cpp
@@ -329,8 +301,8 @@ set(UWF_PRESENTATION_MODELS_SOURCES
 
 
 set(UWF_VIEWMODEL_SOURCES
-    src/presentation/viewmodels/commit/CommitBatchViewModel.cpp
-    src/presentation/viewmodels/commit/CommitBatchViewModel.h
+    src/presentation/viewmodels/commit/CommitDispatcher.cpp
+    src/presentation/viewmodels/commit/CommitDispatcher.h
     src/presentation/viewmodels/commit/CommitOperationViewModel.cpp
     src/presentation/viewmodels/commit/CommitOperationViewModel.h
     src/presentation/viewmodels/commit/CommitReportViewModel.cpp
@@ -339,9 +311,12 @@ set(UWF_VIEWMODEL_SOURCES
     src/presentation/viewmodels/common/ContentLoadState.h
     src/presentation/viewmodels/common/LoadingGate.cpp
     src/presentation/viewmodels/common/LoadingGate.h
-    src/presentation/viewmodels/common/ObservationPause.h
+    src/presentation/viewmodels/common/ModelPublishGate.h
+    src/presentation/viewmodels/common/ByteFormat.cpp
+    src/presentation/viewmodels/common/ByteFormat.h
     src/presentation/viewmodels/common/PresentationText.h
     src/presentation/viewmodels/common/AutomaticCommitText.h
+    src/presentation/viewmodels/common/FileCommitDecision.h
     src/presentation/viewmodels/common/PresentationTiming.h
     src/presentation/viewmodels/common/RuntimeWriteText.cpp
     src/presentation/viewmodels/common/RuntimeWriteText.h
@@ -368,8 +343,6 @@ set(UWF_VIEWMODEL_SOURCES
     src/presentation/viewmodels/configuration/OverlaySettingsEditViewModel.h
     src/presentation/viewmodels/configuration/VolumeConfigurationViewModel.cpp
     src/presentation/viewmodels/configuration/VolumeConfigurationViewModel.h
-    src/presentation/viewmodels/configuration/VolumeStatusViewModel.cpp
-    src/presentation/viewmodels/configuration/VolumeStatusViewModel.h
     src/presentation/viewmodels/diagnostics/DiagnosticReportFormatter.cpp
     src/presentation/viewmodels/diagnostics/DiagnosticReportFormatter.h
     src/presentation/viewmodels/diagnostics/DiagnosticReportViewModel.cpp
@@ -392,12 +365,15 @@ set(UWF_VIEWMODEL_SOURCES
     src/presentation/viewmodels/power/PowerDialogState.h
     src/presentation/viewmodels/power/PowerDialogViewModel.cpp
     src/presentation/viewmodels/power/PowerDialogViewModel.h
+    src/presentation/viewmodels/registry/RegistryPickerMode.h
     src/presentation/viewmodels/registry/RegistryPickerViewModel.cpp
     src/presentation/viewmodels/registry/RegistryPickerViewModel.h
     src/presentation/viewmodels/registry/RegistryValueModel.cpp
     src/presentation/viewmodels/registry/RegistryValueModel.h
     src/presentation/viewmodels/settings/UserConfigExportViewModel.cpp
     src/presentation/viewmodels/settings/UserConfigExportViewModel.h
+    src/presentation/viewmodels/shell/EnhancedModeStatusPresenter.cpp
+    src/presentation/viewmodels/shell/EnhancedModeStatusPresenter.h
     src/presentation/viewmodels/shell/MainWindowViewModel.cpp
     src/presentation/viewmodels/shell/MainWindowViewModel.h
     src/presentation/viewmodels/staging/FileStagingResultText.cpp
@@ -407,70 +383,31 @@ set(UWF_VIEWMODEL_SOURCES
 )
 
 
-set(UWF_WINDOWS_INFRASTRUCTURE_SOURCES
+set(UWF_WINDOWS_PLATFORM_SOURCES
+    src/infrastructure/windows/compatibility/NativeWindowsVersion.cpp
+    src/infrastructure/windows/compatibility/NativeWindowsVersion.h
+    src/infrastructure/windows/compatibility/WindowsCompatibility.h
     src/infrastructure/windows/console/ConsoleSession.cpp
     src/infrastructure/windows/console/ConsoleSession.h
-    src/infrastructure/windows/console/WindowsConsoleEnvironment.cpp
-    src/infrastructure/windows/console/WindowsConsoleEnvironment.h
-    src/infrastructure/windows/process/UiElevation.cpp
-    src/infrastructure/windows/process/UiElevation.h
-    src/infrastructure/uwf/windows/PhysicalVolumeObservation.cpp
-    src/infrastructure/uwf/windows/PhysicalVolumeObservation.h
-    src/infrastructure/uwf/windows/RuntimeAdmissionFacts.cpp
-    src/infrastructure/uwf/windows/RuntimeAdmissionFacts.h
-    src/infrastructure/uwf/windows/csp/CspUwfBackend.cpp
-    src/infrastructure/uwf/windows/csp/CspUwfBackend.h
-    src/infrastructure/uwf/windows/environment/WindowsConfigurationEnvironment.cpp
-    src/infrastructure/uwf/windows/environment/WindowsConfigurationEnvironment.h
-    src/infrastructure/uwf/windows/execution/MtaUwf.cpp
-    src/infrastructure/uwf/windows/execution/MtaUwf.h
-    src/infrastructure/uwf/windows/native/NativeUwfAbi.h
-    src/infrastructure/uwf/windows/native/NativeUwfBackend.cpp
-    src/infrastructure/uwf/windows/native/NativeUwfBackend.h
-    src/infrastructure/uwf/windows/wmi/WmiUwfBackend.cpp
-    src/infrastructure/uwf/windows/wmi/WmiUwfBackend.h
-    src/infrastructure/windows/commit/WindowsCommitTraversalSource.cpp
-    src/infrastructure/windows/commit/WindowsCommitTraversalSource.h
-    src/infrastructure/windows/commit/WindowsFileTraversalSource.cpp
-    src/infrastructure/windows/commit/WindowsFileTraversalSource.h
-    src/infrastructure/windows/compatibility/SystemCheck.cpp
-    src/infrastructure/windows/compatibility/SystemCheck.h
-    src/infrastructure/windows/compatibility/WindowsCompatibility.h
-    src/infrastructure/windows/compatibility/WindowsVersion.cpp
-    src/infrastructure/windows/compatibility/WindowsVersion.h
-    src/infrastructure/windows/diagnostics/SystemHardwareInfo.cpp
-    src/infrastructure/windows/diagnostics/SystemHardwareInfo.h
-    src/infrastructure/windows/diagnostics/WindowsSystemInformationSource.cpp
-    src/infrastructure/windows/diagnostics/WindowsSystemInformationSource.h
-    src/infrastructure/windows/errors/WindowsErrorText.cpp
-    src/infrastructure/windows/errors/WindowsErrorText.h
     src/infrastructure/windows/errors/WindowsSystemError.cpp
     src/infrastructure/windows/errors/WindowsSystemError.h
     src/infrastructure/windows/execution/MtaExecutor.cpp
     src/infrastructure/windows/execution/MtaExecutor.h
-    src/infrastructure/windows/filesystem/browsing/LocalFileBrowser.cpp
-    src/infrastructure/windows/filesystem/browsing/LocalFileBrowser.h
-    src/infrastructure/windows/filesystem/paths/VolumePaths.cpp
-    src/infrastructure/windows/filesystem/paths/VolumePaths.h
-    src/infrastructure/windows/filesystem/text/AtomicTextFileWriter.cpp
-    src/infrastructure/windows/filesystem/text/AtomicTextFileWriter.h
-    src/infrastructure/windows/filesystem/text/BoundedTextFileReader.cpp
-    src/infrastructure/windows/filesystem/text/BoundedTextFileReader.h
-    src/infrastructure/windows/filesystem/text/CreateOnlyTextFileWriter.cpp
-    src/infrastructure/windows/filesystem/text/CreateOnlyTextFileWriter.h
+    src/infrastructure/windows/filesystem/ProtectedProgramData.cpp
+    src/infrastructure/windows/filesystem/ProtectedProgramData.h
     src/infrastructure/windows/filesystem/WindowsFileSystem.cpp
     src/infrastructure/windows/filesystem/WindowsFileSystem.h
-    src/infrastructure/windows/ipc/ApplicationCommandProtocol.cpp
-    src/infrastructure/windows/ipc/ApplicationCommandProtocol.h
-    src/infrastructure/windows/ipc/EnhancedModeAgent.cpp
-    src/infrastructure/windows/ipc/EnhancedModeAgent.h
     src/infrastructure/windows/ipc/EnhancedModeProtocol.h
     src/infrastructure/windows/ipc/NamedPipeIo.cpp
     src/infrastructure/windows/ipc/NamedPipeIo.h
+    src/infrastructure/windows/management/ManagementMta.cpp
+    src/infrastructure/windows/management/ManagementMta.h
     src/infrastructure/windows/management/csp/DmCspTransport.cpp
     src/infrastructure/windows/management/csp/DmCspTransport.h
     src/infrastructure/windows/management/csp/WapProvisioningXml.cpp
     src/infrastructure/windows/management/csp/WapProvisioningXml.h
+    src/infrastructure/windows/management/wmi/MtaWmiOperations.cpp
+    src/infrastructure/windows/management/wmi/MtaWmiOperations.h
     src/infrastructure/windows/management/wmi/WmiError.cpp
     src/infrastructure/windows/management/wmi/WmiError.h
     src/infrastructure/windows/management/wmi/WmiException.cpp
@@ -480,83 +417,136 @@ set(UWF_WINDOWS_INFRASTRUCTURE_SOURCES
     src/infrastructure/windows/management/wmi/WmiOperations.h
     src/infrastructure/windows/management/wmi/WmiRowUtil.cpp
     src/infrastructure/windows/management/wmi/WmiRowUtil.h
+    src/infrastructure/windows/management/wmi/WmiRuntime.cpp
     src/infrastructure/windows/management/wmi/WmiRuntime.h
     src/infrastructure/windows/management/wmi/WmiSession.cpp
     src/infrastructure/windows/management/wmi/WmiSession.h
     src/infrastructure/windows/management/wmi/WmiTypes.cpp
     src/infrastructure/windows/management/wmi/WmiTypes.h
+    src/infrastructure/windows/management/wmi/WmiVariantCodec.cpp
+    src/infrastructure/windows/management/wmi/WmiVariantCodec.h
     src/infrastructure/windows/process/CrashHandler.cpp
     src/infrastructure/windows/process/CrashHandler.h
-    src/infrastructure/windows/process/SecureSingleInstance.cpp
-    src/infrastructure/windows/process/SecureSingleInstance.h
-    src/infrastructure/windows/overlay/WindowsOverlayMaintenanceObservations.cpp
-    src/infrastructure/windows/overlay/WindowsOverlayMaintenanceObservations.h
-    src/infrastructure/windows/power/WindowsHibernationCapabilities.cpp
-    src/infrastructure/windows/power/WindowsHibernationCapabilities.h
-    src/infrastructure/windows/registry/RegistryCommitPlan.cpp
-    src/infrastructure/windows/registry/RegistryCommitPlan.h
+    src/infrastructure/windows/process/ProcessBootstrap.cpp
+    src/infrastructure/windows/process/ProcessBootstrap.h
+    src/infrastructure/windows/process/UiElevation.cpp
+    src/infrastructure/windows/process/UiElevation.h
     src/infrastructure/windows/registry/RegistryKey.cpp
     src/infrastructure/windows/registry/RegistryKey.h
-    src/infrastructure/windows/registry/RegistryLimits.h
-    src/infrastructure/windows/registry/WindowsRegistryBrowser.cpp
-    src/infrastructure/windows/registry/WindowsRegistryBrowser.h
+    src/infrastructure/windows/resources/ComApartment.h
     src/infrastructure/windows/resources/ComPtr.h
     src/infrastructure/windows/resources/SystemLibrary.cpp
     src/infrastructure/windows/resources/SystemLibrary.h
     src/infrastructure/windows/resources/UniqueHandle.h
     src/infrastructure/windows/security/ExecutableIdentity.cpp
     src/infrastructure/windows/security/ExecutableIdentity.h
-    src/infrastructure/windows/security/ProcessTokenDiagnostics.cpp
-    src/infrastructure/windows/security/ProcessTokenDiagnostics.h
+    src/infrastructure/windows/security/ExecutablePathSecurity.cpp
+    src/infrastructure/windows/security/ExecutablePathSecurity.h
+    src/infrastructure/windows/security/TokenSecurity.cpp
+    src/infrastructure/windows/security/TokenSecurity.h
     src/infrastructure/windows/service/AgentSupervision.cpp
     src/infrastructure/windows/service/AgentSupervision.h
     src/infrastructure/windows/service/EnhancedModeAgentHost.cpp
     src/infrastructure/windows/service/EnhancedModeAgentHost.h
-    src/infrastructure/windows/service/EnhancedModeServiceRuntime.cpp
-    src/infrastructure/windows/service/EnhancedModeServiceRuntime.h
     src/infrastructure/windows/service/PreshutdownCommitGate.h
-    src/infrastructure/windows/service/WindowsEnhancedModeServiceControl.cpp
-    src/infrastructure/windows/service/WindowsEnhancedModeServiceControl.h
-    src/infrastructure/windows/settings/IniUserConfig.cpp
-    src/infrastructure/windows/settings/IniUserConfig.h
+    src/infrastructure/windows/service/ServiceFileLog.cpp
+    src/infrastructure/windows/service/ServiceFileLog.h
     src/infrastructure/windows/shell/WindowsShell.cpp
     src/infrastructure/windows/shell/WindowsShell.h
-    src/infrastructure/windows/staging/RegistryFileStagingCodec.cpp
-    src/infrastructure/windows/staging/RegistryFileStagingCodec.h
-    src/infrastructure/windows/staging/RegistryFileStagingStore.cpp
-    src/infrastructure/windows/staging/RegistryFileStagingStore.h
-    src/infrastructure/windows/storage/WindowsVolumeRepository.cpp
-    src/infrastructure/windows/storage/WindowsVolumeRepository.h
-    src/infrastructure/windows/storage/AllVolumeProtectionScope.cpp
-    src/infrastructure/windows/storage/AllVolumeProtectionScope.h
     src/infrastructure/windows/text/UnicodeConversion.cpp
     src/infrastructure/windows/text/UnicodeConversion.h
 )
 
-
-set(UWF_CONFIGURATION_COMPOSITION_SOURCES
-    src/composition/uwf/ConfigurationComposition.cpp
-    src/composition/uwf/ConfigurationComposition.h
+set(UWF_WINDOWS_UWF_BACKEND_SOURCES
+    src/infrastructure/uwf/windows/PhysicalVolumeObservation.cpp
+    src/infrastructure/uwf/windows/PhysicalVolumeObservation.h
+    src/infrastructure/uwf/windows/RuntimeAdmissionFacts.cpp
+    src/infrastructure/uwf/windows/RuntimeAdmissionFacts.h
+    src/infrastructure/uwf/windows/VolumeDeviceIo.cpp
+    src/infrastructure/uwf/windows/VolumeDeviceIo.h
+    src/infrastructure/uwf/windows/WindowsVolumeProtectionInventory.cpp
+    src/infrastructure/uwf/windows/WindowsVolumeProtectionInventory.h
+    src/infrastructure/uwf/windows/csp/CspUwfBackend.cpp
+    src/infrastructure/uwf/windows/csp/CspUwfBackend.h
+    src/infrastructure/uwf/windows/environment/WindowsConfigurationEnvironment.cpp
+    src/infrastructure/uwf/windows/environment/WindowsConfigurationEnvironment.h
+    src/infrastructure/uwf/windows/native/NativeUwfAbi.h
+    src/infrastructure/uwf/windows/native/NativeUwfBackend.cpp
+    src/infrastructure/uwf/windows/native/NativeUwfBackend.h
+    src/infrastructure/uwf/windows/wmi/WmiUwfBackend.cpp
+    src/infrastructure/uwf/windows/wmi/WmiUwfBackend.h
 )
 
+set(UWF_WINDOWS_ADAPTER_SOURCES
+    src/infrastructure/windows/commit/WindowsCommitTraversalSource.cpp
+    src/infrastructure/windows/commit/WindowsCommitTraversalSource.h
+    src/infrastructure/windows/compatibility/SystemCheck.cpp
+    src/infrastructure/windows/compatibility/SystemCheck.h
+    src/infrastructure/windows/compatibility/WindowsVersion.cpp
+    src/infrastructure/windows/compatibility/WindowsVersion.h
+    src/infrastructure/windows/console/WindowsConsoleEnvironment.cpp
+    src/infrastructure/windows/console/WindowsConsoleEnvironment.h
+    src/infrastructure/windows/diagnostics/SystemHardwareInfo.cpp
+    src/infrastructure/windows/diagnostics/SystemHardwareInfo.h
+    src/infrastructure/windows/diagnostics/WindowsSystemInformationSource.cpp
+    src/infrastructure/windows/diagnostics/WindowsSystemInformationSource.h
+    src/infrastructure/windows/filesystem/browsing/LocalFileBrowser.cpp
+    src/infrastructure/windows/filesystem/browsing/LocalFileBrowser.h
+    src/infrastructure/windows/filesystem/paths/VolumePaths.cpp
+    src/infrastructure/windows/filesystem/paths/VolumePaths.h
+    src/infrastructure/windows/filesystem/WindowsTextFileIo.cpp
+    src/infrastructure/windows/filesystem/WindowsTextFileIo.h
+    src/infrastructure/windows/ipc/ApplicationCommandProtocol.cpp
+    src/infrastructure/windows/ipc/ApplicationCommandProtocol.h
+    src/infrastructure/windows/ipc/EnhancedModeAgent.cpp
+    src/infrastructure/windows/ipc/EnhancedModeAgent.h
+    src/infrastructure/windows/overlay/WindowsOverlayMaintenanceObservations.cpp
+    src/infrastructure/windows/overlay/WindowsOverlayMaintenanceObservations.h
+    src/infrastructure/windows/power/WindowsHibernationCapabilities.cpp
+    src/infrastructure/windows/power/WindowsHibernationCapabilities.h
+    src/infrastructure/windows/process/SecureSingleInstance.cpp
+    src/infrastructure/windows/process/SecureSingleInstance.h
+    src/infrastructure/windows/registry/RegistryCommitPlan.cpp
+    src/infrastructure/windows/registry/RegistryCommitPlan.h
+    src/infrastructure/windows/registry/WindowsRegistryBrowser.cpp
+    src/infrastructure/windows/registry/WindowsRegistryBrowser.h
+    src/infrastructure/windows/security/ProcessTokenDiagnostics.cpp
+    src/infrastructure/windows/security/ProcessTokenDiagnostics.h
+    src/infrastructure/windows/service/EnhancedModeServiceRuntime.cpp
+    src/infrastructure/windows/service/EnhancedModeServiceRuntime.h
+    src/infrastructure/windows/service/WindowsEnhancedModeServiceControl.cpp
+    src/infrastructure/windows/service/WindowsEnhancedModeServiceControl.h
+    src/infrastructure/windows/settings/IniUserConfig.cpp
+    src/infrastructure/windows/settings/IniUserConfig.h
+    src/infrastructure/windows/settings/WindowsThemePreferences.cpp
+    src/infrastructure/windows/settings/WindowsThemePreferences.h
+    src/infrastructure/windows/staging/RegistryFileStagingCodec.cpp
+    src/infrastructure/windows/staging/RegistryFileStagingCodec.h
+    src/infrastructure/windows/staging/RegistryFileStagingStore.cpp
+    src/infrastructure/windows/staging/RegistryFileStagingStore.h
+    src/infrastructure/windows/storage/Win32VolumeInventory.h
+    src/infrastructure/windows/storage/WindowsVolumeRepository.cpp
+    src/infrastructure/windows/storage/WindowsVolumeRepository.h
+)
+
+
 set(UWF_SYSTEM_COMPOSITION_SOURCES
-    src/composition/uwf/MaintenanceComposition.cpp
-    src/composition/uwf/MaintenanceComposition.h
-    src/composition/uwf/SystemCapability.cpp
-    src/composition/uwf/SystemCapability.h
     src/composition/uwf/SystemUwf.cpp
     src/composition/uwf/SystemUwf.h
 )
 
 
-set(UWF_VIEW_SOURCES
+set(UWF_APPEARANCE_SOURCES
     src/presentation/appearance/AppearanceTransition.cpp
     src/presentation/appearance/AppearanceTransition.h
     src/presentation/appearance/I18n.cpp
     src/presentation/appearance/I18n.h
     src/presentation/appearance/ThemeManager.cpp
     src/presentation/appearance/ThemeManager.h
-    src/presentation/appearance/WindowAppearance.h
+)
+
+set(UWF_DIALOG_SOURCES
+    src/presentation/dialogs/ModalExecution.h
     src/presentation/dialogs/DialogAppearance.cpp
     src/presentation/dialogs/DialogAppearance.h
     src/presentation/dialogs/DialogCloseButton.cpp
@@ -567,12 +557,30 @@ set(UWF_VIEW_SOURCES
     src/presentation/dialogs/Dialogs.h
     src/presentation/dialogs/DialogWindow.cpp
     src/presentation/dialogs/DialogWindow.h
+    src/presentation/dialogs/FileDialogProvider.h
     src/presentation/dialogs/InformationDialog.cpp
     src/presentation/dialogs/InformationDialog.h
     src/presentation/dialogs/PanelDialog.cpp
     src/presentation/dialogs/PanelDialog.h
-    src/presentation/views/commit/CommitDispatcher.cpp
-    src/presentation/views/commit/CommitDispatcher.h
+)
+
+set(UWF_OVERLAY_HUD_SOURCES
+    src/presentation/views/overlay/coordination/OverlayContextMenu.cpp
+    src/presentation/views/overlay/coordination/OverlayContextMenu.h
+    src/presentation/views/overlay/coordination/OverlayHub.cpp
+    src/presentation/views/overlay/coordination/OverlayHub.h
+    src/presentation/views/overlay/coordination/OverlayHubFactory.h
+    src/presentation/views/overlay/coordination/OverlayHubView.cpp
+    src/presentation/views/overlay/coordination/OverlayHubView.h
+    src/presentation/views/overlay/hud/OverlayFloatingWidget.cpp
+    src/presentation/views/overlay/hud/OverlayFloatingWidget.h
+    src/presentation/views/overlay/hud/OverlayHudPalette.h
+    src/presentation/views/overlay/hud/OverlayHudRenderer.cpp
+    src/presentation/views/overlay/hud/OverlayHudRenderer.h
+    src/presentation/views/overlay/usage/UsageBarGeometry.h
+)
+
+set(UWF_VIEW_SOURCES
     src/presentation/views/commit/CommitInteractionAdapter.cpp
     src/presentation/views/commit/CommitInteractionAdapter.h
     src/presentation/views/commit/CommitOperationDialog.cpp
@@ -583,6 +591,8 @@ set(UWF_VIEW_SOURCES
     src/presentation/views/commit/CommitResultSummary.h
     src/presentation/views/configuration/exclusions/ExclusionListWidget.cpp
     src/presentation/views/configuration/exclusions/ExclusionListWidget.h
+    src/presentation/views/configuration/exclusions/ManualExclusionDialog.cpp
+    src/presentation/views/configuration/exclusions/ManualExclusionDialog.h
     src/presentation/views/configuration/global/GlobalStatusPanel.cpp
     src/presentation/views/configuration/global/GlobalStatusPanel.h
     src/presentation/views/configuration/importing/ImportDialog.cpp
@@ -617,20 +627,10 @@ set(UWF_VIEW_SOURCES
     src/presentation/views/files/FilePickerDialogFactory.cpp
     src/presentation/views/files/FilePickerDialogFactory.h
     src/presentation/views/files/FilePickerDialog.h
-    src/presentation/views/overlay/coordination/OverlayContextMenu.cpp
-    src/presentation/views/overlay/coordination/OverlayContextMenu.h
-    src/presentation/views/overlay/coordination/OverlayHub.cpp
-    src/presentation/views/overlay/coordination/OverlayHub.h
-    src/presentation/views/overlay/coordination/OverlayHubFactory.h
-    src/presentation/views/overlay/coordination/OverlayHubView.cpp
-    src/presentation/views/overlay/coordination/OverlayHubView.h
     src/presentation/views/overlay/coordination/OverlayPresentationController.cpp
     src/presentation/views/overlay/coordination/OverlayPresentationController.h
     src/presentation/views/overlay/files/OverlayFilesDialog.cpp
     src/presentation/views/overlay/files/OverlayFilesDialog.h
-    src/presentation/views/overlay/usage/OverlayUsageBar.cpp
-    src/presentation/views/overlay/usage/OverlayUsageBar.h
-    src/presentation/views/overlay/usage/UsageBarGeometry.h
     src/presentation/views/power/PowerActionDialog.cpp
     src/presentation/views/power/PowerActionDialog.h
     src/presentation/views/power/PowerInteractionAdapter.cpp
@@ -643,65 +643,63 @@ set(UWF_VIEW_SOURCES
     src/presentation/views/shell/MainWindow.h
     src/presentation/views/shell/StatusSurface.cpp
     src/presentation/views/shell/StatusSurface.h
-    src/presentation/views/shell/TrayController.h
-    src/presentation/views/shell/WindowChromeController.h
     src/presentation/views/shell/WindowTitleBar.cpp
     src/presentation/views/shell/WindowTitleBar.h
     src/presentation/views/shell/WindowWorkflowFactory.h
     src/presentation/views/staging/FileStagingWidget.cpp
     src/presentation/views/staging/FileStagingWidget.h
-    src/presentation/platform/DesktopPlatform.h
 )
 
-set(UWF_WINDOWS_VIEW_SOURCES
-    src/presentation/views/overlay/hud/OverlayFloatingWidget.cpp
-    src/presentation/views/overlay/hud/OverlayFloatingWidget.h
-    src/presentation/views/overlay/hud/OverlayHudPalette.h
-    src/presentation/views/overlay/hud/OverlayHudRenderer.cpp
-    src/presentation/views/overlay/hud/OverlayHudRenderer.h
-    src/presentation/views/overlay/hud/OverlayTaskbarWidget.cpp
-    src/presentation/views/overlay/hud/OverlayTaskbarWidget.h
-    src/presentation/views/overlay/taskbar/TaskbarLayoutCoordinator.cpp
-    src/presentation/views/overlay/taskbar/TaskbarLayoutCoordinator.h
-    src/presentation/views/overlay/taskbar/TaskbarLayoutCoordinatorFactory.cpp
-    src/presentation/views/overlay/taskbar/TaskbarLayoutCoordinatorFactory.h
-    src/presentation/views/overlay/taskbar/TaskbarLayoutStrategy.h
-    src/presentation/views/overlay/taskbar/Win11TaskbarEnvironment.cpp
-    src/presentation/views/overlay/taskbar/Win11TaskbarEnvironment.h
-    src/presentation/views/overlay/taskbar/Win11TaskbarLayoutStrategy.cpp
-    src/presentation/views/overlay/taskbar/Win11TaskbarLayoutStrategy.h
-    src/presentation/views/overlay/taskbar/Win11TaskbarLayoutStrategyImpl.h
+set(UWF_VIEW_PLATFORM_HEADERS
+    src/presentation/platform/DesktopPlatform.h
+    src/presentation/platform/WindowAppearance.h
+    src/presentation/platform/WindowAppearanceCommon.cpp
+    src/presentation/platform/WindowAppearanceCommon.h
+    src/presentation/platform/WindowChromeController.h
+)
+
+set(UWF_WINDOWS_VIEW_PLATFORM_SOURCES
     src/presentation/platform/windows/DesktopPlatform.cpp
     src/presentation/platform/windows/WindowAppearance.cpp
     src/presentation/platform/windows/WindowChromeController.cpp
+)
+
+set(UWF_QT_VIEW_PLATFORM_SOURCES
+    src/presentation/platform/qt/DesktopPlatform.cpp
+    src/presentation/platform/qt/WindowAppearance.cpp
+    src/presentation/platform/qt/WindowChromeController.cpp
+)
+
+set(UWF_OVERLAY_PLATFORM_HEADERS
+    src/presentation/platform/TrayController.h
+)
+
+set(UWF_WINDOWS_OVERLAY_PLATFORM_SOURCES
+    src/presentation/platform/windows/taskbar/OverlayTaskbarWidget.cpp
+    src/presentation/platform/windows/taskbar/OverlayTaskbarWidget.h
+    src/presentation/platform/windows/taskbar/TaskbarLayoutCoordinator.cpp
+    src/presentation/platform/windows/taskbar/TaskbarLayoutCoordinator.h
+    src/presentation/platform/windows/taskbar/TaskbarLayoutCoordinatorFactory.cpp
+    src/presentation/platform/windows/taskbar/TaskbarLayoutCoordinatorFactory.h
+    src/presentation/platform/windows/taskbar/TaskbarLayoutStrategy.h
+    src/presentation/platform/windows/taskbar/Win11TaskbarEnvironment.cpp
+    src/presentation/platform/windows/taskbar/Win11TaskbarEnvironment.h
+    src/presentation/platform/windows/taskbar/Win11TaskbarLayoutStrategy.cpp
+    src/presentation/platform/windows/taskbar/Win11TaskbarLayoutStrategy.h
+    src/presentation/platform/windows/taskbar/Win11TaskbarLayoutStrategyImpl.h
     src/presentation/platform/windows/TrayController.cpp
     src/presentation/platform/windows/OverlayHubFactory.cpp
 )
 
-set(UWF_QT_VIEW_SOURCES
-    src/presentation/platform/qt/DesktopPlatform.cpp
-    src/presentation/platform/qt/WindowAppearance.cpp
-    src/presentation/platform/qt/WindowChromeController.cpp
+set(UWF_QT_OVERLAY_PLATFORM_SOURCES
     src/presentation/platform/qt/TrayController.cpp
     src/presentation/platform/qt/OverlayHubFactory.cpp
 )
 
 
-set(UWF_SERVICE_HOST_SOURCES
-    src/composition/service/EnhancedModeServiceComposition.cpp
-    src/composition/service/EnhancedModeServiceComposition.h
-)
-
-
 set(UWF_DESKTOP_COMPOSITION_SOURCES
-    src/composition/desktop/DesktopPlatformPorts.cpp
-    src/composition/desktop/DesktopPlatformPorts.h
-    src/composition/desktop/MainWindowComposition.cpp
-    src/composition/desktop/MainWindowComposition.h
-    src/composition/desktop/ViewModelComposition.cpp
-    src/composition/desktop/ViewModelComposition.h
-    src/composition/desktop/WorkflowComposition.cpp
-    src/composition/desktop/WorkflowComposition.h
+    src/composition/desktop/DesktopComposition.cpp
+    src/composition/desktop/DesktopComposition.h
 )
 
 set(UWF_WINDOWS_DESKTOP_COMPOSITION_SOURCES
@@ -727,11 +725,11 @@ set(UWF_CONSOLE_PRESENTATION_SOURCES
     src/presentation/console/ConsoleRenderer.cpp
     src/presentation/console/ConsoleRenderer.h
 )
-set(UWF_CONSOLE_COMPOSITION_SOURCES
+set(UWF_ENTRY_COMPOSITION_SOURCES
     src/composition/console/ConsoleApplication.cpp
     src/composition/console/ConsoleApplication.h
-)
-set(UWF_ENTRY_COMPOSITION_SOURCES
     src/composition/entry/Application.cpp
     src/composition/entry/Application.h
+    src/composition/service/EnhancedModeServiceComposition.cpp
+    src/composition/service/EnhancedModeServiceComposition.h
 )

@@ -3,14 +3,45 @@
 #include "presentation/controls/navigation/CommandBar.h"
 
 #include <QAction>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QResizeEvent>
+#include <QStyle>
+#include <QStyleOptionToolButton>
 #include <QToolButton>
 #include <utility>
 
+#include "presentation/design/theme/DesignProperties.h"
+
 namespace uwf::ui {
+namespace {
+class CommandBarButton final : public QToolButton {
+ public:
+  explicit CommandBarButton(const bool optional, QWidget* parent) : QToolButton(parent), m_optional(optional) {
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  }
+  [[nodiscard]] bool isOptional() const { return m_optional; }
+  [[nodiscard]] QSize sizeHint() const override {
+    ensurePolished();
+    QStyleOptionToolButton opt;
+    initStyleOption(&opt);
+    return style()->sizeFromContents(QStyle::CT_ToolButton, &opt, QSize{}, this);
+  }
+  [[nodiscard]] QSize minimumSizeHint() const override { return sizeHint(); }
+
+ protected:
+  void changeEvent(QEvent* event) override {
+    QToolButton::changeEvent(event);
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange || event->type() == QEvent::LanguageChange) updateGeometry();
+  }
+
+ private:
+  bool m_optional = false;
+};
+}  // namespace
+
 CommandBar::CommandBar(QWidget* parent) : Surface(design::Color::Window, parent), m_layout(new QHBoxLayout(this)) {
-  setProperty("windowDragSurface", true);
+  setWindowDragSurface(this, true);
   setBorder(Qt::BottomEdge);
   m_layout->setContentsMargins(17, 8, 17, 14);
   m_layout->setSpacing(4);
@@ -18,9 +49,9 @@ CommandBar::CommandBar(QWidget* parent) : Surface(design::Color::Window, parent)
 }
 QAction* CommandBar::addCommand(const QString& text, const bool optional) {
   auto* action = new QAction(text, this);
-  auto* button = new QToolButton(this);
+  auto* button = new CommandBarButton(optional, this);
   button->setAutoRaise(true);
-  button->setProperty("designRole", "quiet");
+  setButtonRole(button, ButtonRole::Quiet);
   button->setDefaultAction(action);
   button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
   button->setIconSize({16, 16});
@@ -29,10 +60,11 @@ QAction* CommandBar::addCommand(const QString& text, const bool optional) {
   font.setPixelSize(design::smallFontSize);
   font.setWeight(QFont::Medium);
   button->setFont(font);
-  button->setProperty("optionalCommand", optional);
   m_buttons.append(button);
   m_layout->addWidget(button);
-  connect(action, &QAction::changed, this, [this] { arrange(); });
+  const auto syncButton = [this, button] { updateButton(button, m_compact.value_or(window()->width() <= design::compactWindowWidth)); };
+  connect(action, &QAction::changed, this, syncButton);
+  syncButton();
   return action;
 }
 void CommandBar::addSeparator() {
@@ -52,14 +84,18 @@ void CommandBar::resizeEvent(QResizeEvent* event) {
   Surface::resizeEvent(event);
   arrange();
 }
+void CommandBar::updateButton(QToolButton* button, const bool compact) {
+  const auto* cmdButton = static_cast<const CommandBarButton*>(button);
+  const auto buttonStyle = compact && cmdButton->isOptional() ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon;
+  if (button->toolButtonStyle() != buttonStyle) button->setToolButtonStyle(buttonStyle);
+  setButtonPaddingX(button, compact ? 7 : 10);
+  button->updateGeometry();
+}
 void CommandBar::arrange() {
-  for (auto* button : std::as_const(m_buttons)) {
-    const bool compact = window()->width() <= design::compactWindowWidth;
-    const bool iconOnly = compact && button->property("optionalCommand").toBool();
-    button->setToolButtonStyle(iconOnly ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
-    button->setProperty("designPaddingX", compact ? 7 : 10);
-    button->setFixedWidth(button->sizeHint().width());
-  }
+  const bool compact = window()->width() <= design::compactWindowWidth;
+  if (m_compact == compact) return;
+  m_compact = compact;
+  for (auto* button : std::as_const(m_buttons)) updateButton(button, compact);
 }
 }  // namespace uwf::ui
 

@@ -10,7 +10,7 @@
 #include "application/configuration/editing/GlobalConfigurationEditor.h"
 #include "application/configuration/editing/OverlayMaintenanceEditor.h"
 #include "application/configuration/exclusions/ExclusionEditor.h"
-#include "application/configuration/overlay/OverlayPolicyEditor.h"
+#include "application/configuration/editing/OverlayPolicyEditor.h"
 
 namespace {
 using namespace uwf;
@@ -181,7 +181,7 @@ class EditorPublicationTests final : public QObject {
     baseline.transportAvailable = true;
     core::UwfSnapshot snapshot;
     snapshot.uwfAvailable = snapshot.elevated = true;
-    policy.reset(baseline, snapshot, false);
+    policy.reset(baseline, snapshot);
     app::ExclusionEditor files(app::ExclusionEditor::Kind::File);
     QSignalSpy globalChanges(&global, &app::GlobalConfigurationEditor::availabilityChanged);
     QSignalSpy policyChanges(&policy, &app::OverlayPolicyEditor::stateChanged);

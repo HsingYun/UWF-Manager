@@ -3,16 +3,18 @@
 #include "presentation/views/shell/StatusSurface.h"
 
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/clipboard/ClipboardText.h"
+#include "presentation/controls/inputs/LinkButton.h"
 #include "presentation/controls/layout/AlignedGraphic.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 
 namespace uwf::ui {
 StatusSurface::StatusSurface(QWidget* parent)
@@ -22,8 +24,8 @@ StatusSurface::StatusSurface(QWidget* parent)
       m_pending(new TextLabel({}, TextStyle::Eyebrow, this)),
       m_access(new TextLabel({}, TextStyle::Eyebrow, this)),
       m_runtimeModes(new TextLabel({}, TextStyle::Eyebrow, this)),
-      m_copy(new QPushButton(I18n::tr("Copy"), this)),
-      m_discard(new QPushButton(I18n::tr("Discard changes"), this)),
+      m_copy(createLinkButton(I18n::tr("Copy"), QIcon(QStringLiteral(":/icons/copy.svg")), this, {.fontSize = 11, .fixedHeight = 24})),
+      m_discard(createLinkButton(I18n::tr("Discard changes"), {}, this, {.fontSize = 11, .iconSize = 0, .fixedHeight = 24})),
       m_pendingGroup(new QWidget(this)) {
   setObjectName(QStringLiteral("mainStatusSurface"));
   setBorder(Qt::TopEdge);
@@ -40,24 +42,17 @@ StatusSurface::StatusSurface(QWidget* parent)
   leading->addWidget(new AlignedGraphic(m_icon, m_text, left));
   m_text->setObjectName(QStringLiteral("statusBarLabel"));
   m_text->setElideMode(Qt::ElideRight);
-  m_text->setProperty("designTone", "muted");
+  m_text->setColorRole(design::Color::Muted);
   for (auto* label : {m_text, m_pending, m_access, m_runtimeModes}) {
     label->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
     label->setVerticalReference(TextVerticalReference::FontMetrics);
   }
   leading->addWidget(m_text);
   for (auto* button : {m_copy, m_discard}) {
-    button->setProperty("designRole", "link");
-    button->setProperty("designTextVerticalReference", QVariant::fromValue(TextVerticalReference::FontMetrics));
-    button->setFixedHeight(24);
-    auto font = button->font();
-    font.setPixelSize(11);
-    button->setFont(font);
+    setTextVerticalReference(button, TextVerticalReference::FontMetrics);
     button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
   }
   m_copy->setObjectName(QStringLiteral("statusCopyButton"));
-  m_copy->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/copy.svg")));
-  m_copy->setIconSize({14, 14});
   leading->addSpacing(4);
   leading->addWidget(m_copy, 0, Qt::AlignVCenter);
   leading->addStretch();
@@ -85,43 +80,41 @@ StatusSurface::StatusSurface(QWidget* parent)
   row->addLayout(trailing);
   connect(m_copy, &QPushButton::clicked, this, [this] {
     const QPointer self(this);
-    if (writeClipboardText(m_detail) == ClipboardWriteResult::Confirmed && self) emit copiedToClipboard();
+    if (writeClipboardText(m_detail) == ClipboardWriteResult::Submitted && self) emit copiedToClipboard();
   });
   connect(m_discard, &QPushButton::clicked, this, &StatusSurface::discardRequested);
   setPending(0);
-  setText(I18n::tr("Ready"));
   I18n::bind(this, [this] {
     m_copy->setText(I18n::tr("Copy"));
     m_discard->setText(I18n::tr("Discard changes"));
     setPending(m_pendingCount);
     setAccess(m_writable);
-    if (m_ready) setText(I18n::tr("Ready"));
-  });
-  connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] {
-    m_copy->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/copy.svg")));
-    setText(m_displayText);
+    renderMessage();
   });
 }
 void StatusSurface::setText(const QString& text) {
-  m_displayText = text;
-  m_ready = text == I18n::tr("Ready");
+  m_message = text;
+  renderMessage();
+}
+void StatusSurface::renderMessage() {
+  const bool ready = m_message.isEmpty() && m_detail.isEmpty();
   // Hover hints and selected records can contain multiple lines. Keep the
   // footer a single line; m_detail retains the original text for copying.
-  auto display = text;
+  auto display = ready ? I18n::tr("Ready") : m_message.isEmpty() ? m_detail : m_message;
   display.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
   display.replace(u'\r', u' ').replace(u'\n', u' ').replace(QChar::LineSeparator, u' ').replace(QChar::ParagraphSeparator, u' ');
   m_text->setText(display);
-  m_copy->setVisible(!m_detail.isEmpty() && text == m_detail);
-  const auto& theme = ThemeManager::instance();
-  m_icon->setIcon(theme.icon(text == I18n::tr("Ready") ? QStringLiteral(":/icons/status_success.svg") : QStringLiteral(":/icons/info.svg")));
+  m_copy->setVisible(!m_detail.isEmpty() && m_message.isEmpty());
+  m_icon->setIcon(QIcon(ready ? QStringLiteral(":/icons/status_success.svg") : QStringLiteral(":/icons/info.svg")));
 }
 void StatusSurface::setDetail(const QString& detail) {
   m_detail = detail;
-  setText(detail.isEmpty() ? I18n::tr("Ready") : detail);
+  renderMessage();
 }
 void StatusSurface::setPending(const std::size_t count) {
   m_pendingCount = count;
-  m_pending->setText(I18n::tr("%1 pending change(s)").arg(count));
+  const int pending = static_cast<int>(count);
+  m_pending->setText(I18n::tr("%n pending change(s)", nullptr, pending));
   m_pendingGroup->setVisible(count > 0);
   m_discard->setVisible(count > 0);
 }

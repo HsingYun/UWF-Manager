@@ -56,7 +56,7 @@ struct ProcessResult {
   QByteArray error;
 };
 
-enum class OutputHandles { Pipes, None, OnlyOutput, OnlyError };
+enum class OutputHandles { Pipes, None, OnlyOutput, OnlyError, UnwritableOutput };
 
 ProcessResult execute(const QStringList& arguments, const OutputHandles handles = OutputHandles::Pipes, const QString& outputFile = {},
                       const QString& errorFile = {}) {
@@ -74,10 +74,12 @@ ProcessResult execute(const QStringList& arguments, const OutputHandles handles 
   if (handles != OutputHandles::Pipes) {
     child.setCreateProcessArgumentsModifier([handles](QProcess::CreateProcessArguments* launch) {
       launch->startupInfo->dwFlags |= STARTF_USESTDHANDLES;
-      if (handles != OutputHandles::OnlyOutput) launch->startupInfo->hStdOutput = nullptr;
-      if (handles != OutputHandles::OnlyError) launch->startupInfo->hStdError = nullptr;
-      // stdin stays a pipe: it still selects the command entry with no operands,
-      // but must never make graphical output look like captured output.
+      if (handles == OutputHandles::UnwritableOutput)
+        launch->startupInfo->hStdOutput = launch->startupInfo->hStdInput;  // inherited read end of a pipe
+      else if (handles != OutputHandles::OnlyOutput)
+        launch->startupInfo->hStdOutput = nullptr;
+      if (handles != OutputHandles::OnlyError && handles != OutputHandles::UnwritableOutput) launch->startupInfo->hStdError = nullptr;
+      if (handles != OutputHandles::None) launch->startupInfo->hStdInput = nullptr;
     });
   }
   child.start();
@@ -319,8 +321,7 @@ class ConsoleApplicationTests final : public QObject {
     QFETCH(bool, nul);
     const auto handles = help ? OutputHandles::OnlyOutput : OutputHandles::OnlyError;
     const auto destination = nul ? QProcess::nullDevice() : QString{};
-    const auto result =
-        execute({help ? QStringLiteral("help") : QStringLiteral("--other")}, handles, help ? destination : QString{}, help ? QString{} : destination);
+    const auto result = execute(help ? QStringList{} : QStringList{QStringLiteral("--other")}, handles, help ? destination : QString{}, help ? QString{} : destination);
     QVERIFY(!result.dialogFound);
     QVERIFY2(result.status == QProcess::NormalExit, result.error.constData());
     QCOMPARE(result.code, help ? 0 : 87);
@@ -335,6 +336,13 @@ class ConsoleApplicationTests final : public QObject {
       QVERIFY(result.error.startsWith("Error:"));
       QVERIFY(result.error.contains("Effect: None"));
     }
+  }
+  void unavailableHelpOutputReportsStreamFailure() {
+    const auto result = execute({QStringLiteral("help")}, OutputHandles::UnwritableOutput);
+    QCOMPARE(result.status, QProcess::NormalExit);
+    QCOMPARE(result.code, 1);
+    QVERIFY(result.error.contains("Reason: Could not write standard output"));
+    QVERIFY(result.error.contains("Effect: None"));
   }
 };
 }  // namespace

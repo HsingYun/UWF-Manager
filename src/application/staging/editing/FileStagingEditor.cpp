@@ -17,7 +17,6 @@
 #include "application/paths/PathPolicy.h"
 #include "application/staging/editing/FileStagingConflictPolicy.h"
 #include "application/staging/editing/FileStagingEntries.h"
-#include "application/staging/editing/FileStagingPath.h"
 #include "foundation/logging/Log.h"
 #include "foundation/paths/DriveLetter.h"
 
@@ -26,8 +25,7 @@ namespace uwf::app {
 namespace {
 
 void sortEntries(QList<FileStagingEntry>& entries) {
-  std::ranges::sort(entries,
-                    [](const FileStagingEntry& lhs, const FileStagingEntry& rhs) { return QString::compare(lhs.path, rhs.path, Qt::CaseInsensitive) < 0; });
+  std::ranges::sort(entries, [](const FileStagingEntry& lhs, const FileStagingEntry& rhs) { return compareObjectNames(lhs.path, rhs.path) < 0; });
 }
 
 QList<FileStagingEntry> entriesForDrive(const QList<FileStagingEntry>& entries, const QString& driveLetter, const FileStagingDraft::DriveMap& drives,
@@ -50,8 +48,9 @@ class EditingObservations final : public CommitTraversalSource {
   FileCommitTarget resolveFileTarget(const QString& path) const override {
     return observe(m_targets, path, [&] { return m_source->resolveFileTarget(path); });
   }
-  std::string driveLetterForPath(const QString& path) const override {
-    return observe(m_drives, path, [&] { return m_source->driveLetterForPath(path, resolveFileTarget(path)); });
+  std::string driveLetterForPath(const QString& path) const override { return driveLetterForPath(path, resolveFileTarget(path)); }
+  std::string driveLetterForPath(const QString& path, const FileCommitTarget& target) const override {
+    return observe(m_drives, DriveKey{ObjectIdentity(path), target.volumeId}, [&] { return m_source->driveLetterForPath(path, target); });
   }
   std::optional<CommitNode> inspect(const CommitNode& target) const override {
     auto node = m_source->inspect(target);
@@ -64,14 +63,16 @@ class EditingObservations final : public CommitTraversalSource {
   }
 
  private:
-  template <typename Value, typename Read>
-  static Value observe(std::map<QString, std::variant<Value, std::exception_ptr>, ObjectNameLess>& values, const QString& path, Read read) {
-    auto found = values.find(path);
+  using DriveKey = std::pair<ObjectIdentity, std::string>;
+  template <typename Map, typename Key, typename Read>
+  static auto observe(Map& values, const Key& key, Read read) -> std::variant_alternative_t<0, typename Map::mapped_type> {
+    using Value = std::variant_alternative_t<0, typename Map::mapped_type>;
+    auto found = values.find(key);
     if (found == values.end()) {
       try {
-        found = values.emplace(path, read()).first;
+        found = values.emplace(key, read()).first;
       } catch (...) {
-        found = values.emplace(path, std::current_exception()).first;
+        found = values.emplace(key, std::current_exception()).first;
       }
     }
     if (const auto* error = std::get_if<std::exception_ptr>(&found->second)) std::rethrow_exception(*error);
@@ -79,8 +80,29 @@ class EditingObservations final : public CommitTraversalSource {
   }
   std::shared_ptr<const CommitTraversalSource> m_source;
   mutable std::map<QString, std::variant<FileCommitTarget, std::exception_ptr>, ObjectNameLess> m_targets;
-  mutable std::map<QString, std::variant<std::string, std::exception_ptr>, ObjectNameLess> m_drives;
+  mutable std::map<DriveKey, std::variant<std::string, std::exception_ptr>> m_drives;
 };
+
+template <class Reject>
+bool pathBelongsToDrive(const QString& path, const QString& driveLetter, const CommitTraversalSource& source, const std::function<bool()>& current,
+                        const Reject& reject) {
+  try {
+    const auto targetDrive = QString::fromStdString(source.driveLetterForPath(path));
+    if (!current()) return false;
+    if (targetDrive.isEmpty()) {
+      reject(FileStagingRejection::Kind::MissingDrive, path);
+      return false;
+    }
+    if (targetDrive.compare(driveLetter, Qt::CaseInsensitive) != 0) {
+      reject(FileStagingRejection::Kind::WrongDrive, targetDrive);
+      return false;
+    }
+    return true;
+  } catch (const std::exception& error) {
+    if (current()) reject(FileStagingRejection::Kind::ResolutionFailed, QString::fromUtf8(error.what()));
+    return false;
+  }
+}
 
 }  // namespace
 
@@ -99,7 +121,6 @@ FileStagingEditor::FileStagingEditor(QString driveLetter, FileStagingDraft& draf
   });
   connect(&draft, &FileStagingDraft::busyChanged, this, &FileStagingEditing::busyChanged);
   connect(&draft, &QObject::destroyed, this, &FileStagingEditor::load);
-  m_storageAvailable = draft.storageAvailable();
   m_storageError = draft.storageError();
 }
 
@@ -117,18 +138,20 @@ void FileStagingEditor::load() {
       setStorageUnavailable(ApplicationText::tr("The file staging list could not be read:\n%1").arg(ApplicationText::tr("Unavailable")), generation);
       return;
     }
+    // Never poison storage availability when the draft only requires reconciliation
+    // after an interrupted write; callers reconcile via prepareLoad() / reconcile().
+    if (draft->reconciliationRequired()) return;
     const auto snapshot = draft->readSnapshot();
     if (!current()) return;
     auto visibleBaseline = entriesForDrive(snapshot.baseline, driveLetter, snapshot.baselineDrives, m_scope);
     auto visibleEntries = entriesForDrive(snapshot.entries, driveLetter, snapshot.drives, m_scope);
     sortEntries(visibleBaseline);
     sortEntries(visibleEntries);
-    const bool recovered = !m_storageAvailable;
+    const bool recovered = !storageAvailable();
     // Publish only after committing the full projection; reentrant loads or
     // destruction must prevent this operation from overwriting newer state.
     m_baselineEntries = std::move(visibleBaseline);
     m_entries = std::move(visibleEntries);
-    m_storageAvailable = true;
     m_storageError.clear();
     if (m_conflicts) m_conflicts->setStagedEntries(snapshot.entries);
     if (!current()) return;
@@ -138,7 +161,7 @@ void FileStagingEditor::load() {
   } catch (const std::exception& error) {
     if (current() && draft) {
       if (!draft->acceptReadFailure(revision, QString::fromUtf8(error.what()))) return;
-      if (current() && m_storageAvailable) setStorageUnavailable(draft->storageError(), generation);
+      if (current() && storageAvailable()) setStorageUnavailable(draft->storageError(), generation);
     }
   }
 }
@@ -158,7 +181,7 @@ FileStagingPreparation FileStagingEditor::prepareUpdate(const Update update, QLi
   if (!draft || draft->busy()) return {};
   std::optional<FileStagingDraft::ReadSnapshot> cached;
   try {
-    if (draft->storageAvailable()) cached = draft->cachedSnapshot();
+    if (!draft->reconciliationRequired() && draft->storageAvailable()) cached = draft->cachedSnapshot();
   } catch (const std::exception& error) {
     reportUpdateFailure(QString::fromUtf8(error.what()));
     return {};
@@ -186,11 +209,24 @@ FileStagingPreparation FileStagingEditor::prepareUpdate(const Update update, QLi
       if (!prepared->initial) return;
       const auto& baseline = prepared->initial->projection;
       const auto& target = prepared->initial->target ? *prepared->initial->target : baseline;
-      snapshot = FileStagingDraft::ReadSnapshot{target.entries, baseline.entries, target.drives, baseline.drives};
+      snapshot = FileStagingDraft::ReadSnapshot{target.entries, baseline.entries, target.drives, baseline.drives, prepared->initial->coveredBaseline};
     }
     if (update == Update::Load || stop.stop_requested()) return;
-    prepared->candidate =
-        prepareEntries(update, snapshot->entries, snapshot->baseline, entries, paths, drive, source, conflict, [stop] { return !stop.stop_requested(); });
+    const auto active = [stop] { return !stop.stop_requested(); };
+    const StagingEditContext context{drive, source, conflict, active};
+    switch (update) {
+      case Update::Add:
+        prepared->candidate = prepareAdd(snapshot->entries, entries, context);
+        break;
+      case Update::Remove:
+        prepared->candidate = prepareRemove(snapshot->entries, snapshot->coveredBaseline, paths, context);
+        break;
+      case Update::Restore:
+        prepared->candidate = prepareRestore(snapshot->entries, snapshot->baseline, paths, context);
+        break;
+      case Update::Load:
+        return;
+    }
     if (prepared->candidate && prepared->candidate->changed) prepared->projection = project(prepared->candidate->entries, stop);
   };
   auto cancel = [self, draft, generation] {
@@ -198,7 +234,7 @@ FileStagingPreparation FileStagingEditor::prepareUpdate(const Update update, QLi
     if (self) ++self->m_editGeneration;
     if (draft) draft->setBusy(false);
   };
-  auto complete = [self, draft, prepared, generation, revision, reading](const std::exception_ptr failure) mutable {
+  auto complete = [self, draft, prepared, generation, revision, reading, update](const std::exception_ptr failure) mutable {
     if (!draft || (self && self->m_editGeneration != generation)) return;
     const auto finished = qScopeGuard([draft] {
       if (draft) draft->setBusy(false);
@@ -227,18 +263,47 @@ FileStagingPreparation FileStagingEditor::prepareUpdate(const Update update, QLi
     }
     if (!self || !draft || self->m_editGeneration != generation || draft->revision() != acceptedRevision) return;
     if (prepared->candidate && prepared->candidate->changed && prepared->projection) {
+      bool shouldCommit = true;
       // Exclusions may have changed while the host observations were in flight.
+      // Filter out only the newly conflicting additions so valid batch items succeed.
       if (self->m_conflicts) {
         const auto previous = draft->cachedSnapshot();
-        const auto additions = FileStagingChanges{previous->entries, prepared->projection->entries}.added();
-        for (const auto& entry : additions) {
+        auto& projection = *prepared->projection;
+        // Check the admitted selections before directory coverage can hide their children.
+        auto additions = FileStagingChanges{previous->entries, prepared->candidate->entries}.added();
+        const auto rejected = additions.removeIf([&](const FileStagingEntry& entry) {
           if (const auto conflict = self->m_conflicts->conflictingExclusion(entry)) {
-            self->reject(FileStagingRejection::Kind::ExclusionConflict, *conflict);
-            return;
+            prepared->candidate->rejections.append({FileStagingRejection::Kind::ExclusionConflict, *conflict});
+            return true;
+          }
+          return false;
+        });
+        if (rejected) {
+          shouldCommit = update == Update::Add && !additions.isEmpty();
+          if (shouldCommit) {
+            std::map<FileStagingEntryKey, FileCommitTarget> observedTargets;
+            for (const auto& entry : std::as_const(projection.entries))
+              if (entry.fileTarget) observedTargets.try_emplace(fileStagingEntryKey(entry), *entry.fileTarget);
+            for (const auto& entry : std::as_const(projection.covered))
+              if (entry.fileTarget) observedTargets.try_emplace(fileStagingEntryKey(entry), *entry.fileTarget);
+            auto retained = previous->entries;
+            for (auto& entry : retained) {
+              if (!entry.fileTarget) {
+                if (const auto found = observedTargets.find(fileStagingEntryKey(entry)); found != observedTargets.end()) entry.fileTarget = found->second;
+              }
+            }
+            projection.covered.clear();
+            projection.entries = normalizeFileStagingEntries(retained + additions, nullptr, &projection.covered);
+            // Preserve the retained draft's observed owners. Each accepted addition was already resolved on this editor's drive.
+            auto drives = previous->drives;
+            for (const auto& entry : std::as_const(additions)) drives.insert_or_assign(entry.path, self->m_driveLetter);
+            projection.drives.clear();
+            for (const auto& entry : std::as_const(projection.entries)) projection.drives.insert(drives.extract(entry.path));
+            projection.volumes.merge(draft->editSnapshot()->volumeIdentities);
           }
         }
       }
-      if (!draft->acceptProjection(acceptedRevision, std::move(*prepared->projection))) return;
+      if (shouldCommit && !draft->acceptProjection(acceptedRevision, std::move(*prepared->projection))) return;
     }
     if (!self || self->m_editGeneration != generation) return;
     if (prepared->candidate) {
@@ -256,151 +321,186 @@ FileStagingPreparation FileStagingEditor::prepareUpdate(const Update update, QLi
   return {std::move(work), std::move(complete), std::move(cancel)};
 }
 
-std::optional<FileStagingEditor::Candidate> FileStagingEditor::prepareEntries(
-    const Update update, const QList<FileStagingEntry>& entries, const QList<FileStagingEntry>& baseline, const QList<FileStagingEntry>& selectedEntries,
-    const QStringList& selectedPaths, const QString& driveLetter, const std::shared_ptr<const CommitTraversalSource>& source,
-    const std::function<std::optional<QString>(const FileStagingEntry&)>& conflict, const std::function<bool()>& current) {
+std::optional<FileStagingEditor::Candidate> FileStagingEditor::prepareAdd(const QList<FileStagingEntry>& entries, const QList<FileStagingEntry>& selected,
+                                                                          const StagingEditContext& context) {
   Candidate result{entries, {}, false};
   auto& candidate = result.entries;
   const auto reject = [&](const FileStagingRejection::Kind kind, QString detail = {}) { result.rejections.append({kind, std::move(detail)}); };
-  const auto belongsToDrive = [&](const QString& path) {
+  bool accepted = false;
+  for (const auto& entry : selected) {
+    const auto kind = entry.kind;
+    QString path = entry.path;
+    if (path.isEmpty()) continue;
+    if (kind != FileStagingKind::File && kind != FileStagingKind::Directory) {
+      reject(FileStagingRejection::Kind::WrongType, path);
+      continue;
+    }
+    if (!isAbsoluteLocalFileStagingPath(path)) {
+      reject(FileStagingRejection::Kind::NonLocalPath, path);
+      continue;
+    }
+    path = paths::normalize(path);
+    std::optional<CommitNode> node;
     try {
-      const auto targetDrive = QString::fromStdString(source->driveLetterForPath(path));
-      if (!current()) return false;
-      if (targetDrive.isEmpty()) {
-        reject(FileStagingRejection::Kind::MissingDrive, path);
-        return false;
-      }
-      if (targetDrive.compare(driveLetter, Qt::CaseInsensitive) != 0) {
-        reject(FileStagingRejection::Kind::WrongDrive, targetDrive);
-        return false;
-      }
-      return true;
+      node = context.source->inspect({CommitTargetKind::File, path, {}, {}});
+      if (!context.current()) return std::nullopt;
     } catch (const std::exception& error) {
-      if (current()) reject(FileStagingRejection::Kind::ResolutionFailed, QString::fromUtf8(error.what()));
-      return false;
+      if (!context.current()) return std::nullopt;
+      reject(FileStagingRejection::Kind::InspectionFailed, QString::fromUtf8(error.what()));
+      continue;
     }
-  };
-  if (update == Update::Restore) {
-    const auto& selected = selectedPaths;
-    QList<FileStagingEntry> selections;
-    for (const auto& path : selected) selections.append({FileStagingKind::File, path});
-    const auto aliases = normalizeFileStagingEntries(selections, source.get());
-    if (!current()) return std::nullopt;
-    std::set<ObjectIdentity> identities;
-    for (const auto& entry : aliases) identities.emplace(fileStagingObjectPath(entry));
-    for (const auto& entry : baseline) {
-      if (!identities.contains(ObjectIdentity(fileStagingObjectPath(entry))) &&
-          !std::ranges::any_of(selected, [&](const QString& path) { return equalObjectNames(path, entry.path); }))
+    if (node && node->skip) {
+      reject(FileStagingRejection::Kind::ReparsePoint, path);
+      continue;
+    }
+    const bool expectedType = node && node->kind == (kind == FileStagingKind::File ? CommitTargetKind::File : CommitTargetKind::Folder);
+    if (!expectedType) {
+      reject(FileStagingRejection::Kind::WrongType, path);
+      continue;
+    }
+    try {
+      node = bindFileCommitTarget(*context.source, *node);
+    } catch (const std::exception& error) {
+      if (!context.current()) return std::nullopt;
+      reject(FileStagingRejection::Kind::ResolutionFailed, QString::fromUtf8(error.what()));
+      continue;
+    }
+    if (!context.current()) return std::nullopt;
+    if (!pathBelongsToDrive(path, context.driveLetter, *context.source, context.current, reject)) {
+      if (!context.current()) return std::nullopt;
+      continue;
+    }
+    if (kind == FileStagingKind::Directory && node->fileTarget->relativePath == QStringLiteral("\\")) {
+      reject(FileStagingRejection::Kind::DriveRoot);
+      continue;
+    }
+    if (context.conflict) {
+      if (const auto found = context.conflict(FileStagingEntry{kind, path, node->fileTarget})) {
+        reject(FileStagingRejection::Kind::ExclusionConflict, *found);
         continue;
-      auto restored = entry;
-      try {
-        restored.fileTarget = bindFileCommitTarget(*source, {CommitTargetKind::File, entry.path, {}, {}, entry.fileTarget}).fileTarget;
-      } catch (const std::exception& error) {
-        if (current()) reject(FileStagingRejection::Kind::ResolutionFailed, QString::fromUtf8(error.what()));
-        return result;
       }
-      if (!current()) return std::nullopt;
-      if (!belongsToDrive(restored.path)) return current() ? std::optional{result} : std::nullopt;
-      if (conflict) {
-        if (const auto found = conflict(restored)) {
-          reject(FileStagingRejection::Kind::ExclusionConflict, *found);
-          return result;
-        }
-      }
-      // Restoring a selection chooses its saved address and kind. Automatic
-      // alias projection must not replace it with the current representative.
-      const auto identity = ObjectIdentity(fileStagingObjectPath(restored));
-      candidate.removeIf([&](const FileStagingEntry& existing) { return ObjectIdentity(fileStagingObjectPath(existing)) == identity; });
-      candidate.append(std::move(restored));
     }
-    result.changed = true;
-  } else if (update == Update::Add) {
-    const auto& selected = selectedEntries;
+    candidate.append({kind, path, node->fileTarget});
+    accepted = true;
+  }
+  result.changed = accepted;
+  return result;
+}
 
-    bool accepted = false;
-    for (const auto& entry : selected) {
-      const auto kind = entry.kind;
-      QString path = entry.path;
-      if (path.isEmpty()) continue;
-      if (kind != FileStagingKind::File && kind != FileStagingKind::Directory) {
-        reject(FileStagingRejection::Kind::WrongType, path);
-        continue;
-      }
-      if (!isAbsoluteLocalFileStagingPath(path)) {
-        reject(FileStagingRejection::Kind::NonLocalPath, path);
-        continue;
-      }
-      path = paths::normalize(path);
-      std::optional<CommitNode> node;
-      try {
-        node = source->inspect({CommitTargetKind::File, path, {}, {}});
-        if (!current()) return std::nullopt;
-      } catch (const std::exception& error) {
-        if (!current()) return std::nullopt;
-        reject(FileStagingRejection::Kind::InspectionFailed, QString::fromUtf8(error.what()));
-        continue;
-      }
-      if (node && !node->skippedReason.isEmpty()) {
-        reject(FileStagingRejection::Kind::ReparsePoint, path);
-        continue;
-      }
-      const bool expectedType = node && node->kind == (kind == FileStagingKind::File ? CommitTargetKind::File : CommitTargetKind::Folder);
-      if (!expectedType) {
-        reject(FileStagingRejection::Kind::WrongType, path);
-        continue;
-      }
-      try {
-        node = bindFileCommitTarget(*source, *node);
-      } catch (const std::exception& error) {
-        if (!current()) return std::nullopt;
-        reject(FileStagingRejection::Kind::ResolutionFailed, QString::fromUtf8(error.what()));
-        continue;
-      }
-      if (!current()) return std::nullopt;
-      if (!belongsToDrive(path)) {
-        if (!current()) return std::nullopt;
-        continue;
-      }
-      if (kind == FileStagingKind::Directory && node->fileTarget->relativePath == QStringLiteral("\\")) {
-        reject(FileStagingRejection::Kind::DriveRoot);
-        continue;
-      }
-      if (conflict) {
-        if (const auto found = conflict(FileStagingEntry{kind, path, node->fileTarget})) {
-          reject(FileStagingRejection::Kind::ExclusionConflict, *found);
-          continue;
+std::optional<FileStagingEditor::Candidate> FileStagingEditor::prepareRemove(const QList<FileStagingEntry>& entries,
+                                                                             const QList<FileStagingEntry>& coveredBaseline, const QStringList& paths,
+                                                                             const StagingEditContext& context) {
+  Candidate result{entries, {}, false};
+  auto& candidate = result.entries;
+  qsizetype removed = 0;
+  std::set<ObjectIdentity> removedIdentities;
+  std::set<ObjectIdentity> removedDisplays;
+  for (const auto& path : paths) {
+    const auto existing = std::ranges::find_if(entries, [&](const auto& entry) { return equalObjectNames(entry.path, path); });
+    auto objectPath = existing == entries.end() ? path : fileStagingObjectPath(*existing);
+    if (existing == entries.end()) {
+      const auto aliases = normalizeFileStagingEntries({{FileStagingKind::File, path}}, context.source.get());
+      if (!context.current()) return std::nullopt;
+      objectPath = fileStagingObjectPath(aliases.front());
+    }
+    const auto identity = ObjectIdentity(std::move(objectPath));
+    const auto displayIdentity = fileStagingEntryKey({FileStagingKind::File, path}).second;
+    removedIdentities.insert(identity);
+    removedDisplays.insert(displayIdentity);
+    removed += candidate.removeIf([&](const FileStagingEntry& entry) {
+      return ObjectIdentity(fileStagingObjectPath(entry)) == identity || fileStagingEntryKey(entry).second == displayIdentity;
+    });
+  }
+  if (removed > 0 && !coveredBaseline.isEmpty()) {
+    // Removing an uncommitted covering directory restores saved baseline
+    // descendants that were folded under it rather than explicitly removed.
+    FileStagingDirectoryIndex candidateDirectories(candidate);
+    for (const auto& entry : coveredBaseline) {
+      const auto identity = ObjectIdentity(fileStagingObjectPath(entry));
+      const auto displayIdentity = fileStagingEntryKey(entry).second;
+      if (removedIdentities.contains(identity) || removedDisplays.contains(displayIdentity)) continue;
+      if (!candidateDirectories.covers(entry)) {
+        // Verify the saved volume identity before auto-restoring (matching prepareRestore)
+        // so a reassigned drive letter cannot silently rebind a folded descendant onto a
+        // different volume during projection.
+        if (entry.fileTarget && context.source) {
+          try {
+            (void)bindFileCommitTarget(*context.source, {CommitTargetKind::File, entry.path, {}, {}, entry.fileTarget});
+          } catch (const std::exception& error) {
+            if (!context.current()) return std::nullopt;
+            result.rejections.append({FileStagingRejection::Kind::ResolutionFailed, QString::fromUtf8(error.what())});
+            continue;
+          }
+          if (!context.current()) return std::nullopt;
         }
+        if (context.conflict) {
+          if (const auto found = context.conflict(entry)) {
+            result.rejections.append({FileStagingRejection::Kind::ExclusionConflict, *found});
+            continue;
+          }
+        }
+        candidate.append(entry);
+        candidateDirectories.insert(entry);
       }
-      candidate.append({kind, path, node->fileTarget});
-      accepted = true;
     }
-    result.changed = accepted;
-  } else if (update == Update::Remove) {
-    const auto& selected = selectedPaths;
+  }
+  result.changed = removed > 0;
+  return result;
+}
 
-    qsizetype removed = 0;
-    for (const auto& path : selected) {
-      const auto existing = std::ranges::find_if(entries, [&](const auto& entry) { return equalObjectNames(entry.path, path); });
-      auto objectPath = existing == entries.end() ? path : fileStagingObjectPath(*existing);
-      if (existing == entries.end()) {
-        const auto aliases = normalizeFileStagingEntries({{FileStagingKind::File, path}}, source.get());
-        if (!current()) return std::nullopt;
-        objectPath = fileStagingObjectPath(aliases.front());
-      }
-      const auto identity = ObjectIdentity(std::move(objectPath));
-      const auto displayIdentity = fileStagingEntryKey({FileStagingKind::File, path}).second;
-      removed += candidate.removeIf([&](const FileStagingEntry& entry) {
-        return ObjectIdentity(fileStagingObjectPath(entry)) == identity || fileStagingEntryKey(entry).second == displayIdentity;
-      });
+std::optional<FileStagingEditor::Candidate> FileStagingEditor::prepareRestore(const QList<FileStagingEntry>& entries, const QList<FileStagingEntry>& baseline,
+                                                                              const QStringList& paths, const StagingEditContext& context) {
+  Candidate result{entries, {}, false};
+  auto& candidate = result.entries;
+  const auto reject = [&](const FileStagingRejection::Kind kind, QString detail = {}) { result.rejections.append({kind, std::move(detail)}); };
+  QList<FileStagingEntry> selections;
+  for (const auto& path : paths) selections.append({FileStagingKind::File, path});
+  const auto aliases = normalizeFileStagingEntries(selections, context.source.get());
+  if (!context.current()) return std::nullopt;
+  std::set<ObjectIdentity> identities;
+  for (const auto& entry : aliases) identities.emplace(fileStagingObjectPath(entry));
+  bool restoredAny = false;
+  for (const auto& entry : baseline) {
+    if (!identities.contains(ObjectIdentity(fileStagingObjectPath(entry))) &&
+        !std::ranges::any_of(paths, [&](const QString& path) { return equalObjectNames(path, entry.path); }))
+      continue;
+    auto restored = entry;
+    try {
+      restored.fileTarget = bindFileCommitTarget(*context.source, {CommitTargetKind::File, entry.path, {}, {}, entry.fileTarget}).fileTarget;
+    } catch (const std::exception& error) {
+      if (!context.current()) return std::nullopt;
+      reject(FileStagingRejection::Kind::ResolutionFailed, QString::fromUtf8(error.what()));
+      continue;
     }
-    result.changed = removed > 0;
+    if (!context.current()) return std::nullopt;
+    if (!pathBelongsToDrive(restored.path, context.driveLetter, *context.source, context.current, reject)) {
+      if (!context.current()) return std::nullopt;
+      continue;
+    }
+    if (context.conflict) {
+      if (const auto found = context.conflict(restored)) {
+        reject(FileStagingRejection::Kind::ExclusionConflict, *found);
+        continue;
+      }
+    }
+    // Restoring a selection chooses its saved address and kind. Automatic
+    // alias projection must not replace it with the current representative.
+    const auto identity = ObjectIdentity(fileStagingObjectPath(restored));
+    candidate.removeIf([&](const FileStagingEntry& existing) { return ObjectIdentity(fileStagingObjectPath(existing)) == identity; });
+    candidate.append(std::move(restored));
+    restoredAny = true;
+  }
+  if (!result.rejections.isEmpty()) {
+    result.entries = entries;
+    result.changed = false;
+  } else {
+    result.changed = restoredAny;
   }
   return result;
 }
+
 void FileStagingEditor::setStorageUnavailable(const QString& error, const std::uint64_t generation) {
-  m_storageAvailable = false;
-  m_storageError = error;
+  m_storageError = error.isEmpty() ? ApplicationText::tr("Unavailable") : error;
   const QPointer self(this);
   emit storageAvailabilityChanged();
   if (!self || self->m_loadGeneration != generation) return;
@@ -411,7 +511,5 @@ void FileStagingEditor::reportUpdateFailure(const QString& error) {
   UWF_LOG_E("staging") << "file staging update failed: error=" << error.toStdString();
   emit updateFailed(error);
 }
-
-void FileStagingEditor::reject(const FileStagingRejection::Kind kind, QString detail) { emit pathRejected({kind, std::move(detail)}); }
 
 }  // namespace uwf::app

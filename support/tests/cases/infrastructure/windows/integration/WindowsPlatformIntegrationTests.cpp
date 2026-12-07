@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
+// clang-format off
 #include <windows.h>
+#include <accctrl.h>
+#include <aclapi.h>
+#include <sddl.h>
 #include <winioctl.h>
+// clang-format on
 
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
@@ -14,9 +21,11 @@
 #include <QStringDecoder>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QUuid>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -43,27 +52,31 @@
 #include "composition/uwf/SystemUwf.h"
 #include "foundation/paths/DriveLetter.h"
 #include "infrastructure/windows/commit/WindowsCommitTraversalSource.h"
-#include "infrastructure/windows/commit/WindowsFileTraversalSource.h"
 #include "infrastructure/windows/compatibility/SystemCheck.h"
 #include "infrastructure/windows/compatibility/WindowsVersion.h"
 #include "infrastructure/windows/diagnostics/SystemHardwareInfo.h"
 #include "infrastructure/windows/errors/WindowsSystemError.h"
+#include "infrastructure/windows/filesystem/ProtectedProgramData.h"
 #include "infrastructure/windows/filesystem/browsing/LocalFileBrowser.h"
 #include "infrastructure/windows/filesystem/paths/VolumePaths.h"
-#include "infrastructure/windows/filesystem/text/AtomicTextFileWriter.h"
-#include "infrastructure/windows/filesystem/text/BoundedTextFileReader.h"
-#include "infrastructure/windows/filesystem/text/CreateOnlyTextFileWriter.h"
+#include "infrastructure/windows/filesystem/WindowsFileSystem.h"
+#include "infrastructure/windows/filesystem/WindowsTextFileIo.h"
+#include "infrastructure/windows/ipc/EnhancedModeAgent.h"
 #include "infrastructure/windows/ipc/NamedPipeIo.h"
 #include "infrastructure/windows/management/wmi/WmiException.h"
 #include "infrastructure/windows/management/wmi/WmiOperations.h"
 #include "infrastructure/windows/management/wmi/WmiRuntime.h"
+#include "infrastructure/windows/process/CrashHandler.h"
 #include "infrastructure/windows/process/SecureSingleInstance.h"
 #include "infrastructure/windows/registry/RegistryCommitPlan.h"
 #include "infrastructure/windows/registry/RegistryKey.h"
+#include "infrastructure/windows/resources/SystemLibrary.h"
 #include "infrastructure/windows/resources/UniqueHandle.h"
 #include "infrastructure/windows/security/ExecutableIdentity.h"
+#include "infrastructure/windows/security/TokenSecurity.h"
 #include "infrastructure/windows/service/WindowsEnhancedModeServiceControl.h"
 #include "infrastructure/windows/text/UnicodeConversion.h"
+#include "support/windows/WmiUwfTestFixture.h"
 
 namespace uwf {
 
@@ -75,8 +88,8 @@ struct RegistryBoundaryOperation {
   void (*invoke)(const std::string&, const std::string&, const std::vector<std::string>&);
 };
 constexpr RegistryBoundaryOperation kRegistryBoundaryOperations[] = {
-    {"key-exists", false, false, [](const auto& key, const auto&, const auto&) { static_cast<void>(regkey::keyExists(key)); }},
-    {"value-exists", true, false, [](const auto& key, const auto& name, const auto&) { static_cast<void>(regkey::valueExists(key, name)); }},
+    {"key-exists", false, false, [](const auto& key, const auto&, const auto&) { static_cast<void>(regkey::probeKeyNoLinks(key)); }},
+    {"value-exists", true, false, [](const auto& key, const auto& name, const auto&) { static_cast<void>(regkey::probeValueNoLinks(key, name)); }},
     {"read-string", true, false, [](const auto& key, const auto& name, const auto&) { static_cast<void>(regkey::readString(key, name)); }},
     {"read-dword", true, false, [](const auto& key, const auto& name, const auto&) { static_cast<void>(regkey::readDword(key, name)); }},
     {"read-list", true, false, [](const auto& key, const auto& name, const auto&) { static_cast<void>(regkey::readMultiString(key, name)); }},
@@ -87,14 +100,14 @@ constexpr RegistryBoundaryOperation kRegistryBoundaryOperations[] = {
     {"has-subkeys", false, false, [](const auto& key, const auto&, const auto&) { static_cast<void>(regkey::hasSubkeys(key)); }},
     {"value-names", false, false, [](const auto& key, const auto&, const auto&) { static_cast<void>(regkey::valueNames(key)); }},
     {"visit-values", false, false, [](const auto& key, const auto&, const auto&) { regkey::visitValueNames(key, [](const auto&) {}); }},
-    {"values", false, false, [](const auto& key, const auto&, const auto&) { static_cast<void>(regkey::values(key)); }},
+    {"values", false, false, [](const auto& key, const auto&, const auto&) { static_cast<void>(regkey::rawValues(key)); }},
     {"collect-tree", false, false, [](const auto& key, const auto&, const auto&) { static_cast<void>(regkey::collectKeyTree(key)); }},
 };
 
 struct NamedPipePair {
+  const std::wstring name = (QStringLiteral("\\\\.\\pipe\\UwfNamedPipeIoTests.") + QUuid::createUuid().toString(QUuid::WithoutBraces)).toStdWString();
   windows::UniqueHandle server, client, stop;
   NamedPipePair() {
-    const auto name = (QStringLiteral("\\\\.\\pipe\\UwfNamedPipeIoTests.") + QUuid::createUuid().toString(QUuid::WithoutBraces)).toStdWString();
     server.reset(
         CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, nullptr));
     if (!server.valid()) throw windows::WindowsSystemError(GetLastError(), "create test named pipe");
@@ -155,9 +168,12 @@ class WindowsPlatformIntegrationTests final : public QObject {
  private slots:
   void windowsAndHardwareMetadataRemainInternallyConsistent();
   void executableIdentityDistinguishesAliasesFromCopies();
+  void boundImportUsesTheAddressInTheLoadedImage();
   void serviceExecutableCommandsUseHostObjectIdentity_data();
   void serviceExecutableCommandsUseHostObjectIdentity();
   void cimv2TransportDistinguishesPresentAndMissingClasses();
+  void wmiWriteRejectsBooleanReturnValueAsAnUncertainProtocolFailure();
+  void canceledQueriesStopBeforeSubmittingWql();
   void failedWmiReadsLeaveSubsequentReadsUsable_data();
   void failedWmiReadsLeaveSubsequentReadsUsable();
   void volumeMountQueryIncludesTheSystemDrive();
@@ -165,8 +181,13 @@ class WindowsPlatformIntegrationTests final : public QObject {
   void windowsErrorsPreserveUtf8TextAndSystemCodes_data();
   void windowsErrorsPreserveUtf8TextAndSystemCodes();
   void registryReadFailuresExposeUtf8Text();
+  void registryValueReadsRequireOnlyQueryValueAccess();
+  void registryReadsEmptyMultiStrings();
   void registryObjectPathsPreserveTheirLiteralSuffix_data();
   void registryObjectPathsPreserveTheirLiteralSuffix();
+  void registryTreeDeletionPreservesThe32BitView();
+  void registryDeleteTreeDoesNotFollowSymlinkOutsideSubtree();
+  void currentControlSetSymlinkIsRecognizedAndTraversable();
   void registryRejectsMalformedInputBeforeObservationOrMutation_data();
   void registryRejectsMalformedInputBeforeObservationOrMutation();
   void nativeCommitTraversalContracts_data();
@@ -179,25 +200,37 @@ class WindowsPlatformIntegrationTests final : public QObject {
   void driveResolutionHonorsLiteralPathBoundaries();
   void embeddedInventoryCapabilityDoesNotInventCompleteness();
   void explicitWmiShutdownRetiresTheWorkerContext();
+  void preparedPreshutdownControlOutlivesTheDisconnectedAgent();
   void namedPipeReadIsCancelledByStopEvent();
+  void disconnectedServerCanReadFromTheNextClient();
   void namedPipeDeadlinesCancelIncompleteOperations_data();
   void namedPipeDeadlinesCancelIncompleteOperations();
   void namedPipeFrameSharesItsDeadlineWithTheResponse();
   void namedPipeIdleWaitDoesNotConsumeTheFrameDeadline();
+  void singleInstanceForwardsTypedCommandsAcrossTrustedProcesses_data();
   void singleInstanceForwardsTypedCommandsAcrossTrustedProcesses();
+  void singleInstanceOwnershipDoesNotAuthenticateThePipePeer();
   void busySingleInstanceCannotBlockAnotherLaunch();
+  void busySingleInstancePipeContentionNeverSpawnsSecondInstance();
+  void slowSingleInstancePeerDoesNotBlockPrimaryEventLoop();
+  void singleInstanceNativePipeReleasesAndReacquiresCleanly();
   void commandArgumentsSurviveTheWindowsShell_data();
   void commandArgumentsSurviveTheWindowsShell();
   void commandDependenciesSurviveTheWindowsShell();
   void omittedCommandsKeepTheWindowsShellSafe_data();
   void omittedCommandsKeepTheWindowsShellSafe();
   void textExportsAreAtomicAndPreserveUtf8();
+  void createUtf8TextFileResolvesFinalVolumePathThroughDirectoryJunction();
   void textReadsRespectByteLimits_data();
   void textReadsRespectByteLimits();
+  void readBoundedTextFileFollowsFileSymlinksWhileRegularConfigReadRejectsThem();
   void fileBrowserRenamesRespectExistingTargets_data();
   void fileBrowserRenamesRespectExistingTargets();
   void fileObjectNamesPreserveTheirLiteralSuffix_data();
   void fileObjectNamesPreserveTheirLiteralSuffix();
+  void registryDeleteTreeRejectsCanonicalOsLinkAndRepeatedBackslashes();
+  void protectedDiagnosticDirectoryEnforcesOwnershipReparseAndDacl();
+  void crashHandlerStackReservationAndInstallAreIdempotent();
 };
 
 void WindowsPlatformIntegrationTests::serviceExecutableCommandsUseHostObjectIdentity_data() {
@@ -230,8 +263,11 @@ void WindowsPlatformIntegrationTests::serviceExecutableCommandsUseHostObjectIden
   QFETCH(QString, arguments);
   QFETCH(bool, matches);
   const auto command = QStringLiteral("\"%1\" %2").arg(configuredPath, arguments).toStdWString();
-  QCOMPARE(windows::serviceCommandMatchesExecutable(command.c_str(), executablePath.toStdWString()), matches);
-  QVERIFY(!windows::serviceCommandMatchesExecutable(nullptr, executablePath.toStdWString()));
+  const auto observed = windows::inspectEnhancedServiceCommand(command.c_str(), executablePath.toStdWString());
+  QCOMPARE(observed.executablePath, configuredPath);
+  QCOMPARE(observed.matches, matches);
+  QVERIFY(windows::inspectEnhancedServiceCommand(nullptr, executablePath.toStdWString()).executablePath.isEmpty());
+  QVERIFY(windows::inspectEnhancedServiceCommand(L"", executablePath.toStdWString()).executablePath.isEmpty());
 }
 
 void WindowsPlatformIntegrationTests::fileBrowserRenamesRespectExistingTargets_data() {
@@ -387,19 +423,20 @@ void WindowsPlatformIntegrationTests::fileObjectNamesPreserveTheirLiteralSuffix(
     QVERIFY2(child != children.end(), qPrintable(QStringLiteral("Missing literal traversal path: [%1]").arg(name)));
     const auto node = traversal->inspect({app::CommitTargetKind::File, expected.path, {}, {}});
     QVERIFY(node);
+    QVERIFY(node->fileTarget);
+    QCOMPARE(node->fileTarget, child->fileTarget);
+    QCOMPARE(node->fileTarget->relativePath.section(u'\\', -1), name);
     QCOMPARE(node->kind, app::CommitTargetKind::File);
     QCOMPARE(node->path, expected.path);
-    QVERIFY(node->skippedReason.isEmpty());
+    QVERIFY(!node->skip);
     QVERIFY(traversal->exists(*node));
     const auto read = windows::readBoundedTextFile(expected.path, 4096);
     QCOMPARE(read.failure, app::TextFileReadResult::Failure::None);
     QCOMPARE(read.bytes, expected.payload);
     QCOMPARE(windows::readBoundedTextFile(expected.path, 1).failure, app::TextFileReadResult::Failure::TooLarge);
-    for (const auto format : {windows::FileIdentityFormat::FileIndex64, windows::FileIdentityFormat::FileId128}) {
-      QVERIFY(windows::sameFile(expected.path.toStdWString(), expected.path.toStdWString(), format));
-      for (std::size_t sibling = 0; sibling < seeds.size(); ++sibling)
-        if (sibling != index) QVERIFY(!windows::sameFile(expected.path.toStdWString(), files[selected[sibling]].path.toStdWString(), format));
-    }
+    QVERIFY(windows::sameFile(expected.path.toStdWString(), expected.path.toStdWString()));
+    for (std::size_t sibling = 0; sibling < seeds.size(); ++sibling)
+      if (sibling != index) QVERIFY(!windows::sameFile(expected.path.toStdWString(), files[selected[sibling]].path.toStdWString()));
   }
   QString oracleError;
   for (std::size_t index = 0; index < seeds.size(); ++index) {
@@ -511,9 +548,9 @@ void WindowsPlatformIntegrationTests::registryObjectPathsPreserveTheirLiteralSuf
   const auto selected = root + u'\\' + leaf;
   const auto counterpart = root + u'\\' + sibling;
   const auto queried = (alias ? QStringLiteral("hKcU\\") + owned : root) + u'\\' + leaf;
-  QVERIFY(regkey::keyExists(queried.toStdString()));
-  QVERIFY(regkey::valueExists(queried.toStdString(), "Marker "));
-  QVERIFY(!regkey::valueExists(queried.toStdString(), "Marker"));
+  QCOMPARE(regkey::probeKeyNoLinks(queried.toStdString()), regkey::ProbeStatus::Present);
+  QCOMPARE(regkey::probeValueNoLinks(queried.toStdString(), "Marker "), regkey::ProbeStatus::Present);
+  QCOMPARE(regkey::probeValueNoLinks(queried.toStdString(), "Marker"), regkey::ProbeStatus::Missing);
   QCOMPARE(regkey::readString(queried.toStdString(), "Marker "), std::optional<std::string>{"selected"});
   QCOMPARE(regkey::readString(counterpart.toStdString(), "Marker "), std::optional<std::string>{"sibling"});
   const auto names = regkey::subkeyNames(root.toStdString());
@@ -522,12 +559,12 @@ void WindowsPlatformIntegrationTests::registryObjectPathsPreserveTheirLiteralSuf
   QCOMPARE(regkey::subkeyNames(queried.toStdString()), std::vector<std::string>{"Child"});
   QVERIFY(regkey::hasSubkeys(queried.toStdString()));
   QCOMPARE(regkey::valueNames(queried.toStdString()), std::vector<std::string>{"Marker "});
-  const auto values = regkey::values(queried.toStdString());
+  const auto values = regkey::rawValues(queried.toStdString());
   QCOMPARE(values.size(), std::size_t{1});
   QCOMPARE(values.front().name, std::string("Marker "));
   regkey::writeMultiString(queried.toStdString(), "Updated", {"exact-object"});
   QCOMPARE(regkey::readMultiString(queried.toStdString(), "Updated"), std::optional<std::vector<std::string>>{{"exact-object"}});
-  QVERIFY(!regkey::valueExists(counterpart.toStdString(), "Updated"));
+  QCOMPARE(regkey::probeValueNoLinks(counterpart.toStdString(), "Updated"), regkey::ProbeStatus::Missing);
   const auto child = selected + QStringLiteral("\\Child");
   QCOMPARE(regkey::collectKeyTree(queried.toStdString()), (std::vector<std::string>{child.toStdString(), selected.toStdString()}));
   const auto deletion = windows::planRegistryTreeDeletion(queried.toStdString());
@@ -544,9 +581,60 @@ void WindowsPlatformIntegrationTests::registryObjectPathsPreserveTheirLiteralSuf
   QCOMPARE(plan.progress().items, 3);
   QCOMPARE(plan.progress().containers, 2);
   regkey::deleteTree(queried.toStdString());
-  QVERIFY(!regkey::keyExists(selected.toStdString()));
-  QVERIFY(regkey::keyExists(counterpart.toStdString()));
+  QCOMPARE(regkey::probeKeyNoLinks(selected.toStdString()), regkey::ProbeStatus::Missing);
+  QCOMPARE(regkey::probeKeyNoLinks(counterpart.toStdString()), regkey::ProbeStatus::Present);
   QCOMPARE(regkey::readString(counterpart.toStdString(), "Marker "), std::optional<std::string>{"sibling"});
+}
+
+void WindowsPlatformIntegrationTests::registryReadsEmptyMultiStrings() {
+  const auto subkey = QStringLiteral("Software\\UwfTests\\%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+  const auto key = (QStringLiteral("HKCU\\") + subkey).toStdString();
+  const auto cleanup = qScopeGuard([&] { regkey::deleteTree(key); });
+  HKEY handle{};
+  QCOMPARE(RegCreateKeyExW(HKEY_CURRENT_USER, subkey.toStdWString().c_str(), 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &handle, nullptr),
+           ERROR_SUCCESS);
+  const auto close = qScopeGuard([&] { RegCloseKey(handle); });
+  const wchar_t empty[] = L"\0";
+  for (const DWORD size : {DWORD{sizeof(wchar_t)}, DWORD{sizeof(empty)}}) {
+    QCOMPARE(RegSetValueExW(handle, L"List", 0, REG_MULTI_SZ, reinterpret_cast<const BYTE*>(empty), size), ERROR_SUCCESS);
+    QCOMPARE(regkey::readMultiString(key, "List"), std::optional{std::vector<std::string>{}});
+  }
+  QCOMPARE(RegSetValueExW(handle, L"List", 0, REG_MULTI_SZ, nullptr, 0), ERROR_SUCCESS);
+  QVERIFY_THROWS_EXCEPTION(windows::WindowsSystemError, (void)regkey::readMultiString(key, "List"));
+}
+
+void WindowsPlatformIntegrationTests::registryTreeDeletionPreservesThe32BitView() {
+#ifndef _WIN64
+  BOOL wow64 = FALSE;
+  QVERIFY(IsWow64Process(GetCurrentProcess(), &wow64));
+  if (!wow64) QSKIP("Separate registry views require 64-bit Windows.");
+#endif
+  // HKCU's CLSID subtree is redirected and writable without elevation.
+  const auto relative = QStringLiteral("Software\\Classes\\CLSID\\") + QUuid::createUuid().toString();
+  const auto root = relative.toStdWString();
+  const auto child = root + L"\\FileStaging";
+  const auto path = (QStringLiteral("HKCU\\") + relative).toStdString();
+  const auto cleanup = qScopeGuard([&] {
+    RegDeleteKeyExW(HKEY_CURRENT_USER, child.c_str(), KEY_WOW64_64KEY, 0);
+    RegDeleteKeyExW(HKEY_CURRENT_USER, root.c_str(), KEY_WOW64_64KEY, 0);
+    RegDeleteKeyExW(HKEY_CURRENT_USER, root.c_str(), KEY_WOW64_32KEY, 0);
+  });
+  HKEY marker = nullptr;
+  QCOMPARE(RegCreateKeyExW(HKEY_CURRENT_USER, root.c_str(), 0, nullptr, 0, KEY_SET_VALUE | KEY_WOW64_32KEY, nullptr, &marker, nullptr), ERROR_SUCCESS);
+  const DWORD sentinel = 32;
+  const auto status = RegSetValueExW(marker, L"Marker", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&sentinel), sizeof(sentinel));
+  RegCloseKey(marker);
+  QCOMPARE(status, ERROR_SUCCESS);
+  regkey::writeMultiString(path + "\\FileStaging", "Entries", {"record"});
+  QCOMPARE(regkey::probeKeyNoLinks(path), regkey::ProbeStatus::Present);
+
+  regkey::deleteTree(path);
+  QCOMPARE(regkey::probeKeyNoLinks(path), regkey::ProbeStatus::Missing);
+  regkey::deleteTree(path);
+  DWORD value = 0;
+  DWORD bytes = sizeof(value);
+  QCOMPARE(RegGetValueW(HKEY_CURRENT_USER, root.c_str(), L"Marker", RRF_SUBKEY_WOW6432KEY | RRF_RT_REG_DWORD, nullptr, &value, &bytes), ERROR_SUCCESS);
+  QCOMPARE(value, sentinel);
 }
 
 void WindowsPlatformIntegrationTests::registryRejectsMalformedInputBeforeObservationOrMutation_data() {
@@ -614,7 +702,7 @@ void WindowsPlatformIntegrationTests::registryRejectsMalformedInputBeforeObserva
   else
     corrupt(payload.front());
   QVERIFY_THROWS_EXCEPTION(std::exception, operation.invoke(key, value, payload));
-  QCOMPARE(regkey::keyExists(target.toStdString()), existing);
+  QCOMPARE(regkey::probeKeyNoLinks(target.toStdString()) == regkey::ProbeStatus::Present, existing);
   QCOMPARE(regkey::readMultiString(sibling.toStdString(), "List"), std::optional<std::vector<std::string>>{{"untouched"}});
   if (existing) {
     QCOMPARE(regkey::readString(target.toStdString(), "String"), std::optional<std::string>{"original"});
@@ -683,17 +771,17 @@ void WindowsPlatformIntegrationTests::boundFileObservationUsesItsIdentityAndExec
   file.close();
   const auto display = QDir::toNativeSeparators(temporary.filePath(QStringLiteral("display")));
   QVERIFY(QDir().mkpath(display));
-  windows::WindowsFileTraversalSource source;
-  const auto identity = source.resolveFileTarget(actual);
+  const auto source = windows::systemCommitTraversalSource();
+  const auto identity = source->resolveFileTarget(actual);
   const app::CommitNode bound{app::CommitTargetKind::File, display, {}, {}, identity};
-  const auto observed = source.inspect(bound);
+  const auto observed = source->inspect(bound);
   QVERIFY(observed);
   QCOMPARE(observed->kind, app::CommitTargetKind::File);
   QCOMPARE(observed->fileTarget, std::optional{identity});
-  QVERIFY(observed->skippedReason.isEmpty());
+  QVERIFY(!observed->skip);
   // Scan-owned identities are retained. The execution boundary must still
   // reject a display path that no longer names that same exact target.
-  QVERIFY_THROWS_EXCEPTION(app::OperationError, (void)app::bindFileCommitTarget(source, *observed));
+  QVERIFY_THROWS_EXCEPTION(app::OperationError, (void)app::bindFileCommitTarget(*source, *observed));
 }
 
 void WindowsPlatformIntegrationTests::driveAndGuidAliasesShareNativeIdentityAndStagingCoverage() {
@@ -711,6 +799,9 @@ void WindowsPlatformIntegrationTests::driveAndGuidAliasesShareNativeIdentityAndS
   // commit dispatch, registry update or volume-setting operation is involved.
   const auto source = windows::systemCommitTraversalSource();
   const auto fileTarget = source->resolveFileTarget(driveFile);
+  const auto repeatedSeparator = driveDirectory + QStringLiteral("\\\\identity.bin");
+  QCOMPARE(source->resolveFileTarget(repeatedSeparator), fileTarget);
+  QCOMPARE(windows::readBoundedTextFile(repeatedSeparator, 64).bytes, QByteArray("temporary identity"));
   const auto directoryTarget = source->resolveFileTarget(driveDirectory);
   // Display text need not resolve again after the physical volume was observed.
   QCOMPARE(source->driveLetterForPath(QStringLiteral("unresolved display path"), fileTarget), source->driveLetterForPath(driveFile));
@@ -781,9 +872,9 @@ void WindowsPlatformIntegrationTests::selectedDirectoryReparseLeafStaysOutsideTr
     QVERIFY(file.open(QIODevice::WriteOnly));
     QCOMPARE(file.write("keep outside selected scope"), qint64{27});
   }
-  windows::WindowsFileTraversalSource source;
+  const auto source = windows::systemCommitTraversalSource();
   app::CommitNode leaf{app::CommitTargetKind::Folder, selected + (trailingSlash ? QStringLiteral("\\") : QString{}), {}, {}};
-  if (boundBeforeReparse) leaf.fileTarget = source.resolveFileTarget(leaf.path);
+  if (boundBeforeReparse) leaf.fileTarget = source->resolveFileTarget(leaf.path);
   const auto nativeSelected = selected.toStdWString();
   const auto removeJunction = qScopeGuard([&] { RemoveDirectoryW(nativeSelected.c_str()); });
   const auto created = createScopedDirectoryJunction(nativeSelected, target.toStdWString());
@@ -796,14 +887,25 @@ void WindowsPlatformIntegrationTests::selectedDirectoryReparseLeafStaysOutsideTr
   QVERIFY((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0);
   QVERIFY((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
 
-  const auto inspected = source.inspect(leaf);
+  const auto ordinary = source->resolveFileTarget(payload);
+  const auto stable = source->inspect({app::CommitTargetKind::File, selected, {}, {}, ordinary});
+  QVERIFY(stable);
+  QVERIFY(!stable->skip);
+  QCOMPARE(stable->fileTarget, std::optional{ordinary});
+  const auto scopedIdentity = source->resolveFileTarget(selected);
+  const auto redirected = source->inspect({app::CommitTargetKind::Folder, target, {}, {}, scopedIdentity});
+  QVERIFY(redirected);
+  QCOMPARE(redirected->skip.reason, app::CommitSkipReason::ReparsePoint);
+
+  const auto inspected = source->inspect(leaf);
   QVERIFY(inspected);
-  QVERIFY(!inspected->skippedReason.isEmpty());
+  QCOMPARE(inspected->skip.reason, app::CommitSkipReason::ReparsePoint);
+  QVERIFY_THROWS_EXCEPTION(windows::WindowsSystemError, (void)source->exists(leaf));
   int children = 0;
-  const auto readFailure = source.enumerateChildren(leaf, {}, [&](const app::CommitNode&) { ++children; });
-  QCOMPARE(readFailure, inspected->skippedReason);
+  const auto readFailure = source->enumerateChildren(leaf, {}, [&](const app::CommitNode&) { ++children; });
+  QVERIFY(!readFailure.isEmpty());
   QCOMPARE(children, 0);
-  const auto plan = app::prepareCommit({deleting ? app::CommitOperation::DeleteAndPersist : app::CommitOperation::Persist, leaf}, source, {}, {}, {});
+  const auto plan = app::prepareCommit({deleting ? app::CommitOperation::DeleteAndPersist : app::CommitOperation::Persist, leaf}, *source, {}, {}, {});
   QCOMPARE(plan.records.size(), qsizetype{1});
   QCOMPARE(plan.records.front().status, app::TraversalStatus::Skipped);
   QCOMPARE(plan.progress().failed, qsizetype{0});
@@ -830,6 +932,84 @@ void WindowsPlatformIntegrationTests::textExportsAreAtomicAndPreserveUtf8() {
   QCOMPARE(file.readAll(), original.toUtf8());
   file.close();
   QCOMPARE(windows::writeUtf8TextFile(directory.path(), original).failure, Failure::Open);
+}
+
+void WindowsPlatformIntegrationTests::createUtf8TextFileResolvesFinalVolumePathThroughDirectoryJunction() {
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QString realDir = QDir::toNativeSeparators(root.filePath(QStringLiteral("RealTarget")));
+  const QString junctionDir = QDir::toNativeSeparators(root.filePath(QStringLiteral("MountAlias")));
+  QVERIFY(QDir().mkpath(realDir));
+  QVERIFY(QDir().mkpath(junctionDir));
+  const DWORD junctionStatus = createScopedDirectoryJunction(junctionDir.toStdWString(), realDir.toStdWString());
+  QCOMPARE(junctionStatus, DWORD{ERROR_SUCCESS});
+  const auto cleanup = qScopeGuard([&] { RemoveDirectoryW(junctionDir.toStdWString().c_str()); });
+
+  const QString createdViaJunction = QDir::toNativeSeparators(junctionDir + QStringLiteral("\\UWF.ini"));
+  const auto result = windows::createUtf8TextFile(createdViaJunction, QStringLiteral("[UI]\nTheme=dark\n"));
+  QCOMPARE(result.outcome, app::TextFileCreationResult::Outcome::Created);
+  QVERIFY2(result.finalVolumePath.has_value(), "createUtf8TextFile must return finalVolumePath on creation");
+  const auto parsed = app::paths::splitVolumeFilePath(*result.finalVolumePath);
+  QVERIFY2(parsed.has_value(), qUtf8Printable(*result.finalVolumePath));
+  QVERIFY2(compat::parseVolumeId(parsed->volume).has_value(), qUtf8Printable(*result.finalVolumePath));
+  // Final volume path must resolve through the junction to RealTarget, not MountAlias.
+  QVERIFY2(parsed->relativePath.endsWith(QStringLiteral("\\RealTarget\\UWF.ini"), Qt::CaseInsensitive), qUtf8Printable(parsed->relativePath));
+  QVERIFY2(!parsed->relativePath.contains(QStringLiteral("MountAlias"), Qt::CaseInsensitive), qUtf8Printable(parsed->relativePath));
+}
+
+void WindowsPlatformIntegrationTests::readBoundedTextFileFollowsFileSymlinksWhileRegularConfigReadRejectsThem() {
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QString realDir = QDir::toNativeSeparators(root.filePath(QStringLiteral("RealDir")));
+  const QString junctionDir = QDir::toNativeSeparators(root.filePath(QStringLiteral("JunctionDir")));
+  QVERIFY(QDir().mkpath(realDir));
+  QVERIFY(QDir().mkpath(junctionDir));
+  QCOMPARE(createScopedDirectoryJunction(junctionDir.toStdWString(), realDir.toStdWString()), DWORD{ERROR_SUCCESS});
+  const auto cleanupJunction = qScopeGuard([&] { RemoveDirectoryW(junctionDir.toStdWString().c_str()); });
+
+  const QString realFile = QDir::toNativeSeparators(realDir + QStringLiteral("\\real.cmd"));
+  const QString viaJunction = QDir::toNativeSeparators(junctionDir + QStringLiteral("\\real.cmd"));
+  const QByteArray payload("uwfmgr filter enable\n");
+  {
+    QFile file(realFile);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(payload), payload.size());
+  }
+  // Directories and directory junctions must still be rejected as file read targets.
+  QCOMPARE(windows::readBoundedTextFile(root.path(), 1024).failure, app::TextFileReadResult::Failure::Open);
+  QCOMPARE(windows::readBoundedTextFile(junctionDir, 1024).failure, app::TextFileReadResult::Failure::Open);
+  std::optional<std::string> dirBytes;
+  const auto rejectedJunction = winfs::readRegularFileBounded(std::filesystem::path(junctionDir.toStdWString()), 1024, dirBytes);
+  QCOMPARE(rejectedJunction.failure, winfs::FileIoFailure::Open);
+  QCOMPARE(rejectedJunction.error.value(), static_cast<int>(ERROR_ACCESS_DENIED));
+  QVERIFY(!dirBytes.has_value());
+
+  // Reading through a directory junction succeeds and enforces byte limits.
+  const auto throughJunction = windows::readBoundedTextFile(viaJunction, 1024);
+  QCOMPARE(throughJunction.failure, app::TextFileReadResult::Failure::None);
+  QCOMPARE(throughJunction.bytes, payload);
+  QCOMPARE(windows::readBoundedTextFile(viaJunction, 5).failure, app::TextFileReadResult::Failure::TooLarge);
+
+  // When NTFS file symlinks are permitted (elevation or Developer Mode), verify
+  // that readBoundedTextFile follows file symlinks while the default Reject policy denies them.
+  const QString linkFile = QDir::toNativeSeparators(root.filePath(QStringLiteral("link.cmd")));
+  const DWORD flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
+  if (CreateSymbolicLinkW(linkFile.toStdWString().c_str(), realFile.toStdWString().c_str(), flags)) {
+    const auto imported = windows::readBoundedTextFile(linkFile, 1024);
+    QCOMPARE(imported.failure, app::TextFileReadResult::Failure::None);
+    QCOMPARE(imported.bytes, payload);
+    QCOMPARE(windows::readBoundedTextFile(linkFile, 5).failure, app::TextFileReadResult::Failure::TooLarge);
+
+    std::optional<std::string> configBytes;
+    const auto rejected = winfs::readRegularFileBounded(std::filesystem::path(linkFile.toStdWString()), 1024, configBytes);
+    QCOMPARE(rejected.failure, winfs::FileIoFailure::Open);
+    QCOMPARE(rejected.error.value(), static_cast<int>(ERROR_ACCESS_DENIED));
+    QVERIFY(!configBytes.has_value());
+  } else {
+    const DWORD error = GetLastError();
+    QVERIFY2(error == ERROR_PRIVILEGE_NOT_HELD || error == ERROR_ACCESS_DENIED,
+             qPrintable(QStringLiteral("Unexpected CreateSymbolicLinkW error %1").arg(error)));
+  }
 }
 
 void WindowsPlatformIntegrationTests::textReadsRespectByteLimits_data() {
@@ -899,6 +1079,66 @@ void WindowsPlatformIntegrationTests::registryReadFailuresExposeUtf8Text() {
   }
 }
 
+void WindowsPlatformIntegrationTests::registryValueReadsRequireOnlyQueryValueAccess() {
+  const auto subkey = QStringLiteral("Software\\UwfTests\\%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+  const auto key = (QStringLiteral("HKCU\\") + subkey).toStdString();
+  const auto wideSubkey = subkey.toStdWString();
+  const auto cleanup = qScopeGuard([&] {
+    HKEY restoreHandle{};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, wideSubkey.c_str(), 0, WRITE_DAC | KEY_WOW64_64KEY, &restoreHandle) == ERROR_SUCCESS) {
+      const auto closeRestore = qScopeGuard([&] { RegCloseKey(restoreHandle); });
+      PSECURITY_DESCRIPTOR restored = nullptr;
+      if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;KA;;;WD)", SDDL_REVISION_1, &restored, nullptr)) {
+        const auto freeRestored = qScopeGuard([&] { LocalFree(restored); });
+        BOOL present = FALSE;
+        BOOL defaulted = FALSE;
+        PACL dacl = nullptr;
+        if (GetSecurityDescriptorDacl(restored, &present, &dacl, &defaulted) && present)
+          SetSecurityInfo(restoreHandle, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, dacl, nullptr);
+      }
+    }
+    regkey::deleteTree(key);
+  });
+
+  HKEY handle{};
+  QCOMPARE(RegCreateKeyExW(HKEY_CURRENT_USER, wideSubkey.c_str(), 0, nullptr, 0, KEY_SET_VALUE | WRITE_DAC | KEY_WOW64_64KEY, nullptr, &handle, nullptr),
+           ERROR_SUCCESS);
+  {
+    const auto close = qScopeGuard([&] { RegCloseKey(handle); });
+    const DWORD dwordValue = 42;
+    QCOMPARE(RegSetValueExW(handle, L"Status", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&dwordValue), sizeof(dwordValue)), ERROR_SUCCESS);
+    const wchar_t textValue[] = L"servicing";
+    QCOMPARE(RegSetValueExW(handle, L"Label", 0, REG_SZ, reinterpret_cast<const BYTE*>(textValue), sizeof(textValue)), ERROR_SUCCESS);
+    const wchar_t listValue[] = L"alpha\0beta\0";
+    QCOMPARE(RegSetValueExW(handle, L"Entries", 0, REG_MULTI_SZ, reinterpret_cast<const BYTE*>(listValue), sizeof(listValue)), ERROR_SUCCESS);
+
+    // Grant only KEY_QUERY_VALUE | DELETE | WRITE_DAC (0x00050001), omitting
+    // KEY_ENUMERATE_SUB_KEYS and KEY_NOTIFY required by full KEY_READ.
+    PSECURITY_DESCRIPTOR restricted = nullptr;
+    QVERIFY(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;0x00050001;;;WD)", SDDL_REVISION_1, &restricted, nullptr));
+    const auto freeRestricted = qScopeGuard([&] { LocalFree(restricted); });
+    BOOL present = FALSE;
+    BOOL defaulted = FALSE;
+    PACL dacl = nullptr;
+    QVERIFY(GetSecurityDescriptorDacl(restricted, &present, &dacl, &defaulted) && present && dacl);
+    QCOMPARE(SetSecurityInfo(handle, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, dacl, nullptr),
+             DWORD{ERROR_SUCCESS});
+  }
+
+  HKEY denied{};
+  QCOMPARE(RegOpenKeyExW(HKEY_CURRENT_USER, wideSubkey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &denied), ERROR_ACCESS_DENIED);
+  QCOMPARE(regkey::readDword(key, "Status"), std::optional<std::uint32_t>{42u});
+  QCOMPARE(regkey::readString(key, "Label"), std::optional<std::string>{"servicing"});
+  QCOMPARE(regkey::readMultiString(key, "Entries"), (std::optional<std::vector<std::string>>{{"alpha", "beta"}}));
+}
+
+void WindowsPlatformIntegrationTests::currentControlSetSymlinkIsRecognizedAndTraversable() {
+  QVERIFY(!regkey::isSymbolicLink("HKLM\\SYSTEM\\CurrentControlSet"));
+  QVERIFY(!regkey::isSymbolicLink("HKEY_LOCAL_MACHINE\\System\\CurrentControlSet"));
+  const auto children = regkey::subkeyNames("HKLM\\SYSTEM\\CurrentControlSet");
+  QVERIFY(!children.empty());
+}
+
 void WindowsPlatformIntegrationTests::unicodeConversionPreservesValidDataAndRejectsMalformedInput() {
   const std::string utf8 = "UWF \xE8\xA6\x86\xE7\x9B\x96\xE5\xB1\x82";
   QCOMPARE(QString::fromUtf8(uwf::windows::wideToUtf8(uwf::windows::utf8ToWide(utf8))), QString::fromUtf8(utf8));
@@ -945,6 +1185,16 @@ void WindowsPlatformIntegrationTests::driveResolutionHonorsLiteralPathBoundaries
   }
 }
 
+void WindowsPlatformIntegrationTests::boundImportUsesTheAddressInTheLoadedImage() {
+  // This test image directly imports GetProcAddress, including on Windows editions without UWF.
+  const windows::SystemLibrary image(windows::currentExecutablePath().c_str());
+  const auto expected = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetProcAddress");
+  QVERIFY(image.loaded());
+  QVERIFY(expected);
+  QVERIFY(image.importedSymbol("GetProcAddress") == expected);
+  QVERIFY(!image.importedSymbol("UwfTestMissingImport"));
+}
+
 void WindowsPlatformIntegrationTests::executableIdentityDistinguishesAliasesFromCopies() {
   QTemporaryDir directory;
   QVERIFY(directory.isValid());
@@ -962,13 +1212,11 @@ void WindowsPlatformIntegrationTests::executableIdentityDistinguishesAliasesFrom
   QVERIFY(!current.empty());
   QVERIFY(!executable.empty());
   QVERIFY(windows::processImagePath(nullptr).empty());
-  for (const auto format : {windows::FileIdentityFormat::FileIndex64, windows::FileIdentityFormat::FileId128}) {
-    QVERIFY(windows::sameFile(first.toStdWString(), alias.toStdWString(), format));
-    QVERIFY(!windows::sameFile(first.toStdWString(), copy.toStdWString(), format));
-    QVERIFY(!windows::sameFile(first.toStdWString(), directory.filePath(QStringLiteral("missing.exe")).toStdWString(), format));
-    QVERIFY(windows::sameFile(executable, QCoreApplication::applicationFilePath().toStdWString(), format));
-    QVERIFY(windows::sameFile(executable, current, format));
-  }
+  QVERIFY(windows::sameFile(first.toStdWString(), alias.toStdWString()));
+  QVERIFY(!windows::sameFile(first.toStdWString(), copy.toStdWString()));
+  QVERIFY(!windows::sameFile(first.toStdWString(), directory.filePath(QStringLiteral("missing.exe")).toStdWString()));
+  QVERIFY(windows::sameFile(executable, QCoreApplication::applicationFilePath().toStdWString()));
+  QVERIFY(windows::sameFile(executable, current));
 }
 
 void WindowsPlatformIntegrationTests::windowsAndHardwareMetadataRemainInternallyConsistent() {
@@ -979,25 +1227,25 @@ void WindowsPlatformIntegrationTests::windowsAndHardwareMetadataRemainInternally
 
   const auto& hardware = uwf::windows::systemHardwareInfo();
   QVERIFY(hardware.totalMemoryBytes != 0);
-  std::uint64_t installedBytes = 0;
-  for (const auto& module : hardware.memoryModules) {
-    QVERIFY(module.capacityBytes != 0);
-    QVERIFY(module.capacityBytes <= hardware.totalMemoryBytes);
-    installedBytes += module.capacityBytes;
+  if (hardware.memoryModules) {
+    std::uint64_t installedBytes = 0;
+    for (const auto& module : *hardware.memoryModules) {
+      QVERIFY(module.capacityBytes != 0);
+      QVERIFY(module.capacityBytes <= hardware.totalMemoryBytes);
+      installedBytes += module.capacityBytes;
+    }
+    if (!hardware.memoryModules->empty()) QCOMPARE(installedBytes, hardware.totalMemoryBytes);
   }
-  if (!hardware.memoryModules.empty()) QCOMPARE(installedBytes, hardware.totalMemoryBytes);
 
   const auto check = uwf::windows::runSystemChecks();
   QCOMPARE(check.productName, version.productName);
   QCOMPARE(check.editionId, version.editionId);
   QVERIFY(check.status == uwf::windows::CheckStatus::Ok || check.status == uwf::windows::CheckStatus::UnsupportedSystem);
-  const std::string manager = uwf::windows::uwfmgrPath();
-  if (!manager.empty()) QVERIFY(std::filesystem::is_regular_file(manager));
 }
 
 void WindowsPlatformIntegrationTests::cimv2TransportDistinguishesPresentAndMissingClasses() {
   try {
-    auto& session = uwf::windows::cimv2WmiSession();
+    auto& session = uwf::windows::wmi::cimv2WmiSession();
     session.ensureConnected();
     QCOMPARE(session.classStatus("Win32_OperatingSystem"), uwf::windows::wmi::WmiClassStatus::Present);
     QCOMPARE(session.classStatus("UwfManager_Class_That_Does_Not_Exist"), uwf::windows::wmi::WmiClassStatus::Missing);
@@ -1013,6 +1261,29 @@ void WindowsPlatformIntegrationTests::cimv2TransportDistinguishesPresentAndMissi
   }
 }
 
+void WindowsPlatformIntegrationTests::wmiWriteRejectsBooleanReturnValueAsAnUncertainProtocolFailure() {
+  // The permission query is read-only and supplies a real CIM_BOOLEAN to the write receipt decoder.
+  const auto path = R"(Win32_Directory.Name=")" + drive::systemLetter() + R"(\\")";
+  try {
+    windows::wmi::cimv2WmiSession().invokeMethod(path, "GetEffectivePermission",
+                                                 {{"Permissions", windows::wmi::WmiValue::fromUInt(FILE_LIST_DIRECTORY)}});
+    QFAIL("The write receipt decoder accepted a Boolean as a uint32 status");
+  } catch (const windows::wmi::WmiProtocolError& error) {
+    QCOMPARE(error.writeEffect(), windows::wmi::WriteEffect::Uncertain);
+  } catch (const std::exception& error) {
+    QFAIL(error.what());
+  }
+}
+
+void WindowsPlatformIntegrationTests::canceledQueriesStopBeforeSubmittingWql() {
+  auto& session = windows::wmi::cimv2WmiSession();
+  std::stop_source stop;
+  stop.request_stop();
+  QVERIFY_THROWS_EXCEPTION(windows::wmi::WmiCancelled, static_cast<void>(session.query("SELECT FROM", stop.get_token())));
+  QVERIFY_THROWS_EXCEPTION(windows::wmi::WmiCancelled, static_cast<void>(session.queryInstances("SELECT FROM", stop.get_token())));
+  QVERIFY(!session.query("SELECT Caption FROM Win32_OperatingSystem").empty());
+}
+
 void WindowsPlatformIntegrationTests::failedWmiReadsLeaveSubsequentReadsUsable_data() {
   QTest::addColumn<QString>("operation");
   for (const auto* operation : {"invalid-query", "missing-object", "missing-method", "canceled-read"})
@@ -1021,7 +1292,7 @@ void WindowsPlatformIntegrationTests::failedWmiReadsLeaveSubsequentReadsUsable_d
 
 void WindowsPlatformIntegrationTests::failedWmiReadsLeaveSubsequentReadsUsable() {
   QFETCH(QString, operation);
-  auto& session = windows::cimv2WmiSession();
+  auto& session = windows::wmi::cimv2WmiSession();
   const auto failRead = [&] {
     if (operation == QStringLiteral("invalid-query")) {
       static_cast<void>(session.query("SELECT FROM"));
@@ -1067,18 +1338,36 @@ void WindowsPlatformIntegrationTests::volumeMountQueryIncludesTheSystemDrive() {
 
 void WindowsPlatformIntegrationTests::embeddedInventoryCapabilityDoesNotInventCompleteness() {
   try {
-    auto& session = uwf::windows::embeddedWmiSession();
-    const auto system = uwf::composition::wmiUwf(session);
+    auto& session = uwf::windows::wmi::embeddedWmiSession();
+    const auto system = uwf::test::windows::wmiUwf(session);
     // Unsupported adapter capabilities must reject before querying the installed UWF feature.
     for (const auto scope : {compat::Session::Current, compat::Session::Next}) {
-      const compat::Request request = compat::GetVolumes{scope};
-      QCOMPARE(system->probe(request).support, compat::Support::Unsupported);
-      const auto result = system->execute(request);
-      QVERIFY(result.failure);
-      QCOMPARE(result.failure->kind, compat::ErrorKind::Unsupported);
-      QCOMPARE(result.effect, compat::Effect::None);
+      const compat::Request unsupported = compat::GetNumber{compat::NumberProperty::OverlayFlags, scope};
+      QCOMPARE(system->probe(unsupported).support, compat::Support::Unsupported);
+      const auto rejected = system->execute(unsupported);
+      QVERIFY(rejected.failure);
+      QCOMPARE(rejected.failure->kind, compat::ErrorKind::Unsupported);
+      QCOMPARE(rejected.effect, compat::Effect::None);
+
+      // WMI GetVolumes is available as a best-effort fallback when UWF_Volume exists.
+      const compat::Request volumes = compat::GetVolumes{scope};
+      const auto volumeSupport = system->probe(volumes).support;
+      QVERIFY(volumeSupport == compat::Support::Unknown || volumeSupport == compat::Support::Unsupported);
+      if (volumeSupport == compat::Support::Unknown) {
+        const auto observed = system->execute(volumes);
+        QCOMPARE(observed.effect, compat::Effect::None);
+        if (observed.failure)
+          QVERIFY(observed.failure->kind != compat::ErrorKind::Protocol && observed.failure->kind != compat::ErrorKind::InvalidArgument);
+        else
+          for (const auto& entry : std::get<compat::VolumeInventory>(observed.value).volumes) QVERIFY(compat::parseVolumeId(entry.id).has_value());
+      } else {
+        const auto rejectedVolumes = system->execute(volumes);
+        QVERIFY(rejectedVolumes.failure.has_value());
+        QCOMPARE(rejectedVolumes.failure->kind, compat::ErrorKind::Unsupported);
+        QCOMPARE(rejectedVolumes.effect, compat::Effect::None);
+      }
     }
-    const auto snapshot = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Unavailable, windows::isElevated(), {});
+    const auto snapshot = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Unavailable, windows::isCurrentProcessElevatedAdministratorCached(), {});
     QVERIFY(!snapshot.uwfAvailable);
     QVERIFY(!snapshot.unavailableReason.empty());
   } catch (const std::exception& error) {
@@ -1091,22 +1380,27 @@ void WindowsPlatformIntegrationTests::embeddedInventoryCapabilityDoesNotInventCo
 void WindowsPlatformIntegrationTests::explicitWmiShutdownRetiresTheWorkerContext() {
   std::promise<QString> outcomePromise;
   auto outcome = outcomePromise.get_future();
-  std::jthread worker([promise = std::move(outcomePromise)]() mutable {
+  std::jthread worker([promise = std::move(outcomePromise), cim = windows::wmi::cimv2WmiSession().threadAccessor(),
+                       embedded = windows::wmi::embeddedWmiSession().threadAccessor()]() mutable {
     try {
       {
-        uwf::windows::initializeWmiRuntime();
-        const auto shutdownWmi = qScopeGuard([] { uwf::windows::shutdownWmiRuntime(); });
-        auto* const firstSession = &uwf::windows::cimv2WmiSession();
+        uwf::windows::wmi::initializeWmiRuntime();
+        const auto shutdownWmi = qScopeGuard([] { uwf::windows::wmi::shutdownWmiRuntime(); });
+        auto* const firstSession = &uwf::windows::wmi::cimv2WmiSession();
+        if (&cim() != firstSession || &embedded() != &uwf::windows::wmi::embeddedWmiSession()) {
+          promise.set_value(QStringLiteral("WMI accessor selected another worker namespace"));
+          return;
+        }
         firstSession->ensureConnected();
-        uwf::windows::initializeWmiRuntime();
-        if (&uwf::windows::cimv2WmiSession() != firstSession) {
+        uwf::windows::wmi::initializeWmiRuntime();
+        if (&uwf::windows::wmi::cimv2WmiSession() != firstSession) {
           promise.set_value(QStringLiteral("active WMI context was replaced"));
           return;
         }
       }
 
       try {
-        static_cast<void>(uwf::windows::cimv2WmiSession());
+        static_cast<void>(uwf::windows::wmi::cimv2WmiSession());
         promise.set_value(QStringLiteral("retired WMI context was recreated"));
       } catch (const std::logic_error&) {
         promise.set_value({});
@@ -1121,6 +1415,21 @@ void WindowsPlatformIntegrationTests::explicitWmiShutdownRetiresTheWorkerContext
   worker.join();
   const QString error = outcome.get();
   QVERIFY2(error.isEmpty(), qUtf8Printable(error));
+}
+
+void WindowsPlatformIntegrationTests::preparedPreshutdownControlOutlivesTheDisconnectedAgent() {
+  auto agent = windows::createEnhancedModeAgent();
+  const auto control = agent->preparePreshutdownControl();
+  agent->start();
+  const auto stopStarted = std::chrono::steady_clock::now();
+  agent->stop();
+  const auto stopElapsed = std::chrono::steady_clock::now() - stopStarted;
+  QVERIFY2(stopElapsed < std::chrono::milliseconds{200}, qPrintable(QStringLiteral("Agent stop waited %1 ms").arg(
+                                                               std::chrono::duration_cast<std::chrono::milliseconds>(stopElapsed).count())));
+  agent.reset();
+  const auto receipts = std::async(std::launch::async, [control] { return std::pair{control.markHandled(), control.markRequired()}; }).get();
+  QCOMPARE(receipts.first, app::PreshutdownControlResult::Unacknowledged);
+  QCOMPARE(receipts.second, app::PreshutdownControlResult::Unacknowledged);
 }
 
 void WindowsPlatformIntegrationTests::namedPipeReadIsCancelledByStopEvent() {
@@ -1154,6 +1463,24 @@ void WindowsPlatformIntegrationTests::namedPipeReadIsCancelledByStopEvent() {
   QVERIFY(SetEvent(stopEvent));
   QCOMPARE(result.wait_for(std::chrono::seconds{1}), std::future_status::ready);
   QCOMPARE(result.get(), windows::NamedPipeIoResult::Stopped);
+}
+
+void WindowsPlatformIntegrationTests::disconnectedServerCanReadFromTheNextClient() {
+  NamedPipePair pipe;
+  QVERIFY(DisconnectNamedPipe(pipe.server.get()));
+  std::array<std::byte, 1> received{};
+  const windows::NamedPipeIoContext exchange{pipe.stop.get(), std::chrono::steady_clock::now() + std::chrono::seconds{3}};
+  QCOMPARE(windows::readNamedPipe(pipe.server.get(), received, exchange), windows::NamedPipeIoResult::Disconnected);
+
+  auto listen = std::async(std::launch::async, [&] { return windows::connectNamedPipe(pipe.server.get(), exchange); });
+  QVERIFY(WaitNamedPipeW(pipe.name.c_str(), 3000));
+  windows::UniqueHandle next(CreateFileW(pipe.name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+  QVERIFY(next.valid());
+  QCOMPARE(listen.get(), windows::NamedPipeIoResult::Completed);
+  const std::array sent{std::byte{7}};
+  QCOMPARE(windows::writeNamedPipe(next.get(), sent, exchange), windows::NamedPipeIoResult::Completed);
+  QCOMPARE(windows::readNamedPipe(pipe.server.get(), received, exchange), windows::NamedPipeIoResult::Completed);
+  QCOMPARE(received, sent);
 }
 
 void WindowsPlatformIntegrationTests::namedPipeDeadlinesCancelIncompleteOperations_data() {
@@ -1218,7 +1545,13 @@ void WindowsPlatformIntegrationTests::namedPipeIdleWaitDoesNotConsumeTheFrameDea
   QCOMPARE(received, (std::array{std::byte{0x41}, std::byte{0x42}}));
 }
 
+void WindowsPlatformIntegrationTests::singleInstanceForwardsTypedCommandsAcrossTrustedProcesses_data() {
+  QTest::addColumn<bool>("windowReady");
+  QTest::newRow("running") << true;
+  QTest::newRow("during-startup") << false;
+}
 void WindowsPlatformIntegrationTests::singleInstanceForwardsTypedCommandsAcrossTrustedProcesses() {
+  QFETCH(bool, windowReady);
   const QString discriminator = QStringLiteral("UwfWindowsPlatformIntegrationTests.%1").arg(QCoreApplication::applicationPid());
   uwf::windows::SecureSingleInstance instance(uwf::windows::SecureSingleInstance::Scope{discriminator});
   QSignalSpy activation(&instance, &uwf::windows::SecureSingleInstance::activationRequested);
@@ -1226,7 +1559,7 @@ void WindowsPlatformIntegrationTests::singleInstanceForwardsTypedCommandsAcrossT
   QCOMPARE(instance.acquire(), first);
   QCOMPARE(first, uwf::windows::SecureSingleInstance::AcquireResult::Primary);
   QVERIFY(instance.errorString().isEmpty());
-  instance.enableCommandNotifications();
+  if (windowReady) instance.enableCommandNotifications();
   QCOMPARE(activation.count(), 0);
 
   const auto launchClient = [&](const QString& command) {
@@ -1239,10 +1572,12 @@ void WindowsPlatformIntegrationTests::singleInstanceForwardsTypedCommandsAcrossT
 
   auto activateClient = launchClient(QStringLiteral("activate"));
   QVERIFY2(activateClient->waitForStarted(), qUtf8Printable(activateClient->errorString()));
-  QTRY_COMPARE_WITH_TIMEOUT(activation.count(), 1, 3000);
   QTRY_COMPARE_WITH_TIMEOUT(activateClient->state(), QProcess::NotRunning, 3000);
   QCOMPARE(activateClient->exitStatus(), QProcess::NormalExit);
   QCOMPARE(activateClient->exitCode(), 0);
+  QCOMPARE(activation.count(), windowReady ? 1 : 0);
+  if (!windowReady) instance.enableCommandNotifications();
+  QCOMPARE(activation.count(), 1);
 
   auto quietClient = launchClient(QStringLiteral("ensure-running"));
   QVERIFY2(quietClient->waitForStarted(), qUtf8Printable(quietClient->errorString()));
@@ -1252,6 +1587,18 @@ void WindowsPlatformIntegrationTests::singleInstanceForwardsTypedCommandsAcrossT
   QCOMPARE(activation.count(), 1);
   QVERIFY_THROWS_EXCEPTION(std::invalid_argument, static_cast<void>(instance.acquire(static_cast<app::ApplicationCommandKind>(3))));
   QCOMPARE(activation.count(), 1);
+}
+
+void WindowsPlatformIntegrationTests::singleInstanceOwnershipDoesNotAuthenticateThePipePeer() {
+  using Instance = windows::SecureSingleInstance;
+  const Instance::Scope scope{QStringLiteral("UwfWindowsPlatformIntegrationTests.self.%1").arg(QCoreApplication::applicationPid())};
+  Instance listener(scope);
+  QCOMPARE(listener.acquire(), Instance::AcquireResult::Primary);
+  // This endpoint belongs to the caller itself. It cannot acknowledge a
+  // different trusted process, even though the scope's ownership event exists.
+  Instance client(scope);
+  QCOMPARE(client.acquire(), Instance::AcquireResult::Unprotected);
+  QVERIFY(!client.errorString().isEmpty());
 }
 
 void WindowsPlatformIntegrationTests::busySingleInstanceCannotBlockAnotherLaunch() {
@@ -1276,6 +1623,128 @@ void WindowsPlatformIntegrationTests::busySingleInstanceCannotBlockAnotherLaunch
   QVERIFY(client.waitForFinished());
   QCOMPARE(client.exitStatus(), QProcess::NormalExit);
   QCOMPARE(client.exitCode(), 12);  // No acknowledgement means no forwarding receipt.
+}
+
+void WindowsPlatformIntegrationTests::busySingleInstancePipeContentionNeverSpawnsSecondInstance() {
+  using Instance = windows::SecureSingleInstance;
+  // 1) Transient contention (>300ms): a stalled peer holds the single pipe
+  //    instance for 500ms while a second legitimate launch arrives. The second
+  //    launch waits within the exchange budget and forwards cleanly.
+  {
+    const QString discriminator = QStringLiteral("UwfWindowsPlatformIntegrationTests.busy-recover.%1").arg(QCoreApplication::applicationPid());
+    Instance instance(Instance::Scope{discriminator});
+    QCOMPARE(instance.acquire(), Instance::AcquireResult::Primary);
+    QSignalSpy activation(&instance, &Instance::activationRequested);
+    instance.enableCommandNotifications();
+
+    QProcess stallPeer;
+    stallPeer.setProgram(QCoreApplication::applicationFilePath());
+    stallPeer.setArguments({QStringLiteral("--single-instance-test-client"), discriminator, QStringLiteral("stall")});
+    stallPeer.start();
+    QVERIFY2(stallPeer.waitForStarted(), qUtf8Printable(stallPeer.errorString()));
+    QTest::qWait(80);
+
+    QProcess secondLaunch;
+    secondLaunch.setProgram(QCoreApplication::applicationFilePath());
+    secondLaunch.setArguments({QStringLiteral("--single-instance-test-client"), discriminator, QStringLiteral("activate")});
+    secondLaunch.start();
+    QVERIFY2(secondLaunch.waitForStarted(), qUtf8Printable(secondLaunch.errorString()));
+    const auto cleanup = qScopeGuard([&] {
+      for (auto* proc : {&stallPeer, &secondLaunch}) {
+        if (proc->state() == QProcess::NotRunning) continue;
+        proc->kill();
+        proc->waitForFinished();
+      }
+    });
+    QTRY_COMPARE_WITH_TIMEOUT(stallPeer.state(), QProcess::NotRunning, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(secondLaunch.state(), QProcess::NotRunning, 5000);
+    QCOMPARE(secondLaunch.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(secondLaunch.exitCode(), 0);  // ForwardedExisting
+    QCOMPARE(activation.count(), 1);
+  }
+
+  // 2) Persistent busy pipe: primary does not pump Qt events while two peers
+  //    contend for the single pipe instance. Neither may downgrade to Unprotected.
+  {
+    const QString discriminator = QStringLiteral("UwfWindowsPlatformIntegrationTests.busy-unacked.%1").arg(QCoreApplication::applicationPid());
+    Instance instance(Instance::Scope{discriminator});
+    QCOMPARE(instance.acquire(), Instance::AcquireResult::Primary);
+
+    QProcess firstClient;
+    firstClient.setProgram(QCoreApplication::applicationFilePath());
+    firstClient.setArguments({QStringLiteral("--single-instance-test-client"), discriminator, QStringLiteral("activate")});
+    firstClient.start();
+    QVERIFY2(firstClient.waitForStarted(), qUtf8Printable(firstClient.errorString()));
+    Sleep(100);
+
+    QProcess secondClient;
+    secondClient.setProgram(QCoreApplication::applicationFilePath());
+    secondClient.setArguments({QStringLiteral("--single-instance-test-client"), discriminator, QStringLiteral("activate")});
+    secondClient.start();
+    QVERIFY2(secondClient.waitForStarted(), qUtf8Printable(secondClient.errorString()));
+    const auto cleanup = qScopeGuard([&] {
+      for (auto* proc : {&firstClient, &secondClient}) {
+        if (proc->state() == QProcess::NotRunning) continue;
+        proc->kill();
+        proc->waitForFinished();
+      }
+    });
+    const windows::UniqueHandle firstHandle(OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(firstClient.processId())));
+    const windows::UniqueHandle secondHandle(OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(secondClient.processId())));
+    QVERIFY(firstHandle.valid() && secondHandle.valid());
+    const std::array handles{firstHandle.get(), secondHandle.get()};
+    QCOMPARE(WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), TRUE, 10'000), DWORD{WAIT_OBJECT_0});
+    QVERIFY(firstClient.waitForFinished());
+    QVERIFY(secondClient.waitForFinished());
+    QCOMPARE(firstClient.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(secondClient.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(firstClient.exitCode(), 12);   // ExistingUnacknowledged
+    QCOMPARE(secondClient.exitCode(), 12);  // ExistingUnacknowledged (never 13 / Unprotected)
+  }
+}
+
+void WindowsPlatformIntegrationTests::slowSingleInstancePeerDoesNotBlockPrimaryEventLoop() {
+  using Instance = windows::SecureSingleInstance;
+  const QString discriminator = QStringLiteral("UwfWindowsPlatformIntegrationTests.slow.%1").arg(QCoreApplication::applicationPid());
+  Instance instance(Instance::Scope{discriminator});
+  QCOMPARE(instance.acquire(), Instance::AcquireResult::Primary);
+  instance.enableCommandNotifications();
+
+  int uiTicks = 0;
+  QTimer uiHeartbeat;
+  uiHeartbeat.setInterval(20);
+  QObject::connect(&uiHeartbeat, &QTimer::timeout, [&] { ++uiTicks; });
+  uiHeartbeat.start();
+
+  QProcess slowPeer;
+  slowPeer.setProgram(QCoreApplication::applicationFilePath());
+  slowPeer.setArguments({QStringLiteral("--single-instance-test-client"), discriminator, QStringLiteral("stall")});
+  slowPeer.start();
+  QVERIFY2(slowPeer.waitForStarted(), qUtf8Printable(slowPeer.errorString()));
+  const auto cleanup = qScopeGuard([&] {
+    if (slowPeer.state() == QProcess::NotRunning) return;
+    slowPeer.kill();
+    slowPeer.waitForFinished();
+  });
+
+  // Pump the UI thread while the trusted child holds the pipe open silently for 500ms.
+  QTRY_COMPARE_WITH_TIMEOUT(slowPeer.state(), QProcess::NotRunning, 5000);
+  QCOMPARE(slowPeer.exitStatus(), QProcess::NormalExit);
+  QCOMPARE(slowPeer.exitCode(), 0);
+  // If the primary UI thread had blocked inside readProtocolFrame, uiTicks would be ~0-1.
+  QVERIFY2(uiTicks >= 8, qPrintable(QStringLiteral("UI event loop was stalled during peer I/O (ticks=%1)").arg(uiTicks)));
+
+  // Subsequent legitimate activation still succeeds after the stalled peer disconnects.
+  QSignalSpy activation(&instance, &Instance::activationRequested);
+  QProcess client;
+  client.setProgram(QCoreApplication::applicationFilePath());
+  client.setArguments({QStringLiteral("--single-instance-test-client"), discriminator, QStringLiteral("activate")});
+  client.start();
+  QVERIFY2(client.waitForStarted(), qUtf8Printable(client.errorString()));
+  QTRY_COMPARE_WITH_TIMEOUT(client.state(), QProcess::NotRunning, 3000);
+  QCOMPARE(client.exitStatus(), QProcess::NormalExit);
+  QCOMPARE(client.exitCode(), 0);
+  QCOMPARE(activation.count(), 1);
 }
 
 void WindowsPlatformIntegrationTests::commandArgumentsSurviveTheWindowsShell_data() {
@@ -1380,7 +1849,7 @@ void WindowsPlatformIntegrationTests::omittedCommandsKeepTheWindowsShellSafe() {
   const auto unsafe = QStringLiteral("HKLM\\SOFTWARE\\Original\r\necho UWF_CMD_INJECTION>\"%1\"\r\n").arg(sentinel).toStdString();
   const std::string safe = "HKLM\\SOFTWARE\\SafeTarget";
   app::ConfigurationPlan plan;
-  plan.hasPolicyContext = chained;
+  plan.policySnapshot.transportAvailable = chained;
   plan.snapshot.next.overlay = {core::OverlayType::RAM, 1024, 512, 768};
   if (target)
     plan.snapshot.next.registryExclusions = {unsafe, safe};
@@ -1474,11 +1943,386 @@ void WindowsPlatformIntegrationTests::commandDependenciesSurviveTheWindowsShell(
       QVERIFY2(process.waitForStarted(), qUtf8Printable(process.errorString()));
       QVERIFY(process.waitForFinished(5000));
       QCOMPARE(process.exitStatus(), QProcess::NormalExit);
-      QCOMPARE(process.exitCode(), failed == VolumeProtect ? 7 : 0);
+      QCOMPARE(process.exitCode(), failed == Unknown ? 0 : 7);
       QCOMPARE(process.readAllStandardOutput().replace("\r\n", "\n"), expected);
       QVERIFY(process.readAllStandardError().isEmpty());
     }
   }
+}
+
+void WindowsPlatformIntegrationTests::registryDeleteTreeDoesNotFollowSymlinkOutsideSubtree() {
+  windows::UniqueHandle token;
+  QVERIFY(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put()));
+  DWORD tokenBytes = 0;
+  GetTokenInformation(token.get(), TokenUser, nullptr, 0, &tokenBytes);
+  QVERIFY(tokenBytes > 0);
+  std::vector<std::byte> tokenBuffer(tokenBytes);
+  QVERIFY(GetTokenInformation(token.get(), TokenUser, tokenBuffer.data(), tokenBytes, &tokenBytes));
+  const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(tokenBuffer.data());
+  LPWSTR sidString = nullptr;
+  QVERIFY(ConvertSidToStringSidW(tokenUser->User.Sid, &sidString) && sidString != nullptr);
+  const auto freeSid = qScopeGuard([&] { LocalFree(sidString); });
+
+  const std::wstring suffix = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString();
+  const std::wstring baseSubkey = L"Software\\UWFManager.Test.Symlink." + suffix;
+  const std::wstring targetSubkey = baseSubkey + L"\\Target";
+  const std::wstring rootSubkey = baseSubkey + L"\\Root";
+  const std::wstring childSubkey = rootSubkey + L"\\Child";
+  const std::wstring linkSubkey = rootSubkey + L"\\Link";
+
+  const std::string basePath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(baseSubkey);
+  const std::string targetPath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(targetSubkey);
+  const std::string rootPath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(rootSubkey);
+  const std::string childPath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(childSubkey);
+  const std::string linkPath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(linkSubkey);
+
+  const auto cleanup = qScopeGuard([&] {
+    HKEY rootHandle = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, rootSubkey.c_str(), 0, DELETE | KEY_WOW64_64KEY, &rootHandle) == ERROR_SUCCESS) {
+      RegDeleteKeyExW(rootHandle, L"Link", KEY_WOW64_64KEY, 0);
+      RegCloseKey(rootHandle);
+    }
+    try {
+      regkey::deleteTree(basePath);
+    } catch (...) {
+    }
+  });
+
+  HKEY targetHandle = nullptr;
+  QCOMPARE(RegCreateKeyExW(HKEY_CURRENT_USER, targetSubkey.c_str(), 0, nullptr, REG_OPTION_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &targetHandle,
+                           nullptr),
+           LONG{ERROR_SUCCESS});
+  const std::wstring sentinel = L"preserved";
+  QCOMPARE(RegSetValueExW(targetHandle, L"Sentinel", 0, REG_SZ, reinterpret_cast<const BYTE*>(sentinel.c_str()),
+                          static_cast<DWORD>((sentinel.size() + 1) * sizeof(wchar_t))),
+           LONG{ERROR_SUCCESS});
+  RegCloseKey(targetHandle);
+
+  HKEY childHandle = nullptr;
+  QCOMPARE(RegCreateKeyExW(HKEY_CURRENT_USER, childSubkey.c_str(), 0, nullptr, REG_OPTION_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &childHandle,
+                           nullptr),
+           LONG{ERROR_SUCCESS});
+  RegCloseKey(childHandle);
+
+  HKEY linkHandle = nullptr;
+  const LONG createLinkStatus = RegCreateKeyExW(HKEY_CURRENT_USER, linkSubkey.c_str(), 0, nullptr, REG_OPTION_CREATE_LINK | REG_OPTION_VOLATILE,
+                                                KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &linkHandle, nullptr);
+  if (createLinkStatus == ERROR_ACCESS_DENIED || createLinkStatus == ERROR_PRIVILEGE_NOT_HELD)
+    QSKIP("Creating HKCU volatile registry symlinks is not permitted in this environment");
+  QCOMPARE(createLinkStatus, LONG{ERROR_SUCCESS});
+  const std::wstring targetNtPath = std::wstring(L"\\Registry\\User\\") + sidString + L"\\" + targetSubkey;
+  const LONG setLinkStatus = RegSetValueExW(linkHandle, L"SymbolicLinkValue", 0, REG_LINK, reinterpret_cast<const BYTE*>(targetNtPath.c_str()),
+                                            static_cast<DWORD>(targetNtPath.size() * sizeof(wchar_t)));
+  RegCloseKey(linkHandle);
+  QCOMPARE(setLinkStatus, LONG{ERROR_SUCCESS});
+  QVERIFY(regkey::isSymbolicLink(linkPath));
+
+  // Writing through a registry symlink or a child beneath it must reject without mutating the target.
+  bool rejectedDirectWrite = false;
+  try {
+    regkey::writeMultiString(linkPath, "Injected", {"forbidden"});
+  } catch (const windows::WindowsSystemError& error) {
+    rejectedDirectWrite = error.code().value() == ERROR_CANT_RESOLVE_FILENAME;
+  }
+  QVERIFY(rejectedDirectWrite);
+  QCOMPARE(regkey::probeValueNoLinks(targetPath, "Injected"), regkey::ProbeStatus::Missing);
+
+  bool rejectedChildWrite = false;
+  try {
+    regkey::writeMultiString(linkPath + "\\Nested", "Injected", {"forbidden"});
+  } catch (const windows::WindowsSystemError& error) {
+    rejectedChildWrite = error.code().value() == ERROR_CANT_RESOLVE_FILENAME;
+  }
+  QVERIFY(rejectedChildWrite);
+  QCOMPARE(regkey::probeKeyNoLinks(targetPath + "\\Nested"), regkey::ProbeStatus::Missing);
+
+  // Writing through a dangling registry symlink (target does not exist yet) must
+  // also reject with ERROR_CANT_RESOLVE_FILENAME without creating its target.
+  const std::wstring danglingSubkey = rootSubkey + L"\\DanglingLink";
+  const std::wstring missingTargetSubkey = targetSubkey + L"\\DanglingTarget";
+  const std::string danglingPath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(danglingSubkey);
+  const std::string missingTargetPath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(missingTargetSubkey);
+  HKEY danglingHandle = nullptr;
+  QCOMPARE(RegCreateKeyExW(HKEY_CURRENT_USER, danglingSubkey.c_str(), 0, nullptr, REG_OPTION_CREATE_LINK | REG_OPTION_VOLATILE,
+                           KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &danglingHandle, nullptr),
+           LONG{ERROR_SUCCESS});
+  const auto cleanupDangling = qScopeGuard([&] {
+    HKEY rootHandle = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, rootSubkey.c_str(), 0, DELETE | KEY_WOW64_64KEY, &rootHandle) == ERROR_SUCCESS) {
+      RegDeleteKeyExW(rootHandle, L"DanglingLink", KEY_WOW64_64KEY, 0);
+      RegCloseKey(rootHandle);
+    }
+  });
+  const std::wstring danglingNtTarget = std::wstring(L"\\Registry\\User\\") + sidString + L"\\" + missingTargetSubkey;
+  QCOMPARE(RegSetValueExW(danglingHandle, L"SymbolicLinkValue", 0, REG_LINK, reinterpret_cast<const BYTE*>(danglingNtTarget.c_str()),
+                          static_cast<DWORD>(danglingNtTarget.size() * sizeof(wchar_t))),
+           LONG{ERROR_SUCCESS});
+  RegCloseKey(danglingHandle);
+  QVERIFY(regkey::isSymbolicLink(danglingPath));
+  bool rejectedDanglingDirect = false;
+  try {
+    regkey::writeMultiString(danglingPath, "Injected", {"forbidden"});
+  } catch (const windows::WindowsSystemError& error) {
+    rejectedDanglingDirect = error.code().value() == ERROR_CANT_RESOLVE_FILENAME;
+  }
+  QVERIFY(rejectedDanglingDirect);
+  QCOMPARE(regkey::probeKeyNoLinks(missingTargetPath), regkey::ProbeStatus::Missing);
+  bool rejectedDanglingChild = false;
+  try {
+    regkey::writeMultiString(danglingPath + "\\Nested", "Injected", {"forbidden"});
+  } catch (const windows::WindowsSystemError& error) {
+    rejectedDanglingChild = error.code().value() == ERROR_CANT_RESOLVE_FILENAME;
+  }
+  QVERIFY(rejectedDanglingChild);
+  QCOMPARE(regkey::probeKeyNoLinks(missingTargetPath), regkey::ProbeStatus::Missing);
+
+  // Deleting an ancestor containing a symlink must reject before deleting any key.
+  bool rejectedSubtree = false;
+  try {
+    regkey::deleteTree(rootPath);
+  } catch (const windows::WindowsSystemError& error) {
+    rejectedSubtree = error.code().value() == ERROR_CANT_RESOLVE_FILENAME;
+  }
+  QVERIFY(rejectedSubtree);
+  QCOMPARE(regkey::readString(targetPath, "Sentinel"), std::optional<std::string>{"preserved"});
+  QCOMPARE(regkey::probeKeyNoLinks(childPath), regkey::ProbeStatus::Present);
+
+  // Deleting the symlink directly must also reject without touching its target.
+  bool rejectedDirect = false;
+  try {
+    regkey::deleteTree(linkPath);
+  } catch (const windows::WindowsSystemError& error) {
+    rejectedDirect = error.code().value() == ERROR_CANT_RESOLVE_FILENAME;
+  }
+  QVERIFY(rejectedDirect);
+  QCOMPARE(regkey::readString(targetPath, "Sentinel"), std::optional<std::string>{"preserved"});
+}
+
+void WindowsPlatformIntegrationTests::singleInstanceNativePipeReleasesAndReacquiresCleanly() {
+  using Instance = windows::SecureSingleInstance;
+  const QString discriminator = QStringLiteral("UwfWindowsPlatformIntegrationTests.reacquire.%1.%2")
+                                    .arg(QCoreApplication::applicationPid())
+                                    .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+  const auto verifyForward = [&](Instance& primary) {
+    QSignalSpy activation(&primary, &Instance::activationRequested);
+    primary.enableCommandNotifications();
+    QProcess client;
+    client.setProgram(QCoreApplication::applicationFilePath());
+    client.setArguments({QStringLiteral("--single-instance-test-client"), discriminator, QStringLiteral("activate")});
+    client.start();
+    QVERIFY2(client.waitForStarted(), qUtf8Printable(client.errorString()));
+    QTRY_COMPARE_WITH_TIMEOUT(client.state(), QProcess::NotRunning, 3000);
+    QCOMPARE(client.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(client.exitCode(), 0);
+    QCOMPARE(activation.count(), 1);
+  };
+
+  auto first = std::make_unique<Instance>(Instance::Scope{discriminator});
+  QCOMPARE(first->acquire(), Instance::AcquireResult::Primary);
+  QVERIFY(first->errorString().isEmpty());
+  verifyForward(*first);
+  first.reset();
+
+  // Immediately rebinding the same scope proves overlapped native pipe handles
+  // and FILE_FLAG_FIRST_PIPE_INSTANCE ownership are torn down cleanly.
+  Instance second(Instance::Scope{discriminator});
+  QCOMPARE(second.acquire(), Instance::AcquireResult::Primary);
+  QVERIFY(second.errorString().isEmpty());
+  verifyForward(second);
+}
+
+void WindowsPlatformIntegrationTests::registryDeleteTreeRejectsCanonicalOsLinkAndRepeatedBackslashes() {
+  const auto throwsSystemError = [](const LONG expectedCode, auto&& fn) {
+    try {
+      fn();
+    } catch (const windows::WindowsSystemError& error) {
+      return error.code().value() == expectedCode;
+    }
+    return false;
+  };
+
+  // Keep ONLY read-only probes on the real OS canonical link; never pass real OS keys to deleteTree.
+  QCOMPARE(regkey::probeKeyNoLinks("HKLM\\SYSTEM\\CurrentControlSet"), regkey::ProbeStatus::Present);
+
+  // Repeated backslashes are rejected with ERROR_INVALID_PARAMETER on read-only probes.
+  QVERIFY(throwsSystemError(ERROR_INVALID_PARAMETER, [] { static_cast<void>(regkey::probeKeyNoLinks("HKLM\\SOFTWARE\\\\Probe")); }));
+  QVERIFY(throwsSystemError(ERROR_INVALID_PARAMETER, [] { static_cast<void>(regkey::probeValueNoLinks("HKLM\\SOFTWARE\\\\Probe", "Value")); }));
+
+  // All deleteTree rejection checks run strictly inside an isolated volatile HKCU test root.
+  const std::wstring suffix = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdWString();
+  const std::wstring baseSubkey = L"Software\\UWFManager.Test.DeleteGuard." + suffix;
+  const std::wstring targetSubkey = baseSubkey + L"\\Target";
+  const std::wstring linkSubkey = baseSubkey + L"\\Link";
+
+  const std::string basePath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(baseSubkey);
+  const std::string targetPath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(targetSubkey);
+  const std::string linkPath = "HKEY_CURRENT_USER\\" + windows::wideToUtf8(linkSubkey);
+
+  const auto cleanup = qScopeGuard([&] {
+    HKEY baseHandle = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, baseSubkey.c_str(), 0, DELETE | KEY_WOW64_64KEY, &baseHandle) == ERROR_SUCCESS) {
+      RegDeleteKeyExW(baseHandle, L"Link", KEY_WOW64_64KEY, 0);
+      RegCloseKey(baseHandle);
+    }
+    try {
+      regkey::deleteTree(basePath);
+    } catch (...) {
+    }
+  });
+
+  HKEY targetHandle = nullptr;
+  QCOMPARE(RegCreateKeyExW(HKEY_CURRENT_USER, targetSubkey.c_str(), 0, nullptr, REG_OPTION_VOLATILE, KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &targetHandle,
+                           nullptr),
+           LONG{ERROR_SUCCESS});
+  const std::wstring sentinel = L"preserved";
+  QCOMPARE(RegSetValueExW(targetHandle, L"Sentinel", 0, REG_SZ, reinterpret_cast<const BYTE*>(sentinel.c_str()),
+                          static_cast<DWORD>((sentinel.size() + 1) * sizeof(wchar_t))),
+           LONG{ERROR_SUCCESS});
+  RegCloseKey(targetHandle);
+
+  // Repeated backslashes in deleteTree must reject with ERROR_INVALID_PARAMETER and leave the isolated target untouched.
+  QVERIFY(throwsSystemError(ERROR_INVALID_PARAMETER, [&] { static_cast<void>(regkey::probeKeyNoLinks(basePath + "\\\\Target")); }));
+  QVERIFY(throwsSystemError(ERROR_INVALID_PARAMETER, [&] { static_cast<void>(regkey::probeValueNoLinks(basePath + "\\\\Target", "Sentinel")); }));
+  QVERIFY(throwsSystemError(ERROR_INVALID_PARAMETER, [&] { regkey::deleteTree(basePath + "\\\\Target"); }));
+  QCOMPARE(regkey::readString(targetPath, "Sentinel"), std::optional<std::string>{"preserved"});
+
+  // Verify deleteTree rejects a root symbolic link and paths traversing it strictly inside the isolated HKCU root.
+  windows::UniqueHandle token;
+  QVERIFY(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put()));
+  DWORD tokenBytes = 0;
+  GetTokenInformation(token.get(), TokenUser, nullptr, 0, &tokenBytes);
+  QVERIFY(tokenBytes > 0);
+  std::vector<std::byte> tokenBuffer(tokenBytes);
+  QVERIFY(GetTokenInformation(token.get(), TokenUser, tokenBuffer.data(), tokenBytes, &tokenBytes));
+  const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(tokenBuffer.data());
+  LPWSTR sidString = nullptr;
+  QVERIFY(ConvertSidToStringSidW(tokenUser->User.Sid, &sidString) && sidString != nullptr);
+  const auto freeSid = qScopeGuard([&] { LocalFree(sidString); });
+
+  HKEY linkHandle = nullptr;
+  const LONG createLinkStatus = RegCreateKeyExW(HKEY_CURRENT_USER, linkSubkey.c_str(), 0, nullptr, REG_OPTION_CREATE_LINK | REG_OPTION_VOLATILE,
+                                                KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &linkHandle, nullptr);
+  if (createLinkStatus == ERROR_ACCESS_DENIED || createLinkStatus == ERROR_PRIVILEGE_NOT_HELD)
+    QSKIP("Creating HKCU volatile registry symlinks is not permitted in this environment");
+  QCOMPARE(createLinkStatus, LONG{ERROR_SUCCESS});
+  const std::wstring targetNtPath = std::wstring(L"\\Registry\\User\\") + sidString + L"\\" + targetSubkey;
+  const LONG setLinkStatus = RegSetValueExW(linkHandle, L"SymbolicLinkValue", 0, REG_LINK, reinterpret_cast<const BYTE*>(targetNtPath.c_str()),
+                                            static_cast<DWORD>(targetNtPath.size() * sizeof(wchar_t)));
+  RegCloseKey(linkHandle);
+  QCOMPARE(setLinkStatus, LONG{ERROR_SUCCESS});
+  QCOMPARE(regkey::probeKeyNoLinks(linkPath), regkey::ProbeStatus::SymbolicLink);
+
+  QVERIFY(throwsSystemError(ERROR_CANT_RESOLVE_FILENAME, [&] { regkey::deleteTree(linkPath); }));
+  QVERIFY(throwsSystemError(ERROR_CANT_RESOLVE_FILENAME, [&] { regkey::deleteTree(linkPath + "\\Nested"); }));
+  QCOMPARE(regkey::probeKeyNoLinks(linkPath), regkey::ProbeStatus::SymbolicLink);
+  QCOMPARE(regkey::readString(targetPath, "Sentinel"), std::optional<std::string>{"preserved"});
+}
+
+void WindowsPlatformIntegrationTests::protectedDiagnosticDirectoryEnforcesOwnershipReparseAndDacl() {
+  using windows::DiagnosticDirectory;
+  QVERIFY(windows::protectedDiagnosticDirectoryAt({}, DiagnosticDirectory::CrashDumps).empty());
+
+  // Regular file occupying "UWF Manager" must be rejected.
+  {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QFile blocker(temp.filePath(QStringLiteral("UWF Manager")));
+    QVERIFY(blocker.open(QIODevice::WriteOnly));
+    blocker.write("not-a-directory");
+    blocker.close();
+    QVERIFY(windows::protectedDiagnosticDirectoryAt(QDir::toNativeSeparators(temp.path()).toStdWString(), DiagnosticDirectory::CrashDumps).empty());
+  }
+
+  // Directory junction occupying "UWF Manager" must be rejected without following.
+  {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const auto junction = QDir::toNativeSeparators(temp.filePath(QStringLiteral("UWF Manager"))).toStdWString();
+    const auto target = QDir::toNativeSeparators(temp.filePath(QStringLiteral("Target"))).toStdWString();
+    QVERIFY(CreateDirectoryW(junction.c_str(), nullptr) != FALSE);
+    QVERIFY(CreateDirectoryW(target.c_str(), nullptr) != FALSE);
+    const auto removeJunction = qScopeGuard([&] { RemoveDirectoryW(junction.c_str()); });
+    if (createScopedDirectoryJunction(junction, target) == ERROR_SUCCESS) {
+      QVERIFY(windows::protectedDiagnosticDirectoryAt(QDir::toNativeSeparators(temp.path()).toStdWString(), DiagnosticDirectory::ServiceLogs).empty());
+    }
+  }
+
+  if (!windows::isCurrentProcessElevatedAdministrator()) {
+    // Unprivileged user-owned directory must be rejected even if pre-created.
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QVERIFY(QDir(temp.path()).mkpath(QStringLiteral("UWF Manager/CrashDumps")));
+    QVERIFY(windows::protectedDiagnosticDirectoryAt(QDir::toNativeSeparators(temp.path()).toStdWString(), DiagnosticDirectory::CrashDumps).empty());
+    return;
+  }
+
+  // Elevated path: creation, idempotent read-only fast path, and DACL drift repair.
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  const auto base = QDir::toNativeSeparators(temp.path()).toStdWString();
+  const auto expected = base + L"\\UWF Manager\\CrashDumps";
+  QCOMPARE(windows::protectedDiagnosticDirectoryAt(base, DiagnosticDirectory::CrashDumps), expected);
+  QCOMPARE(windows::protectedDiagnosticDirectoryAt(base, DiagnosticDirectory::CrashDumps), expected);
+
+  // Introduce DACL drift (permissive Everyone ACE, unprotected DACL) and verify repair restores strict protected admin-only DACL.
+  PSECURITY_DESCRIPTOR permissiveSd = nullptr;
+  const auto freePermissive = qScopeGuard([&] {
+    if (permissiveSd) LocalFree(permissiveSd);
+  });
+  QVERIFY(ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;OICI;GA;;;WD)", SDDL_REVISION_1, &permissiveSd, nullptr) != FALSE);
+  BOOL daclPresent = FALSE;
+  BOOL daclDefaulted = FALSE;
+  PACL permissiveDacl = nullptr;
+  QVERIFY(GetSecurityDescriptorDacl(permissiveSd, &daclPresent, &permissiveDacl, &daclDefaulted) != FALSE && daclPresent && permissiveDacl);
+  std::wstring mutablePath = expected;
+  QCOMPARE(SetNamedSecurityInfoW(mutablePath.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                                 permissiveDacl, nullptr),
+           DWORD{ERROR_SUCCESS});
+
+  QCOMPARE(windows::protectedDiagnosticDirectoryAt(base, DiagnosticDirectory::CrashDumps), expected);
+  PACL repairedDacl = nullptr;
+  PSECURITY_DESCRIPTOR repairedSd = nullptr;
+  const auto freeRepaired = qScopeGuard([&] {
+    if (repairedSd) LocalFree(repairedSd);
+  });
+  QCOMPARE(GetNamedSecurityInfoW(mutablePath.data(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &repairedDacl, nullptr, &repairedSd),
+           DWORD{ERROR_SUCCESS});
+  SECURITY_DESCRIPTOR_CONTROL control = 0;
+  DWORD revision = 0;
+  QVERIFY(GetSecurityDescriptorControl(repairedSd, &control, &revision) != FALSE);
+  QVERIFY((control & SE_DACL_PROTECTED) != 0);
+  ACL_SIZE_INFORMATION aclInfo{};
+  QVERIFY(GetAclInformation(repairedDacl, &aclInfo, sizeof(aclInfo), AclSizeInformation) != FALSE);
+  QCOMPARE(aclInfo.AceCount, DWORD{2});
+}
+
+void WindowsPlatformIntegrationTests::crashHandlerStackReservationAndInstallAreIdempotent() {
+  windows::CrashHandler::reserveCurrentThreadStack();
+  std::atomic<bool> workerReserved{false};
+  std::jthread worker([&] {
+    windows::CrashHandler::reserveCurrentThreadStack();
+    workerReserved.store(true);
+  });
+  worker.join();
+  QVERIFY(workerReserved.load());
+
+  // Repeated install() calls must succeed idempotently regardless of whether ProgramData is writable,
+  // and must leave default crash/terminate handling intact when the protected crash directory is unavailable.
+  const auto terminateBefore = std::get_terminate();
+  const bool hasCrashDirectory = !windows::protectedDiagnosticDirectory(windows::DiagnosticDirectory::CrashDumps).empty();
+  windows::CrashHandler::install();
+  const auto terminateAfterFirst = std::get_terminate();
+  windows::CrashHandler::install();
+  QVERIFY(std::get_terminate() == terminateAfterFirst);
+#if !defined(UWF_SANITIZE)
+  if (hasCrashDirectory)
+    QVERIFY(terminateAfterFirst != terminateBefore);
+  else
+    QVERIFY(terminateAfterFirst == terminateBefore);
+#else
+  QVERIFY(terminateAfterFirst == terminateBefore);
+  static_cast<void>(hasCrashDirectory);
+#endif
 }
 
 }  // namespace uwf
@@ -1487,6 +2331,28 @@ namespace {
 
 int runSingleInstanceClient(const QStringList& arguments) {
   if (arguments.size() != 4) return 10;
+
+  if (arguments[3] == QStringLiteral("stall")) {
+    const QString suffix = QLatin1Char('.') + QString::fromLatin1(QCryptographicHash::hash(arguments[2].toUtf8(), QCryptographicHash::Sha256).toHex());
+    WIN32_FIND_DATAW entry{};
+    HANDLE search = FindFirstFileW(L"\\\\.\\pipe\\*", &entry);
+    if (search == INVALID_HANDLE_VALUE) return 14;
+    const auto closeSearch = qScopeGuard([&] { FindClose(search); });
+    std::wstring matched;
+    do {
+      const QString name = QString::fromWCharArray(entry.cFileName);
+      if (name.startsWith(QStringLiteral("UWFManager.SingleInstance.")) && name.endsWith(suffix)) {
+        matched = (QStringLiteral("\\\\.\\pipe\\") + name).toStdWString();
+        break;
+      }
+    } while (FindNextFileW(search, &entry) != FALSE);
+    if (matched.empty()) return 15;
+    const uwf::windows::UniqueHandle pipe(
+        CreateFileW(matched.c_str(), FILE_GENERIC_READ | FILE_WRITE_DATA, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+    if (!pipe.valid()) return 16;
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    return 0;
+  }
 
   uwf::app::ApplicationCommandKind command;
   if (arguments[3] == QStringLiteral("activate")) {
@@ -1498,7 +2364,11 @@ int runSingleInstanceClient(const QStringList& arguments) {
   }
 
   uwf::windows::SecureSingleInstance instance(uwf::windows::SecureSingleInstance::Scope{arguments[2]});
-  return instance.acquire(command) == uwf::windows::SecureSingleInstance::AcquireResult::ForwardedExisting ? 0 : 12;
+  using Result = uwf::windows::SecureSingleInstance::AcquireResult;
+  const auto result = instance.acquire(command);
+  if (result == Result::ForwardedExisting) return 0;
+  if (result == Result::ExistingUnacknowledged) return 12;
+  return 13;
 }
 
 }  // namespace
@@ -1524,8 +2394,8 @@ int main(int argc, char** argv) {
   if (arguments.size() >= 2 && arguments[1] == QStringLiteral("--single-instance-test-client")) {
     return runSingleInstanceClient(arguments);
   }
-  uwf::windows::initializeWmiRuntime();
-  const auto shutdownWmi = qScopeGuard([] { uwf::windows::shutdownWmiRuntime(); });
+  uwf::windows::wmi::initializeWmiRuntime();
+  const auto shutdownWmi = qScopeGuard([] { uwf::windows::wmi::shutdownWmiRuntime(); });
   uwf::WindowsPlatformIntegrationTests tests;
   return QTest::qExec(&tests, argc, argv);
 }

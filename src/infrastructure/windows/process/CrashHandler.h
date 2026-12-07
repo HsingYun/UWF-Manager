@@ -8,6 +8,8 @@ class CrashHandler final {
  public:
   // Install before creating QApplication or worker threads.
   static void install();
+  // Reserve overflow stack space on worker threads so stack-overflow faults can still dump.
+  static void reserveCurrentThreadStack() noexcept;
 };
 
 }  // namespace uwf::windows

@@ -2,8 +2,6 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "infrastructure/windows/compatibility/WindowsVersion.h"
 
-#include <windows.h>
-
 #include <algorithm>
 #include <exception>
 #include <functional>
@@ -12,8 +10,9 @@
 
 #include "foundation/logging/Log.h"
 #include "foundation/text/StringUtil.h"
-#include "infrastructure/windows/registry/RegistryKey.h"
+#include "infrastructure/windows/compatibility/NativeWindowsVersion.h"
 #include "infrastructure/windows/compatibility/WindowsCompatibility.h"
+#include "infrastructure/windows/registry/RegistryKey.h"
 
 namespace uwf::windows {
 
@@ -71,20 +70,16 @@ T readVersionMetadata(const std::string_view valueName, T fallback, Read&& read)
 app::WindowsVersionInfo queryWindowsVersion() {
   app::WindowsVersionInfo result;
 
-  using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
-  const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-  const auto rtlGetVersion = ntdll ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
-  OSVERSIONINFOEXW native{};
-  native.dwOSVersionInfoSize = sizeof(native);
-  if (rtlGetVersion && rtlGetVersion(reinterpret_cast<OSVERSIONINFOW*>(&native)) == 0) {
-    result.family = classifyFamily(native.dwMajorVersion, native.dwBuildNumber, native.wProductType == VER_NT_WORKSTATION);
-    result.major = native.dwMajorVersion;
-    result.minor = native.dwMinorVersion;
-    result.build = native.dwBuildNumber;
+  const auto& native = nativeWindowsVersion();
+  if (native.observed) {
+    result.family = classifyFamily(native.major, native.build, native.workstation);
+    result.major = native.major;
+    result.minor = native.minor;
+    result.build = native.build;
   }
 
   constexpr std::string_view kCurrentVersion = windows::kRegPathWindowsCurrentVersion;
-  result.revision = readVersionMetadata("UBR", std::uint32_t{0}, [=] { return regkey::readDword(kCurrentVersion, "UBR"); });
+  result.revision = native.revision;
   result.editionId = readVersionMetadata("EditionID", std::string{}, [=] { return regkey::readString(kCurrentVersion, "EditionID"); });
   result.productName = correctedProductName(
       readVersionMetadata("ProductName", std::string{}, [=] { return regkey::readString(kCurrentVersion, "ProductName"); }), result.family);

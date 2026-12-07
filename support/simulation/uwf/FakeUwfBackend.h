@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -13,15 +14,16 @@
 #include <vector>
 
 #include "domain/uwf/contracts/Backend.h"
+#include "domain/uwf/model/OverlayType.h"
 
 namespace uwf::simulation {
 
-// Captured UWF semantics for tests and previews, without host filesystem or registry I/O.
-// Data objects use Windows ordinal Unicode identity; management exclusion lists use captured CRT C-locale ASCII comparison.
-class FakeUwfBackend final : public compat::Backend, public std::enable_shared_from_this<FakeUwfBackend> {
+// Simulated UWF semantics for tests and previews, without host filesystem or registry I/O.
+// Data objects use Windows ordinal Unicode identity; management exclusion lists use ASCII case-insensitive comparison.
+class FakeUwfBackend final : public compat::Backend {
  public:
   enum class Storage { Durable, Overlay };
-  // Checkpoints follow recovered worker order: After* records completed work; Before*/During* may reject the next step.
+  // Checkpoints follow execution stage order: After* records completed work; Before*/During* may reject the next step.
   enum class FaultTiming {
     Before,
     AfterDestinationEof,
@@ -56,7 +58,7 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
   enum class SavedModeProfile { CapturedDll, Unsupported };
   enum class ServicingStatus : std::uint32_t { NotStarted = 0, Started = 1, Completed = 2, Failed = 3 };
   struct Profile {
-    // Captured runtime reset accepts 0/1 on an available control device.
+    // Runtime reset accepts 0/1 on an available control device.
     // The absent-device branch ignores the resolved value and performs Next-type-dependent static setup.
     // The SavedMode wrapper accepts 1/2 while its static writer accepts 0/1; preserve both validation boundaries.
     SavedModeProfile savedMode = SavedModeProfile::CapturedDll;
@@ -65,7 +67,7 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
     compat::Volume volume;
     // Original management spelling; do not normalize trailing separators.
     std::vector<std::string> fileExclusions;
-    std::uint32_t swapfileSize = 0;  // Captured raw host marker, not a physical file length.
+    std::uint32_t swapfileSize = 0;  // Raw host marker, not a physical file length.
     bool operator==(const VolumeConfiguration&) const = default;
   };
   struct Configuration {
@@ -73,7 +75,7 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
     bool servicingEnabled = false;
     bool persistDomainSecretKey = false;
     bool persistTscal = false;
-    std::uint32_t overlayType = static_cast<std::uint32_t>(compat::OverlayType::Ram);
+    std::uint32_t overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
     std::uint32_t maximumOverlaySize = 1024;
     std::uint32_t warningThreshold = 512;
     std::uint32_t criticalThreshold = 768;
@@ -85,52 +87,76 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
     bool operator==(const Configuration&) const = default;
   };
   struct Runtime {
-    bool shutdownPending = false;
-    bool hormEnabled = false;
-    std::uint32_t romDisposition = 0;
-    // Public control-device cache and filter/header rollback state are distinct.
-    std::uint32_t resetPersistentState = 0;
-    std::uint32_t persistentRollbackState = 0;
-    // A filter can fail its header write after changing its in-memory intent.
-    // The global control handler swallows that status and retains its old cache.
-    bool persistentResetHeaderWriteFails = false;
-    // Per-filter observations override this default to model mixed or partial outcomes.
-    bool fullCommitCopyFails = false;
-    std::map<std::string, FullCommitFilterOutcome> fullCommitFilters;
-    // Readiness is independent of mode flags; defaults model an available simulated environment.
-    PersistentView defaultFileCommitView = PersistentView::Ready;
-    std::map<std::string, PersistentView> fileCommitViews;
-    RegistryHive registryCommitHive = RegistryHive::Uncached;
-    SafetyObservation hormFixedVolumeSafety = SafetyObservation::Satisfied;
-    SafetyObservation hormFinalSafety = SafetyObservation::Satisfied;
-    // Captured IsPageFile checks aggregate PagingFiles configuration, not the target path.
-    // Rejected/Unknown do not imply a pagefile-name blacklist.
-    SafetyObservation pagingFilesValidation = SafetyObservation::Satisfied;
-    // Unlisted volumes use an eligible fixed-media default; clearing it makes their eligibility unknown.
-    std::optional<compat::VolumeAdmission> defaultVolumeEligibility = compat::VolumeAdmission{true, true};
-    std::map<std::string, compat::VolumeAdmission> physicalVolumes;
-    std::map<std::string, std::string> fileMaintenancePrefixes;
-    // Override device presence independently; otherwise it follows the simulated filter state.
-    std::optional<bool> controlDevicePresent;
-    bool controlDeviceObservationAvailable = true;
-    bool hiberfileExists = true;
-    bool administrator = true;
-    // Power privilege is independent of administrator membership; nullopt means unreadable.
-    std::optional<bool> shutdownPrivilegeAvailable = true;
-    // The servicing transition uses its own runtime status and saved Next
-    // filter state; neither is implied by the static ServicingEnabled flag.
-    ServicingStatus servicingStatus = ServicingStatus::NotStarted;
-    std::optional<bool> servicingSavedFilterEnabled;
-    bool servicingObservationAvailable = true;
-    // Explicit environment facts; never inferred from the host or a C: label.
-    std::uint32_t currentControlSet = 1;
-    std::optional<std::string> systemVolumeId;
-    std::optional<std::string> windowsDirectory;
-    std::optional<compat::OverlayUsage> usageOverride;
-    // Extent reports are independent of content/dirtiness; an empty vector is an explicit empty report.
-    std::map<std::string, std::vector<compat::OverlayFile>> diagnosticCandidateReports;
-    // Unseeded reports use cluster coverage, not content length; nullopt/0 supplies no usable cluster size.
-    std::optional<std::uint32_t> diagnosticClusterSizeBytes = 4096;
+    struct HormRom {
+      bool enabled = false;
+      std::uint32_t romDisposition = 0;
+      bool hiberfileExists = true;
+      SafetyObservation fixedVolumeSafety = SafetyObservation::Satisfied;
+      SafetyObservation finalSafety = SafetyObservation::Satisfied;
+      // Per-filter observations override this default to model mixed or partial outcomes.
+      bool fullCommitCopyFails = false;
+      std::map<std::string, FullCommitFilterOutcome> fullCommitFilters;
+      bool operator==(const HormRom&) const = default;
+    };
+    struct PersistentReset {
+      // Public control-device cache and filter/header rollback state are distinct.
+      std::uint32_t state = 0;
+      std::uint32_t rollbackState = 0;
+      // Simulates a failed persistent-header write: the runtime reset request
+      // still acknowledges success while retaining its previous observable state.
+      bool headerWriteFails = false;
+      bool operator==(const PersistentReset&) const = default;
+    };
+    struct CommitViews {
+      // Readiness is independent of mode flags; defaults model an available simulated environment.
+      PersistentView defaultFileView = PersistentView::Ready;
+      std::map<std::string, PersistentView> fileViews;
+      RegistryHive registryHive = RegistryHive::Uncached;
+      // Pagefile exclusion validation checks aggregate PagingFiles configuration, not the target path.
+      // Rejected/Unknown do not imply a pagefile-name blacklist.
+      SafetyObservation pagingFilesValidation = SafetyObservation::Satisfied;
+      bool operator==(const CommitViews&) const = default;
+    };
+    struct Servicing {
+      // The servicing transition uses its own runtime status and saved Next
+      // filter state; neither is implied by the static ServicingEnabled flag.
+      ServicingStatus status = ServicingStatus::NotStarted;
+      std::optional<bool> savedFilterEnabled;
+      bool observationAvailable = true;
+      bool operator==(const Servicing&) const = default;
+    };
+    struct Host {
+      bool administrator = true;
+      bool shutdownPending = false;
+      // Power privilege is independent of administrator membership; nullopt means unreadable.
+      std::optional<bool> shutdownPrivilegeAvailable = true;
+      // Override device presence independently; otherwise it follows the simulated filter state.
+      std::optional<bool> controlDevicePresent;
+      bool controlDeviceObservationAvailable = true;
+      // Unlisted volumes use an eligible fixed-media default; clearing it makes their eligibility unknown.
+      std::optional<compat::VolumeAdmission> defaultVolumeEligibility = compat::VolumeAdmission{true, true};
+      std::map<std::string, compat::VolumeAdmission> physicalVolumes;
+      std::map<std::string, std::string> fileMaintenancePrefixes;
+      // Explicit environment facts; never inferred from the host or a C: label.
+      std::uint32_t currentControlSet = 1;
+      std::optional<std::string> systemVolumeId;
+      std::optional<std::string> windowsDirectory;
+      bool operator==(const Host&) const = default;
+    };
+    struct Diagnostics {
+      std::optional<compat::OverlayUsage> usageOverride;
+      // Extent reports are independent of content/dirtiness; an empty vector is an explicit empty report.
+      std::map<std::string, std::vector<compat::OverlayFile>> candidateReports;
+      // Unseeded reports use cluster coverage, not content length; nullopt/0 supplies no usable cluster size.
+      std::optional<std::uint32_t> clusterSizeBytes = 4096;
+      bool operator==(const Diagnostics&) const = default;
+    };
+    HormRom horm;
+    PersistentReset reset;
+    CommitViews commits;
+    Servicing servicing;
+    Host host;
+    Diagnostics diagnostics;
     bool operator==(const Runtime&) const = default;
   };
   struct FileAddress {
@@ -151,6 +177,10 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
   };
   struct RegistryKeyLess {
     bool operator()(const std::string& left, const std::string& right) const;
+  };
+  struct RegistryContents {
+    std::set<std::string, RegistryKeyLess> subkeys;
+    std::map<std::string, std::string, RegistryKeyLess> values;
   };
   struct Data {
     std::map<FileAddress, std::string, FileAddressLess> files;
@@ -228,19 +258,13 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
   FakeUwfBackend(SystemHandle system, std::string name);
   FakeUwfBackend(SystemHandle system, std::string name, Profile profile);
   [[nodiscard]] std::string name() const override;
-  [[nodiscard]] compat::Capability probe(const compat::Request& request) const override;
-  [[nodiscard]] compat::Response execute(const compat::Request& request, const compat::Context& context = {}) const override;
-  // A shared Fake can expose its literal provider boundary to a separately
-  // composed UWF abstraction; the view retains this fixture and its trace.
-  [[nodiscard]] std::shared_ptr<compat::Backend> rawBackend() const;
-  // Explicit raw-profile seam: bypasses the public command/admission layer.
-  // Only recovered primitive/no-op/readiness tests should use this method.
+  // Contract tests inspect the low-level primitive status before conversion to a public backend receipt.
   [[nodiscard]] compat::Response executeCapturedPrimitiveForTest(const compat::Request& request, const compat::Context& context = {}) const;
 
   void seed(State state);
   [[nodiscard]] State snapshot() const;
-  [[nodiscard]] compat::UwfStateSnapshot stateSnapshot() const override;
-  void updateState(compat::UwfStateFacts facts) const override;
+  // The observer borrows the simulated environment under the machine lock and must not re-enter this machine.
+  void observeEnvironment(const std::function<void(const Runtime&, bool currentFilterEnabled, bool hasCapturedSettings)>& observe) const;
   void simulateRestart();
 
   void seedFile(std::string volume, std::string path, std::string contents, Storage storage = Storage::Durable);
@@ -260,6 +284,7 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
   [[nodiscard]] std::optional<std::string> visibleFile(std::string volume, std::string path) const;
   [[nodiscard]] bool visibleDirectory(std::string volume, std::string path) const;
   [[nodiscard]] bool visibleRegistryKey(std::string key) const;
+  [[nodiscard]] RegistryContents visibleRegistryContents(std::string key) const;
   [[nodiscard]] std::optional<std::string> visibleRegistryValue(std::string key, std::string valueName) const;
 
   // Exact-request overrides precede operation-name overrides; neither bypasses shared command constraints.
@@ -268,26 +293,22 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
   void clearCapabilityOverrides();
   // Faults are consumed once, at the requested phase of a matching call.
   void inject(Fault fault);
-  void clearFaults();
+  void setTraceEnabled(bool enabled);
+  [[nodiscard]] bool traceEnabled() const;
   [[nodiscard]] std::vector<TraceEntry> trace() const;
   void clearTrace();
-  // Record raw provider requests to distinguish pre-dispatch rejection from dispatched no-ops.
+  // trace() records backend calls. primitiveRequests() records entry to the worker after dispatch.
   [[nodiscard]] std::vector<compat::Request> primitiveRequests() const;
   void clearPrimitiveRequests();
   [[nodiscard]] std::vector<StageEntry> stages() const;
-  void clearStages();
 
  private:
+  [[nodiscard]] compat::Capability probeImpl(const compat::Request& request) const override;
+  [[nodiscard]] compat::Response dispatch(const compat::Request& request, const compat::Context& context) const override;
   enum class ReceiptSurface { Portable, Captured };
-  class RawUwf;
-  [[nodiscard]] compat::Response executeImpl(const compat::Request& request, const compat::Context& context, bool compose) const;
-  [[nodiscard]] compat::UwfStateFacts requestFacts(const compat::Request& request) const;
-  [[nodiscard]] compat::Capability probeRaw(const compat::Request& request) const;
-  [[nodiscard]] compat::Response executeRaw(const compat::Request& request, const compat::Context& context,
-                                            ReceiptSurface surface = ReceiptSurface::Portable) const;
-  [[nodiscard]] compat::Response writeSwapfile(const std::string& volume, std::uint32_t value, const compat::Context& context,
-                                               ReceiptSurface surface = ReceiptSurface::Portable) const;
+  [[nodiscard]] compat::Response executePrimitive(const compat::Request& request, const compat::Context& context, ReceiptSurface surface) const;
   [[nodiscard]] compat::Capability capability(const compat::Request& request) const;
+  [[nodiscard]] std::optional<compat::Capability> capabilityOverride(const compat::Request& request) const;
   [[nodiscard]] std::optional<Fault> takeFault(const compat::Request& request, FaultTiming timing) const;
   std::string m_name;
   Profile m_profile;
@@ -295,6 +316,7 @@ class FakeUwfBackend final : public compat::Backend, public std::enable_shared_f
   std::vector<std::pair<compat::Request, compat::Capability>> m_capabilities;
   std::map<std::string, compat::Capability> m_operationCapabilities;
   mutable std::vector<Fault> m_faults;
+  bool m_traceEnabled = true;
   mutable std::vector<TraceEntry> m_trace;
   mutable std::vector<compat::Request> m_primitiveRequests;
   mutable std::vector<StageEntry> m_stages;

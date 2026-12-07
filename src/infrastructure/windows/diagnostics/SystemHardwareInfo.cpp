@@ -10,6 +10,7 @@
 #include <string>
 
 #include "foundation/logging/Log.h"
+#include "infrastructure/windows/management/ManagementMta.h"
 #include "infrastructure/windows/management/wmi/WmiException.h"
 #include "infrastructure/windows/management/wmi/WmiRowUtil.h"
 #include "infrastructure/windows/management/wmi/WmiRuntime.h"
@@ -19,14 +20,13 @@
 
 namespace uwf::windows {
 
-uint32_t systemTotalRamMb() {
-  MEMORYSTATUSEX state{};
-  state.dwLength = sizeof(state);
-  if (GlobalMemoryStatusEx(&state)) return static_cast<uint32_t>(state.ullTotalPhys / (1024ULL * 1024ULL));
-  return 0;
-}
-
 namespace {
+
+std::uint64_t visibleMemoryBytes() {
+  MEMORYSTATUSEX memory{};
+  memory.dwLength = sizeof(memory);
+  return GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys : 0;
+}
 
 std::optional<std::uint32_t> readNullableUInt(const windows::wmi::WmiRow& row, const char* field) {
   const auto it = row.find(field);
@@ -87,6 +87,7 @@ app::GraphicsAdapterInfo graphicsAdapter() {
   windows::ComPtr<IDXGIFactory1> factory;
   if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory1, factory.putVoid()))) return fallbackGraphicsAdapter(primaryDeviceName);
 
+  std::optional<app::GraphicsAdapterInfo> firstHardware;
   for (UINT index = 0;; ++index) {
     windows::ComPtr<IDXGIAdapter1> adapter;
     const HRESULT enumerateResult = factory->EnumAdapters1(index, adapter.put());
@@ -98,95 +99,113 @@ app::GraphicsAdapterInfo graphicsAdapter() {
       continue;
     }
 
-    if (adapterDrivesDisplay(adapter.get(), primaryDeviceName)) {
-      return {wideToUtf8(description.Description), static_cast<std::uint64_t>(description.DedicatedVideoMemory)};
-    }
+    app::GraphicsAdapterInfo info{wideToUtf8(description.Description), static_cast<std::uint64_t>(description.DedicatedVideoMemory)};
+    if (!firstHardware) firstHardware = info;
+    if (adapterDrivesDisplay(adapter.get(), primaryDeviceName)) return info;
   }
-  return fallbackGraphicsAdapter(primaryDeviceName);
+  if (auto displayFallback = fallbackGraphicsAdapter(primaryDeviceName); !displayFallback.name.empty()) return displayFallback;
+  return firstHardware.value_or(app::GraphicsAdapterInfo{});
 }
 
-std::uint64_t visibleMemoryBytes() {
-  MEMORYSTATUSEX memory{};
-  memory.dwLength = sizeof(memory);
-  return GlobalMemoryStatusEx(&memory) ? memory.ullTotalPhys : 0;
-}
-
-void queryPhysicalMemoryModules(app::SystemHardwareInfo& info) {
-  std::vector<app::PhysicalMemoryModuleInfo> decodedModules;
+void queryPhysicalMemoryInfo(app::SystemHardwareInfo& info, const std::stop_token stop) {
+  if (stop.stop_requested()) return;
+  std::optional<std::vector<windows::wmi::WmiRow>> modules;
+  std::optional<std::vector<windows::wmi::WmiRow>> arrays;
   try {
-    auto& session = cimv2WmiSession();
-    const auto modules = session.query("SELECT Capacity, ConfiguredClockSpeed, SMBIOSMemoryType FROM Win32_PhysicalMemory");
-    decodedModules.reserve(modules.size());
-    for (const windows::wmi::WmiRow& row : modules) {
-      const auto capacity = windows::wmi::row::requireUInt64(row, "Capacity");
-      const auto speed = readNullableUInt(row, "ConfiguredClockSpeed");
-      const auto type = readNullableUInt(row, "SMBIOSMemoryType");
-      app::PhysicalMemoryModuleInfo module;
-      module.capacityBytes = capacity;
-      // Modern DDR SMBIOS data reports transfer rate despite the WMI field's
-      // ConfiguredClockSpeed name; presentation uses MT/s.
-      module.configuredSpeedMtPerSecond = speed.value_or(0);
-      module.memoryType = static_cast<app::SmbiosMemoryType>(type.value_or(0));
-      if (module.capacityBytes != 0) decodedModules.push_back(module);
-    }
+    managementMtaExecutor()->invoke([&] {
+      if (stop.stop_requested()) return;
+      auto& session = wmi::cimv2WmiSession();
+      try {
+        modules = session.query("SELECT Capacity, ConfiguredClockSpeed, SMBIOSMemoryType FROM Win32_PhysicalMemory", stop);
+      } catch (const std::exception& error) {
+        UWF_LOG_D("hardware") << "memory module information unavailable: error=" << error.what();
+      }
+      if (stop.stop_requested()) return;
+      try {
+        arrays = session.query("SELECT MemoryDevices FROM Win32_PhysicalMemoryArray WHERE Use = 3", stop);
+      } catch (const std::exception& error) {
+        UWF_LOG_D("hardware") << "memory slot information unavailable: error=" << error.what();
+      }
+    });
   } catch (const std::exception& error) {
-    UWF_LOG_D("hardware") << "memory module information unavailable: error=" << error.what();
+    UWF_LOG_D("hardware") << "physical memory WMI queries unavailable: error=" << error.what();
     return;
   }
 
-  // Publish only a completely decoded module inventory.
-  info.memoryModules = std::move(decodedModules);
-}
-
-void queryPhysicalMemorySlots(app::SystemHardwareInfo& info) {
-  try {
-    const auto arrays = cimv2WmiSession().query("SELECT MemoryDevices FROM Win32_PhysicalMemoryArray WHERE Use = 3");
-    std::uint64_t totalSlots = 0;
-    bool allSlotCountsKnown = true;
-    for (const windows::wmi::WmiRow& row : arrays) {
-      const auto slots = readNullableUInt(row, "MemoryDevices");
-      if (!slots) {
-        allSlotCountsKnown = false;
-        continue;
+  if (modules) {
+    try {
+      std::vector<app::PhysicalMemoryModuleInfo> decodedModules;
+      decodedModules.reserve(modules->size());
+      for (const windows::wmi::WmiRow& row : *modules) {
+        const auto capacity = windows::wmi::row::requireUInt64(row, "Capacity");
+        const auto speed = readNullableUInt(row, "ConfiguredClockSpeed");
+        const auto type = readNullableUInt(row, "SMBIOSMemoryType");
+        app::PhysicalMemoryModuleInfo module;
+        module.capacityBytes = capacity;
+        // Modern DDR SMBIOS data reports transfer rate despite the WMI field's
+        // ConfiguredClockSpeed name; presentation uses MT/s.
+        module.configuredSpeedMtPerSecond = speed.value_or(0);
+        module.memoryType = static_cast<app::SmbiosMemoryType>(type.value_or(0));
+        if (module.capacityBytes != 0) decodedModules.push_back(module);
       }
-      if (totalSlots > std::numeric_limits<std::uint32_t>::max() - *slots) {
-        throw windows::wmi::WmiDecodeError("decode physical memory information", "slot count overflow");
-      }
-      totalSlots += *slots;
+      // Publish only a completely decoded module inventory.
+      info.memoryModules = std::move(decodedModules);
+    } catch (const std::exception& error) {
+      UWF_LOG_D("hardware") << "memory module information unavailable: error=" << error.what();
     }
-    if (allSlotCountsKnown) info.totalMemorySlots = static_cast<std::uint32_t>(totalSlots);
-  } catch (const std::exception& error) {
-    UWF_LOG_D("hardware") << "memory slot information unavailable: error=" << error.what();
   }
-}
 
-app::SystemHardwareInfo querySystemHardwareInfo() {
-  app::SystemHardwareInfo info;
-  info.cpuModel = cpuModel();
-  try {
-    info.graphicsAdapter = graphicsAdapter();
-  } catch (const std::exception& error) {
-    UWF_LOG_D("hardware") << "graphics adapter information unavailable: error=" << error.what();
-  }
-  queryPhysicalMemoryModules(info);
-  queryPhysicalMemorySlots(info);
-  std::uint64_t installedMemoryBytes = 0;
-  bool installedMemoryOverflow = false;
-  for (const app::PhysicalMemoryModuleInfo& module : info.memoryModules) {
-    if (module.capacityBytes > std::numeric_limits<std::uint64_t>::max() - installedMemoryBytes) {
-      installedMemoryOverflow = true;
-      break;
+  if (arrays) {
+    try {
+      std::uint64_t totalSlots = 0;
+      bool allSlotCountsKnown = !arrays->empty();
+      for (const windows::wmi::WmiRow& row : *arrays) {
+        const auto slots = readNullableUInt(row, "MemoryDevices");
+        if (!slots) {
+          allSlotCountsKnown = false;
+          continue;
+        }
+        if (totalSlots > std::numeric_limits<std::uint32_t>::max() - *slots) {
+          throw windows::wmi::WmiDecodeError("decode physical memory information", "slot count overflow");
+        }
+        totalSlots += *slots;
+      }
+      if (allSlotCountsKnown) info.totalMemorySlots = static_cast<std::uint32_t>(totalSlots);
+    } catch (const std::exception& error) {
+      UWF_LOG_D("hardware") << "memory slot information unavailable: error=" << error.what();
     }
-    installedMemoryBytes += module.capacityBytes;
   }
-  info.totalMemoryBytes = !installedMemoryOverflow && installedMemoryBytes != 0 ? installedMemoryBytes : visibleMemoryBytes();
-  return info;
 }
 
 }  // namespace
 
-const app::SystemHardwareInfo& systemHardwareInfo() {
-  static const app::SystemHardwareInfo info = querySystemHardwareInfo();
+uint32_t systemTotalRamMb() { return static_cast<uint32_t>(visibleMemoryBytes() / (1024ULL * 1024ULL)); }
+
+app::SystemHardwareInfo systemHardwareInfo(const std::stop_token stop) {
+  app::SystemHardwareInfo info;
+  info.cpuModel = cpuModel();
+  if (!stop.stop_requested()) {
+    try {
+      info.graphicsAdapter = graphicsAdapter();
+    } catch (const std::exception& error) {
+      UWF_LOG_D("hardware") << "graphics adapter information unavailable: error=" << error.what();
+    }
+  }
+  queryPhysicalMemoryInfo(info, stop);
+  std::uint64_t installedMemoryBytes = 0;
+  bool installedMemoryOverflow = false;
+  if (info.memoryModules) {
+    for (const app::PhysicalMemoryModuleInfo& module : *info.memoryModules) {
+      if (module.capacityBytes > std::numeric_limits<std::uint64_t>::max() - installedMemoryBytes) {
+        installedMemoryOverflow = true;
+        break;
+      }
+      installedMemoryBytes += module.capacityBytes;
+    }
+  }
+  const std::uint64_t visibleBytes = visibleMemoryBytes();
+  info.visibleMemoryBytes = visibleBytes;
+  info.totalMemoryBytes = !installedMemoryOverflow && installedMemoryBytes != 0 ? installedMemoryBytes : visibleBytes;
   return info;
 }
 

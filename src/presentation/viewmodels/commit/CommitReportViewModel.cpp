@@ -2,15 +2,17 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/viewmodels/commit/CommitReportViewModel.h"
 
-#include "application/commit/CommitFailure.h"
+#include <algorithm>
+#include <limits>
+
 #include "foundation/logging/Log.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/common/PresentationText.h"
 
 namespace uwf::presentation {
 namespace {
-QString commitTargetName(const app::CommitNode& target) {
-  if (target.kind == app::CommitTargetKind::RegistryValue) return target.valueName.isEmpty() ? PresentationText::tr("(Default)") : target.valueName;
+QString commitTargetName(const app::CommitNode& target, const QString& defaultValueName) {
+  if (target.kind == app::CommitTargetKind::RegistryValue) return target.valueName.isEmpty() ? defaultValueName : target.valueName;
   // Only file-system paths accept '/' as a separator. A registry key component
   // may contain '/', and a registry value name may also contain '\\' or " : ".
   const QString path = target.kind == app::CommitTargetKind::RegistryKey ? target.path : QString(target.path).replace(u'/', u'\\');
@@ -19,38 +21,85 @@ QString commitTargetName(const app::CommitNode& target) {
 }
 }  // namespace
 
-QString explainCommitFailure(app::OperationFailureKind kind, app::OperationDiagnostic diagnostic) {
-  switch (app::classifyCommitFailure(kind)) {
-    // General failures do not identify the cause; provider details remain in the log.
-    case app::CommitFailureKind::GeneralFailure:
-      return PresentationText::tr(
+CommitReportTemplates captureCommitReportTemplates() {
+  return {
+      .defaultValueName = PresentationText::tr("(Default)"),
+      .failedGeneric = PresentationText::tr(
           "The operation failed. The target may be in use by another process (e.g. an Explorer window browsing the folder, or the file is open). Close any "
-          "program holding it and try again.");
-    case app::CommitFailureKind::NotFound:
-      return PresentationText::tr("The system did not find the target.");
-    case app::CommitFailureKind::InvalidParameter:
-      return PresentationText::tr("A parameter was rejected by the system (invalid path or argument).");
+          "program holding it and try again."),
+      .notFound = PresentationText::tr("The system did not find the target."),
+      .invalidArgument = PresentationText::tr("A parameter was rejected by the system (invalid path or argument)."),
+      .unknownCause = PresentationText::tr("Unknown cause."),
+      .failedSeeLog = PresentationText::tr("The operation failed (see log for details)."),
+      .operationRejectedPattern = PresentationText::tr("Operation rejected (code %1)."),
+      .unknownError = PresentationText::tr("The operation failed with an unknown error."),
+      .unknownReadError = PresentationText::tr("Unknown error while reading the target state."),
+      .deletionAcceptedUnverifiedPattern = PresentationText::tr("The system accepted the deletion request, but the target state could not be verified: %1"),
+      .deletionResultUnverifiedPattern = PresentationText::tr("The target state could not be verified, so the operation result is unknown: %1"),
+      .deletionStillExists = PresentationText::tr("The system accepted the deletion request, but the target still exists after verification."),
+      .notProcessedCanceled = PresentationText::tr("Not processed because the operation was canceled."),
+      .notProcessedInterrupted = PresentationText::tr("Not processed because the operation was interrupted."),
+      .messages = app::captureCommitMessageTemplates(),
+  };
+}
+
+QString commitNodeDisplay(const app::CommitNode& target, const QString& defaultValueName) {
+  return target.kind == app::CommitTargetKind::RegistryValue
+             ? target.path + QStringLiteral(" : ") + (target.valueName.isEmpty() ? defaultValueName : target.valueName)
+             : target.path;
+}
+
+QString explainCommitFailure(app::OperationFailureKind kind, app::OperationDiagnostic diagnostic, const CommitReportTemplates& templates) {
+  switch (kind) {
+    // General failures do not identify the cause; provider details remain in the log.
+    case app::OperationFailureKind::Failed:
+      return templates.failedGeneric;
+    case app::OperationFailureKind::NotFound:
+      return templates.notFound;
+    case app::OperationFailureKind::InvalidArgument:
+      return templates.invalidArgument;
     default:
-      if (diagnostic.code == 0 && diagnostic.result == 0) return PresentationText::tr("Unknown cause.");
-      return diagnostic.code != 0 ? PresentationText::tr("The operation failed (see log for details).")
-                                  : PresentationText::tr("Operation rejected (code %1).").arg(diagnostic.result);
+      if (diagnostic.code == 0 && diagnostic.result == 0) return templates.unknownCause;
+      return diagnostic.code != 0 ? templates.failedSeeLog : templates.operationRejectedPattern.arg(diagnostic.result);
   }
+}
+
+QString explainCommitFailure(app::OperationFailureKind kind, app::OperationDiagnostic diagnostic) {
+  return explainCommitFailure(kind, diagnostic, captureCommitReportTemplates());
 }
 QString formatErrorCode(app::OperationDiagnostic diagnostic) {
   if (diagnostic.code != 0) return QString::asprintf("0x%08X", static_cast<uint32_t>(diagnostic.code));
   if (diagnostic.result != 0) return QString("rv=%1").arg(diagnostic.result);
   return "-";
 }
-CommitReportRow makeCommitReportRow(const app::CommitTargetResult& result, const app::CommitNode& target) {
+CommitReportRow makeCommitReportRow(const app::CommitTargetResult& result, const app::CommitNode& target, const CommitReportTemplates& templates) {
   const auto& existedBefore = result.existedBefore;
   const auto& existsAfter = result.existsAfter;
   const auto diagnostic = result.diagnostic;
-  const auto& failureDetail = result.failureDetail;
-  const auto& authoritativeFailure = result.authoritativeFailure;
+  const QString localizedMessage = app::formatCommitMessage(result.message, templates.messages);
+  const QString failureDetail = !localizedMessage.isEmpty()                                                           ? localizedMessage
+                                : result.verificationFailure == app::CommitVerificationFailure::UnknownOperationError ? templates.unknownError
+                                                                                                                      : result.failureDetail;
+  const QString verificationError = result.verificationErrorUnknown ? templates.unknownReadError : result.verificationError;
+  QString authoritativeFailure = result.authoritativeFailure;
+  switch (result.verificationFailure) {
+    case app::CommitVerificationFailure::AcceptedUnverified:
+      authoritativeFailure = templates.deletionAcceptedUnverifiedPattern.arg(verificationError);
+      break;
+    case app::CommitVerificationFailure::ResultUnverified:
+      authoritativeFailure = templates.deletionResultUnverifiedPattern.arg(verificationError);
+      break;
+    case app::CommitVerificationFailure::StillExistsAfterDeletion:
+      authoritativeFailure = templates.deletionStillExists;
+      break;
+    case app::CommitVerificationFailure::None:
+    case app::CommitVerificationFailure::UnknownOperationError:
+      break;
+  }
   const bool succeeded = result.succeeded;
   CommitReportRow row;
-  row.path = target.display();
-  row.targetName = commitTargetName(target);
+  row.path = commitNodeDisplay(target, templates.defaultValueName);
+  row.targetName = commitTargetName(target, templates.defaultValueName);
   row.existedBefore = existedBefore;
   row.existsAfter = existsAfter;
   if (succeeded) {
@@ -61,14 +110,29 @@ CommitReportRow makeCommitReportRow(const app::CommitTargetResult& result, const
     const int32_t code = diagnostic.code != 0 ? diagnostic.code : static_cast<int32_t>(diagnostic.result);
     row.status = CommitRowStatus::Failed;
     row.errorCode = code == 0 ? QStringLiteral("-") : formatErrorCode(diagnostic);
-    row.reason =
-        !authoritativeFailure.isEmpty()
-            ? authoritativeFailure
-            : (result.failureKind == app::OperationFailureKind::Other && code == 0 ? failureDetail : explainCommitFailure(result.failureKind, diagnostic));
+    const bool preserveDetail = !failureDetail.isEmpty() && code == 0 &&
+                                (result.failureKind == app::OperationFailureKind::Other || result.failureKind == app::OperationFailureKind::AccessDenied ||
+                                 result.failureKind == app::OperationFailureKind::Conflict || result.failureKind == app::OperationFailureKind::Unavailable ||
+                                 result.failureKind == app::OperationFailureKind::Unsupported || result.failureKind == app::OperationFailureKind::Protocol);
+    row.reason = !authoritativeFailure.isEmpty() ? authoritativeFailure
+                 : preserveDetail                ? failureDetail
+                                                 : explainCommitFailure(result.failureKind, diagnostic, templates);
     const QString detail = !authoritativeFailure.isEmpty() ? authoritativeFailure : failureDetail;
     UWF_LOG_E("commit") << "operation failed: target=" << row.path.toStdString() << " effect=" << static_cast<int>(result.failureEffect)
                         << " error=" << detail.toStdString();
   }
+  return row;
+}
+CommitReportRow makeCommitReportRow(const app::CommitTargetResult& result, const app::CommitNode& target) {
+  return makeCommitReportRow(result, target, captureCommitReportTemplates());
+}
+CommitReportRow makeNotProcessedCommitReportRow(const app::CommitNode& target, const CommitReportTemplates& templates, const bool interrupted) {
+  CommitReportRow row;
+  row.status = CommitRowStatus::NotProcessed;
+  row.path = commitNodeDisplay(target, templates.defaultValueName);
+  row.targetName = commitTargetName(target, templates.defaultValueName);
+  row.errorCode = QStringLiteral("-");
+  row.reason = interrupted ? templates.notProcessedInterrupted : templates.notProcessedCanceled;
   return row;
 }
 QString commitStatusText(const CommitRowStatus status) {
@@ -77,6 +141,8 @@ QString commitStatusText(const CommitRowStatus status) {
       return PresentationText::tr("Succeeded");
     case CommitRowStatus::Failed:
       return PresentationText::tr("Failed");
+    case CommitRowStatus::NotProcessed:
+      return PresentationText::tr("Not processed");
   }
   return {};
 }
@@ -89,6 +155,8 @@ CommitCounts countCommitResults(const QList<CommitReportRow>& rows) {
         break;
       case CommitRowStatus::Failed:
         ++counts.failed;
+        break;
+      case CommitRowStatus::NotProcessed:
         break;
     }
   }
@@ -106,7 +174,7 @@ CommitOutcome describeCommitOutcome(const CommitCounts counts, const CommitCompl
   } else if (counts.failed > 0) {
     result.title = counts.succeeded > 0 ? PresentationText::tr("Some operations succeeded") : PresentationText::tr("No operations succeeded");
     result.tone = counts.succeeded > 0 ? Tone::Warning : Tone::Error;
-  } else if (completion.unreadBranches > 0 || completion.untouched > 0) {
+  } else if (completion.unreadBranches > 0 || completion.untouched > 0 || completion.retainedContainers > 0) {
     result.title = counts.succeeded > 0 ? PresentationText::tr("Some operations succeeded") : PresentationText::tr("Traversal completed with unread content");
     result.tone = Tone::Warning;
   } else if (counts.succeeded > 0) {
@@ -116,8 +184,13 @@ CommitOutcome describeCommitOutcome(const CommitCounts counts, const CommitCompl
     result.title = PresentationText::tr("No targets to process");
   }
   result.summary = PresentationText::tr("%1 succeeded; %2 failed.").arg(counts.succeeded).arg(counts.failed);
-  if (completion.untouched > 0) result.summary += u'\n' + PresentationText::tr("%1 items were not processed.").arg(completion.untouched);
-  if (completion.unreadBranches > 0) result.summary += PresentationText::tr(" · %1 branches could not be read").arg(completion.unreadBranches);
+  if (completion.untouched > 0) result.summary += u'\n' + PresentationText::tr("%n item(s) were not processed.", nullptr, completion.untouched);
+  if (completion.unreadBranches > 0)
+    result.summary += PresentationText::tr(" · %n branch(es) could not be read", nullptr,
+                                           static_cast<int>(std::min<qsizetype>(completion.unreadBranches, std::numeric_limits<int>::max())));
+  if (completion.retainedContainers > 0)
+    result.summary += PresentationText::tr(" · %n parent folder(s) or key(s) retained", nullptr,
+                                           static_cast<int>(std::min<qsizetype>(completion.retainedContainers, std::numeric_limits<int>::max())));
   result.icon = result.tone == Tone::Success   ? QStringLiteral(":/icons/status_success.svg")
                 : result.tone == Tone::Error   ? QStringLiteral(":/icons/status_error.svg")
                 : result.tone == Tone::Warning ? QStringLiteral(":/icons/status_warning.svg")
@@ -131,7 +204,9 @@ CommitReportViewModel::CommitReportViewModel(const QList<CommitReportRow>& rows,
   if (m_showExistence) m_headers << PresentationText::tr("Existed before") << PresentationText::tr("Exists after");
   m_headers << PresentationText::tr("Error code") << PresentationText::tr("Reason");
 }
-bool CommitReportViewModel::descriptionWarning() const { return m_completion.untouched > 0 || m_completion.unreadBranches > 0; }
+bool CommitReportViewModel::descriptionWarning() const {
+  return m_completion.untouched > 0 || m_completion.unreadBranches > 0 || m_completion.retainedContainers > 0;
+}
 QString CommitReportViewModel::description() const {
   if (descriptionWarning()) return m_summary;
   const auto result = outcome();
@@ -152,7 +227,10 @@ QVariant CommitReportViewModel::data(const QModelIndex& index, int role) const {
   if (role == StatusRole && index.column() > 1) return static_cast<int>(ItemStatus::Muted);
   if (index.column() == 0) {
     if (role == StatusBadgeRole || role == StatusIconRole) return true;
-    if (role == StatusRole) return static_cast<int>(row.status == CommitRowStatus::Succeeded ? ItemStatus::Success : ItemStatus::Error);
+    if (role == StatusRole)
+      return static_cast<int>(row.status == CommitRowStatus::Succeeded      ? ItemStatus::Success
+                              : row.status == CommitRowStatus::NotProcessed ? ItemStatus::Warning
+                                                                            : ItemStatus::Error);
   }
   if (role != Qt::DisplayRole && role != FullTextRole && role != Qt::ToolTipRole) return {};
   if (index.column() == 0) return commitStatusText(row.status);

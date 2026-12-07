@@ -8,11 +8,12 @@
 #include <QStringList>
 #include <optional>
 
+#include "application/commit/CommitPlanner.h"
 #include "application/commit/contracts/CommitPlan.h"
 #include "application/commit/contracts/CommitResult.h"
 
 namespace uwf::presentation {
-enum class CommitRowStatus { Succeeded, Failed };
+enum class CommitRowStatus { Succeeded, Failed, NotProcessed };
 struct CommitCounts {
   int succeeded = 0;
   int failed = 0;
@@ -22,6 +23,7 @@ struct CommitCompletion {
   Cause cause = Cause::Finished;
   int untouched = 0;
   qsizetype unreadBranches = 0;
+  qsizetype retainedContainers = 0;
 };
 struct CommitOutcome {
   enum class Tone { Success, Warning, Error, Neutral };
@@ -39,13 +41,36 @@ struct CommitReportRow {
   QString targetName{};  // Built from the typed target; never split a rendered registry value.
 };
 
+struct CommitReportTemplates {
+  QString defaultValueName;
+  QString failedGeneric;
+  QString notFound;
+  QString invalidArgument;
+  QString unknownCause;
+  QString failedSeeLog;
+  QString operationRejectedPattern;
+  QString unknownError;
+  QString unknownReadError;
+  QString deletionAcceptedUnverifiedPattern;
+  QString deletionResultUnverifiedPattern;
+  QString deletionStillExists;
+  QString notProcessedCanceled;
+  QString notProcessedInterrupted;
+  app::CommitMessageTemplates messages;
+};
+
+[[nodiscard]] CommitReportTemplates captureCommitReportTemplates();
+[[nodiscard]] QString commitNodeDisplay(const app::CommitNode& target, const QString& defaultValueName);
 [[nodiscard]] QString commitStatusText(CommitRowStatus status);
 [[nodiscard]] CommitCounts countCommitResults(const QList<CommitReportRow>& rows);
 [[nodiscard]] CommitOutcome describeCommitOutcome(CommitCounts counts, CommitCompletion completion = {});
 
 [[nodiscard]] QString explainCommitFailure(app::OperationFailureKind kind, app::OperationDiagnostic diagnostic);
+[[nodiscard]] QString explainCommitFailure(app::OperationFailureKind kind, app::OperationDiagnostic diagnostic, const CommitReportTemplates& templates);
 [[nodiscard]] QString formatErrorCode(app::OperationDiagnostic diagnostic);
 [[nodiscard]] CommitReportRow makeCommitReportRow(const app::CommitTargetResult& result, const app::CommitNode& target);
+[[nodiscard]] CommitReportRow makeCommitReportRow(const app::CommitTargetResult& result, const app::CommitNode& target, const CommitReportTemplates& templates);
+[[nodiscard]] CommitReportRow makeNotProcessedCommitReportRow(const app::CommitNode& target, const CommitReportTemplates& templates, bool interrupted);
 class CommitReportViewModel final : public QAbstractTableModel {
   Q_OBJECT
  public:

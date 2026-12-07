@@ -48,6 +48,61 @@
         </message>
     </context>
     <context>
+        <name>QScrollBar</name>
+        <message>
+            <source>Scroll here</source>
+            <translation>Hier schuiven</translation>
+        </message>
+        <message>
+            <source>Left edge</source>
+            <translation>Linker rand</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>Bovenaan</translation>
+        </message>
+        <message>
+            <source>Right edge</source>
+            <translation>Rechter rand</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>Onderaan</translation>
+        </message>
+        <message>
+            <source>Page left</source>
+            <translation>Pagina links</translation>
+        </message>
+        <message>
+            <source>Page up</source>
+            <translation>Pagina omhoog</translation>
+        </message>
+        <message>
+            <source>Page right</source>
+            <translation>Pagina rechts</translation>
+        </message>
+        <message>
+            <source>Page down</source>
+            <translation>Pagina omlaag</translation>
+        </message>
+        <message>
+            <source>Scroll left</source>
+            <translation>Naar links schuiven</translation>
+        </message>
+        <message>
+            <source>Scroll up</source>
+            <translation>Omhoog schuiven</translation>
+        </message>
+        <message>
+            <source>Scroll right</source>
+            <translation>Naar rechts schuiven</translation>
+        </message>
+        <message>
+            <source>Scroll down</source>
+            <translation>Omlaag schuiven</translation>
+        </message>
+    </context>
+    <context>
         <name>QUnicodeControlCharacterMenu</name>
         <message>
             <source>LRM Left-to-right mark</source>

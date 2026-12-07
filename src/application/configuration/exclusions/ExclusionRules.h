@@ -3,19 +3,21 @@
 #pragma once
 
 #include <QString>
+#include <string>
 
 namespace uwf::app {
 
-class FileExclusionRules final {
- public:
-  [[nodiscard]] static QString rejectionReason(const QString& rawPath, const QString& volumeDriveLetter, const QString& systemDrive);
+struct VolumeExclusionContext {
+  QString driveLetter{};
+  QString systemDrive{};
+  std::string volumeId{};
+  std::string systemVolumeId{};
 };
 
-class RegistryExclusionRules final {
- public:
-  // Validate the supplied spelling without cleaning literal registry key names.
-  // Picker selections and imported configuration patterns keep their names.
-  [[nodiscard]] static QString rejectionReason(const QString& rawKey);
-};
+[[nodiscard]] QString fileExclusionRejectionReason(const QString& rawPath, const VolumeExclusionContext& context = {});
+
+// Validate the supplied spelling without cleaning literal registry key names.
+// Picker selections and imported configuration patterns keep their names.
+[[nodiscard]] QString registryExclusionRejectionReason(const QString& rawKey);
 
 }  // namespace uwf::app

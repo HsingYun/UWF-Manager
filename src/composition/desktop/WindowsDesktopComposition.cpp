@@ -3,25 +3,30 @@
 #include "composition/desktop/WindowsDesktopComposition.h"
 
 #include <QCoreApplication>
+#include <chrono>
+#include <exception>
 
 #include "application/diagnostics/ProcessLogSource.h"
+#include "application/execution/BackgroundWork.h"
+#include "application/staging/persistence/DurableFileStagingStore.h"
 #include "application/uwf/adapters/UwfApplicationStateSource.h"
-#include "application/uwf/adapters/UwfOverlayReaders.h"
-#include "composition/desktop/MainWindowComposition.h"
-#include "composition/desktop/WorkflowComposition.h"
-#include "composition/uwf/MaintenanceComposition.h"
+#include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
+#include "application/uwf/adapters/UwfReadState.h"
+#include "composition/desktop/DesktopComposition.h"
 #include "composition/uwf/SystemUwf.h"
+#include "foundation/logging/Log.h"
 #include "infrastructure/windows/commit/WindowsCommitTraversalSource.h"
-#include "infrastructure/windows/compatibility/SystemCheck.h"
+#include "infrastructure/windows/compatibility/WindowsVersion.h"
 #include "infrastructure/windows/diagnostics/WindowsSystemInformationSource.h"
+#include "infrastructure/windows/filesystem/WindowsTextFileIo.h"
 #include "infrastructure/windows/filesystem/browsing/LocalFileBrowser.h"
-#include "infrastructure/windows/filesystem/text/AtomicTextFileWriter.h"
-#include "infrastructure/windows/filesystem/text/BoundedTextFileReader.h"
-#include "infrastructure/windows/filesystem/text/CreateOnlyTextFileWriter.h"
 #include "infrastructure/windows/ipc/EnhancedModeAgent.h"
 #include "infrastructure/windows/overlay/WindowsOverlayMaintenanceObservations.h"
 #include "infrastructure/windows/registry/WindowsRegistryBrowser.h"
+#include "infrastructure/windows/security/TokenSecurity.h"
 #include "infrastructure/windows/service/WindowsEnhancedModeServiceControl.h"
+#include "infrastructure/windows/settings/WindowsThemePreferences.h"
+#include "infrastructure/windows/shell/WindowsShell.h"
 #include "infrastructure/windows/staging/RegistryFileStagingStore.h"
 #include "infrastructure/windows/storage/WindowsVolumeRepository.h"
 #include "presentation/views/files/FilePickerDialogFactory.h"
@@ -29,53 +34,80 @@
 
 namespace uwf::composition {
 
+ui::SystemThemePreferences systemThemePreferences() { return {windows::preferredApplicationTheme, windows::preferredShellTheme}; }
+
 namespace {
-const DesktopPlatformPorts& resolvedSystemDesktopPlatformPorts() {
-  static const auto ports = [] {
-    const auto files = windows::systemFileBrowser();
-    auto result = DesktopPlatformPorts{windows::systemVolumeRepository(),
-                                       files,
-                                       windows::systemCommitTraversalSource(),
-                                       std::shared_ptr<const app::RegistryBrowser>(&windows::systemRegistryBrowser(), [](const auto*) {}),
-                                       std::make_shared<windows::WindowsSystemInformationSource>(),
-                                       std::make_shared<app::ProcessLogSource>(),
-                                       ui::createFilePickerDialogs(files),
-                                       windows::readBoundedTextFile,
-                                       windows::writeUtf8TextFile,
-                                       windows::createUtf8TextFile,
-                                       QCoreApplication::applicationDirPath()};
-    result.maintenanceObservations = windows::windowsOverlayMaintenanceObservations(result.volumes);
-    return result;
-  }();
-  return ports;
+void revealFile(const QString& path) {
+  (void)app::launchBackground([path](std::stop_token) {
+    try {
+      windows::shell::revealInExplorer(path);
+    } catch (const std::exception& error) {
+      UWF_LOG_W("shell") << "failed to reveal file in Explorer: error=" << error.what();
+    } catch (...) {
+      UWF_LOG_W("shell") << "failed to reveal file in Explorer: error=non-standard-exception";
+    }
+    return 0;
+  });
 }
-
-std::shared_ptr<app::OverlayFilesQueryManager> systemOverlayFileQueries() {
-  static const auto queries = [] {
-    auto result = std::make_shared<app::OverlayFilesQueryManager>(
-        [system = systemUwf()](const QString& volumeGuid, std::stop_token stop) { return app::loadUwfOverlayFiles(*system, volumeGuid, stop); });
-    QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, result.get(), [queries = std::weak_ptr(result)] {
-      if (const auto manager = queries.lock()) manager->shutdown();
-    });
-    return result;
-  }();
-  return queries;
-}
-
 }  // namespace
 
-DesktopPlatformPorts systemDesktopPlatformPorts() { return resolvedSystemDesktopPlatformPorts(); }
-
-std::shared_ptr<app::DurableFileStagingStore> systemFileStagingStore(const app::UwfCapability capability) {
-  static const auto store = std::make_shared<app::DurableFileStagingStore>(std::make_shared<windows::RegistryFileStagingStore>(),
-                                                                           composition::systemMaintenanceRepository(), capability);
-  return store;
+DesktopPlatformPorts systemDesktopPlatformPorts() {
+  const auto files = windows::systemFileBrowser();
+  auto result = DesktopPlatformPorts{windows::systemVolumeRepository(),
+                                     files,
+                                     windows::systemCommitTraversalSource(),
+                                     windows::systemRegistryBrowser(),
+                                     std::make_shared<windows::WindowsSystemInformationSource>(),
+                                     std::make_shared<app::ProcessLogSource>(),
+                                     ui::createFilePickerDialogs(files),
+                                     revealFile,
+                                     windows::readBoundedTextFile,
+                                     windows::writeUtf8TextFile,
+                                     windows::createUtf8TextFile,
+                                     QCoreApplication::applicationDirPath()};
+  result.maintenanceObservations = windows::windowsOverlayMaintenanceObservations(result.volumes);
+  result.taskbarHubSupported = windows::windowsVersionInfo().family == app::WindowsFamily::Windows11;
+  return result;
 }
-ui::MainWindowServices systemMainWindowServices(const app::UwfCapability capability) {
-  const auto& ports = systemDesktopPlatformPorts();
-  static const auto state = app::uwfApplicationStateSource(systemUwf(), ports.volumes, windows::isElevated());
-  static const auto enhancedMode = std::make_shared<windows::WindowsEnhancedModeServiceControl>();
-  return mainWindowServices(composition::systemUwf(), *state, systemFileStagingStore(capability), ports, enhancedMode, nullptr,
-                            windows::createEnhancedModeAgent, systemOverlayFileQueries());
+
+DesktopRuntime systemDesktopRuntime(const std::stop_token stop) {
+  // Defer UWF capability probing and full state refresh to MainWindow::refresh()
+  // unless startup durability reconciliation actually has staged files to commit.
+  auto system = createSystemUwf({stop}, false);
+  const bool elevated = windows::isCurrentProcessElevatedAdministratorCached();
+  const auto volumes = windows::systemVolumeRepository();
+  auto state = app::uwfApplicationStateSource(system, volumes, elevated);
+  auto staging = std::make_shared<app::DurableFileStagingStore>(std::make_shared<windows::RegistryFileStagingStore>(), app::uwfMaintenanceRepository(system));
+  if (elevated && !stop.stop_requested()) {
+    try {
+      const auto stagedEntries = staging->load();
+      if (!stagedEntries.isEmpty()) {
+        UWF_LOG_I("staging") << "startup durability check triggered: entries=" << stagedEntries.size();
+        state->primeStartup(stop);
+        if (state->observedUwfCapability() == app::UwfCapability::Available) {
+          const auto startedAt = std::chrono::steady_clock::now();
+          staging->reconcileDurability();
+          const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt).count();
+          UWF_LOG_I("staging") << "startup durability reconciliation completed: elapsedMs=" << elapsedMs;
+        } else {
+          UWF_LOG_W("main") << "UWF unavailable: no backend provides filter state";
+        }
+      }
+    } catch (const std::exception& error) {
+      UWF_LOG_W("staging") << "file staging durability maintenance failed: error=" << error.what();
+    } catch (...) {
+      UWF_LOG_W("staging") << "file staging durability maintenance failed: error=non-standard-exception";
+    }
+  }
+  return {std::move(system), std::move(state), std::move(staging)};
+}
+
+ui::MainWindowServices systemMainWindowServices(const DesktopRuntime& runtime) {
+  return mainWindowServices({.system = runtime.system,
+                             .state = runtime.stateSource.get(),
+                             .staging = runtime.staging,
+                             .ports = systemDesktopPlatformPorts(),
+                             .enhancedMode = std::make_shared<windows::WindowsEnhancedModeServiceControl>(),
+                             .agentFactory = windows::createEnhancedModeAgent});
 }
 }  // namespace uwf::composition

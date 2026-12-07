@@ -18,11 +18,13 @@
 #include <QTableView>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <array>
 #include <memory>
 
 #include "presentation/controls/inputs/SwitchButton.h"
 #include "presentation/controls/navigation/ContextMenus.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignStyle.h"
 #include "presentation/design/theme/DesignSystem.h"
 
@@ -48,9 +50,8 @@ class Surface : public QWidget {
 };
 class SampleButton : public QPushButton {
  public:
-  SampleButton(const QString& text, const QString& role, int state, QWidget* parent) : QPushButton(text, parent), m_state(state) {
-    setProperty("dialogAction", role);
-    setProperty("designHover", state == 1 ? 1.0 : 0.0);
+  SampleButton(const QString& text, const ButtonRole role, int state, QWidget* parent) : QPushButton(text, parent), m_state(state) {
+    setButtonRole(this, role);
     setFixedHeight(36);
     setEnabled(state != 4);
   }
@@ -113,11 +114,11 @@ QWidget* gallery() {
   }
   const QStringList names{QStringLiteral("次级动作"), QStringLiteral("主要动作"), QStringLiteral("危险动作"), QStringLiteral("轻量动作")};
   const QStringList texts{QStringLiteral("取消"), QStringLiteral("应用更改"), QStringLiteral("删除并提交"), QStringLiteral("复制详情")};
-  const QStringList roles{QStringLiteral("secondary"), QStringLiteral("primary"), QStringLiteral("destructive"), QStringLiteral("quiet")};
+  const std::array<ButtonRole, 4> roles{ButtonRole::Secondary, ButtonRole::Primary, ButtonRole::Destructive, ButtonRole::Quiet};
   for (int row = 0; row < 4; ++row) {
     matrix->addWidget(label(names[row], 12), row + 1, 0);
     for (int state = 0; state < 5; ++state) {
-      auto* button = new SampleButton(texts[row], roles[row], state, root);
+      auto* button = new SampleButton(texts[row], roles[static_cast<std::size_t>(row)], state, root);
       matrix->addWidget(button, row + 1, state + 1, Qt::AlignLeft);
       if (state == 3) {
         auto* frame = new QFocusFrame(button);
@@ -140,12 +141,12 @@ QWidget* gallery() {
   fields->addWidget(combo);
   auto* active = new SwitchButton(root);
   active->setChecked(true);
-  active->setProperty("accessibleName", QStringLiteral("启用筛选器"));
+  setAccessibleLabel(active, QStringLiteral("启用筛选器"));
   fields->addWidget(active);
   fields->addWidget(label(QStringLiteral("启用筛选器"), 13));
   auto* inactive = new SwitchButton(root);
   inactive->setEnabled(false);
-  inactive->setProperty("accessibleName", QStringLiteral("不可用"));
+  setAccessibleLabel(inactive, QStringLiteral("不可用"));
   fields->addWidget(inactive);
   fields->addWidget(label(QStringLiteral("不可用"), 13));
   fields->addStretch();
@@ -189,7 +190,7 @@ QWidget* gallery() {
   actions->addWidget(label(QStringLiteral("按钮默认焦点与主要动作分别定义"), 12));
   actions->addStretch();
   auto* apply = new QPushButton(QStringLiteral("应用更改"), footer);
-  apply->setProperty("dialogAction", "primary");
+  setButtonRole(apply, ButtonRole::Primary);
   auto* cancel = new QPushButton(QStringLiteral("取消"), footer);
   actions->addWidget(apply);
   actions->addWidget(cancel);
@@ -199,6 +200,7 @@ QWidget* gallery() {
 }
 }  // namespace
 int main(int argc, char** argv) {
+  QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
   QApplication application(argc, argv);
   const auto args = application.arguments();
   auto& theme = uwf::ui::DesignSystem::instance();

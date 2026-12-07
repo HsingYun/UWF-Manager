@@ -4,6 +4,6 @@
 #include "presentation/views/overlay/coordination/OverlayHub.h"
 
 namespace uwf::ui {
-std::unique_ptr<OverlayHub> createDefaultOverlayHub() { return std::make_unique<OverlayHub>(); }
+std::unique_ptr<OverlayHub> createDefaultOverlayHub(bool) { return std::make_unique<OverlayHub>(); }
 
 }  // namespace uwf::ui

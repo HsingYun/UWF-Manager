@@ -34,15 +34,15 @@ class MemoryMaintenance final : public app::OverlayMaintenanceActions {
   mutable int snapshotCalls = 0;
   std::atomic_int reads{0}, writes{0};
   MemoryMaintenance() {
-    state.filterEnabled = true;
-    state.overlayCommit = false;
-    state.hormEnabled = false;
-    state.currentOverlayType = 0;
-    state.currentFlags = app::OverlayFlags{4};
-    state.nextFlags = app::OverlayFlags{4};
-    state.hibernationAvailable = true;
-    state.allVolumesProtected = true;
-    state.romDisposition = 0;
+    state.policy.current.filterEnabled.setValue(true);
+    state.runtime.fullCommit = false;
+    state.runtime.hormEnabled = false;
+    state.policy.current.overlayType.setValue(0);
+    state.policy.current.flags.setValue(app::OverlayFlags{4});
+    state.policy.next.flags.setValue(app::OverlayFlags{4});
+    state.horm.hibernationAvailable = true;
+    state.horm.allVolumesProtected = true;
+    state.runtime.romDisposition = 0;
   }
   app::OverlayMaintenanceSnapshot observe(const std::stop_token stop) override {
     ++reads;
@@ -56,26 +56,48 @@ class MemoryMaintenance final : public app::OverlayMaintenanceActions {
   }
   app::OverlayMaintenanceResult fullCommit(std::stop_token) override {
     ++writes;
-    state.overlayCommit = true;
-    return {state, {}, {}, app::WriteEffect::Confirmed, true};
+    state.runtime.fullCommit = true;
+    return app::OverlayMaintenanceResult::confirmed(state);
   }
   app::OverlayMaintenanceResult createSwap(const QString&, std::stop_token) override {
     ++writes;
-    return {state, {}, {}, app::WriteEffect::Confirmed, true};
+    return app::OverlayMaintenanceResult::confirmed(state);
   }
   app::OverlayMaintenanceResult setHorm(const bool enabled, std::stop_token) override {
     ++writes;
-    state.hormEnabled = enabled;
-    return {state, {}, {}, app::WriteEffect::Confirmed, true};
+    state.runtime.hormEnabled = enabled;
+    return app::OverlayMaintenanceResult::confirmed(state);
   }
 };
 class OverlayMaintenanceViewModelTests final : public QObject {
   Q_OBJECT
  private slots:
+  void dialogsProjectTheCurrentObservationFromTheFirstSignal() {
+    auto actions = std::make_shared<MemoryMaintenance>();
+    auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
+    source->setInteractionContext(true, false);
+    const auto dialog = presentation::OverlayMaintenanceViewModel::editDraft(source);
+    const auto check = [&] {
+      if (dialog->busy() || !dialog->hasSnapshot()) return;
+      QCOMPARE(dialog->hormDialogState().disabling, actions->state.runtime.hormEnabled.value());
+      QCOMPARE(dialog->fullCommitDialogState().submitLabel,
+               actions->state.readError.isEmpty() ? QStringLiteral("Add to draft") : QStringLiteral("Read state again"));
+    };
+    connect(dialog.get(), &presentation::OverlayMaintenanceViewModel::busyChanged, this, check);
+    connect(dialog.get(), &presentation::OverlayMaintenanceViewModel::stateChanged, this, check);
+    actions->state.readError = QStringLiteral("Partial observation");
+    actions->state.runtime.hormEnabled = true;
+    source->adoptPublishedState();
+    QCOMPARE(dialog->fullCommitDialogState().submitLabel, QStringLiteral("Read state again"));
+    actions->state.readError.clear();
+    actions->state.runtime.hormEnabled = false;
+    source->reconcileAppliedDraft({}, actions->state);
+    QCOMPARE(dialog->fullCommitDialogState().submitLabel, QStringLiteral("Add to draft"));
+  }
   void publishedAdoptionUsesTheProjectionFromTheFirstNotification() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.hibernationAvailable.reset();
-    actions->state.allVolumesProtected.reset();
+    actions->state.horm.hibernationAvailable.reset();
+    actions->state.horm.allVolumesProtected.reset();
     presentation::OverlayMaintenanceViewModel maintenance(actions);
     maintenance.setInteractionContext(true, false);
     QSignalSpy finished(&maintenance, &presentation::OverlayMaintenanceViewModel::refreshFinished);
@@ -83,8 +105,8 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(maintenance.hasSnapshot());
     QVERIFY(!maintenance.busy());
     QVERIFY(maintenance.snapshot().readError.isEmpty());
-    QVERIFY(!maintenance.snapshot().hibernationCapabilities);
-    QVERIFY(!maintenance.snapshot().volumesReadable);
+    QVERIFY(!maintenance.snapshot().horm.hibernationCapabilities);
+    QVERIFY(!maintenance.snapshot().storage.volumes.has_value());
     QVERIFY(maintenance.fullCommitState().available);
     QVERIFY(!maintenance.canSetHorm(true));
     QVERIFY(!maintenance.canCreateSwap());
@@ -92,17 +114,44 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QCOMPARE(actions->reads.load(), 0);
     QCOMPARE(finished.count(), 1);
     QVERIFY(finished.front().front().toBool());
-    actions->state.currentFlags = app::OverlayFlags{0};
-    actions->state.nextOverlayType = 1;
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
+    actions->state.policy.next.overlayType.setValue(1);
     maintenance.adoptPublishedState();
     QVERIFY(!maintenance.fullCommitState().available);
-    QCOMPARE(maintenance.snapshot().nextOverlayType, std::optional<std::int64_t>{1});
+    QCOMPARE(maintenance.snapshot().policy.next.overlayType.observedValue(), std::optional<std::int64_t>{1});
     QCOMPARE(actions->snapshotCalls, 2);
     QCOMPARE(finished.count(), 2);
     QVERIFY(finished.back().front().toBool());
     QCoreApplication::processEvents();
     QCOMPARE(actions->reads.load(), 0);
     QCOMPARE(actions->writes.load(), 0);
+  }
+  void oneSharedReadInstallsHostFactsBeforeNotifyingDialogs() {
+    auto actions = std::make_shared<MemoryMaintenance>();
+    actions->gate = std::make_shared<test::WorkerGate>();
+    auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
+    const auto dialog = presentation::OverlayMaintenanceViewModel::editDraft(source);
+    QSignalSpy ready(source.get(), &presentation::OverlayMaintenanceViewModel::observationReady);
+    source->adoptPublishedState();
+    QVERIFY(ready.isEmpty());
+    actions->state.horm.hibernationAvailable = false;
+    bool notified = false;
+    connect(dialog.get(), &presentation::OverlayMaintenanceViewModel::busyChanged, this, [&] {
+      if (dialog->busy()) return;
+      notified = true;
+      QCOMPARE(ready.count(), 1);
+      QCOMPARE(dialog->snapshot().horm.hibernationAvailable, std::optional{false});
+    });
+    dialog->refresh();
+    source->refresh();
+    QTRY_COMPARE(actions->reads.load(), 1);
+    QVERIFY(source->busy());
+    QVERIFY(dialog->busy());
+    actions->gate->release();
+    QTRY_VERIFY(notified);
+    QCOMPARE(actions->reads.load(), 1);
+    source->adoptPublishedState();
+    QCOMPARE(ready.count(), 1);
   }
   void anUnavailablePublishedProjectionDoesNotStartAnObservation() {
     auto actions = std::make_shared<MemoryMaintenance>();
@@ -134,25 +183,34 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   }
   void globalCommitAvailabilityDoesNotDependOnTheCurrentVolumePage() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    presentation::OverlayMaintenanceViewModel maintenance(actions);
-    maintenance.setInteractionContext(true, false);
-    maintenance.adoptPublishedState();
-    QTRY_VERIFY(!maintenance.busy() && maintenance.hasSnapshot());
+    auto maintenance = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
+    maintenance->setInteractionContext(true, false);
+    maintenance->adoptPublishedState();
+    QTRY_VERIFY(!maintenance->busy() && maintenance->hasSnapshot());
     QCOMPARE(actions->reads.load(), 0);
-    QVERIFY(maintenance.fullCommitState().available);
-    presentation::VolumeConfigurationViewModel hidden(
+    QVERIFY(maintenance->fullCommitState().available);
+    auto editor = std::make_shared<app::VolumeConfigurationEditor>(
         core::VolumeInfo{.driveLetter = {}, .volumeName = "Volume{11111111-2222-3333-4444-555555555555}", .fileSystem = {}, .label = {}}, false);
-    const auto state = hidden.commitAvailability(&maintenance);
+    presentation::VolumeConfigurationViewModel hidden(editor, maintenance);
+    core::UwfSnapshot observed;
+    observed.uwfAvailable = true;
+    hidden.editor()->applySnapshot(observed);
+    const auto state = hidden.commitAvailability();
     QVERIFY(state.fullCommit.available);
     QVERIFY(state.menu);
     QVERIFY(!state.files);
     QVERIFY(!state.registry);
-    QVERIFY(!hidden.commitAvailability(&maintenance, true).menu);
-    QVERIFY(maintenance.stageFullCommit());
-    QVERIFY(hidden.commitAvailability(&maintenance).removeFullCommitDraft);
-    maintenance.unstageFullCommit();
-    maintenance.setInteractionContext(true, true);
-    QVERIFY(!hidden.commitAvailability(&maintenance).menu);
+    QVERIFY(maintenance->stageFullCommit());
+    QVERIFY(hidden.commitAvailability().removeFullCommitDraft);
+    hidden.setCommitContext({false, {}, QStringLiteral("Refresh failed")});
+    QVERIFY(!hidden.commitAvailability().menu);
+    hidden.removeFullCommitDraft();
+    QVERIFY(maintenance->fullCommitState().pending);
+    hidden.setCommitContext({});
+    hidden.removeFullCommitDraft();
+    QVERIFY(!maintenance->fullCommitState().pending);
+    maintenance->setInteractionContext(true, true);
+    QVERIFY(!hidden.commitAvailability().menu);
   }
   void aPublishedAdoptionDuringObservationCannotBeLost_data() {
     QTest::addColumn<bool>("requestAdoption");
@@ -162,9 +220,9 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   void aPublishedAdoptionDuringObservationCannotBeLost() {
     QFETCH(bool, requestAdoption);
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.nextOverlayType = 0;
-    actions->state.nextFlags = app::OverlayFlags{4};
-    actions->state.hibernationError = QStringLiteral("Host capability detail retained");
+    actions->state.policy.next.overlayType.setValue(0);
+    actions->state.policy.next.flags.setValue(app::OverlayFlags{4});
+    actions->state.horm.hibernationError = QStringLiteral("Host capability detail retained");
     actions->delayedPayload = actions->state;
     auto gate = actions->gate = std::make_shared<test::WorkerGate>();
     const auto release = qScopeGuard([gate] { gate->release(); });
@@ -172,16 +230,23 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     model.refresh();
     QTRY_COMPARE(gate->started.load(), 1);
     QVERIFY(model.busy());
-    actions->state.nextOverlayType = 1;
-    actions->state.nextFlags = app::OverlayFlags{1};
-    if (requestAdoption) model.adoptPublishedState();
-    QCOMPARE(actions->snapshotCalls, 0);
+    actions->state.policy.next.overlayType.setValue(1);
+    actions->state.policy.next.flags.setValue(app::OverlayFlags{1});
+    QSignalSpy finished(&model, &presentation::OverlayMaintenanceViewModel::refreshFinished);
+    if (requestAdoption) {
+      model.adoptPublishedState();
+      QVERIFY(model.busy());
+      QVERIFY(finished.isEmpty());
+      QCOMPARE(model.snapshot().policy.next.overlayType.observedValue(), std::optional<std::int64_t>{1});
+    }
+    QCOMPARE(actions->snapshotCalls, requestAdoption ? 1 : 0);
     gate->release();
     QTRY_VERIFY(!model.busy());
-    QCOMPARE(model.snapshot().nextOverlayType, std::optional<std::int64_t>{1});
-    QCOMPARE(model.snapshot().nextFlags->raw, std::uint32_t{1});
-    QCOMPARE(model.snapshot().hibernationError, QStringLiteral("Host capability detail retained"));
-    QCOMPARE(actions->snapshotCalls, 1);
+    QCOMPARE(model.snapshot().policy.next.overlayType.observedValue(), std::optional<std::int64_t>{1});
+    QCOMPARE(model.snapshot().policy.next.flags.observedValue()->raw, std::uint32_t{1});
+    QCOMPARE(model.snapshot().horm.hibernationError, QStringLiteral("Host capability detail retained"));
+    QCOMPARE(actions->snapshotCalls, requestAdoption ? 2 : 1);
+    QCOMPARE(finished.count(), 1);
     QCOMPARE(actions->reads.load(), 1);
   }
   void aFailedHostRefreshIsNotHiddenByTheLatestPublishedConfiguration() {
@@ -197,9 +262,8 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   }
   void translatedReasonsCannotEnableMaintenanceControls() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.volumesReadable = true;
-    actions->state.systemVolumeId = QStringLiteral("volume-c");
-    actions->state.volumes = {{QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0}};
+    actions->state.storage.systemVolumeId = QStringLiteral("volume-c");
+    actions->state.storage.volumes = std::vector<app::OverlaySwapVolume>{{QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0}};
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(false, false);
     model.refresh();
@@ -240,13 +304,12 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QFETCH(QString, system);
     QFETCH(QString, expected);
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.filterEnabled = false;
-    actions->state.volumesReadable = true;
-    actions->state.systemDrive = QStringLiteral("C:");
-    if (!system.isEmpty()) actions->state.systemVolumeId = system;
-    if (!host.isEmpty()) actions->state.nextStorage.volumeId = host;
-    actions->state.volumes = {{QStringLiteral("volume-d"), QStringLiteral("D:"), {}, 0, true, 0, 0},
-                              {QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0}};
+    actions->state.policy.current.filterEnabled.setValue(false);
+    actions->state.storage.systemDrive = QStringLiteral("C:");
+    if (!system.isEmpty()) actions->state.storage.systemVolumeId = system;
+    if (!host.isEmpty()) actions->state.storage.next.volumeId = host;
+    actions->state.storage.volumes = std::vector<app::OverlaySwapVolume>{{QStringLiteral("volume-d"), QStringLiteral("D:"), {}, 0, true, 0, 0},
+                                                                         {QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0}};
     auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
     source->setInteractionContext(true, false);
     source->reconcileAppliedDraft({}, actions->state);
@@ -261,28 +324,27 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   }
   void storageSelectionBelongsToOneDialogAndSurvivesNewObservations() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.filterEnabled = false;
-    actions->state.volumesReadable = true;
-    actions->state.systemVolumeId = QStringLiteral("volume-c");
-    actions->state.volumes = {{QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0},
-                              {QStringLiteral("volume-d"), QStringLiteral("D:"), {}, 0, true, 0, 0}};
+    actions->state.policy.current.filterEnabled.setValue(false);
+    actions->state.storage.systemVolumeId = QStringLiteral("volume-c");
+    actions->state.storage.volumes = std::vector<app::OverlaySwapVolume>{{QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0},
+                                                                         {QStringLiteral("volume-d"), QStringLiteral("D:"), {}, 0, true, 0, 0}};
     auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
     source->setInteractionContext(true, false);
     source->reconcileAppliedDraft({}, actions->state);
     const auto first = presentation::OverlayMaintenanceViewModel::editDraft(source);
     const auto second = presentation::OverlayMaintenanceViewModel::editDraft(source);
-    first->selectStorageVolume(QStringLiteral("volume-d"));
-    QCOMPARE(first->storageDialogState().selectedVolume, QStringLiteral("D:"));
+    const auto selected = QStringLiteral("volume-d");
+    QCOMPARE(first->storageDialogState(selected).selectedVolume, QStringLiteral("D:"));
     QCOMPARE(second->storageDialogState().selectedVolume, QStringLiteral("C:"));
     QVERIFY(!source->hasPendingChanges());
     auto observed = actions->state;
-    observed.volumes.back().eligible = false;
+    observed.storage.volumes->back().eligible = false;
     source->reconcileAppliedDraft({}, observed);
-    QCOMPARE(first->storageDialogState().selectedIndex, -1);
-    QVERIFY(!first->storageDialogState().dialog.submitEnabled);
+    QCOMPARE(first->storageDialogState(selected).selectedIndex, -1);
+    QVERIFY(!first->storageDialogState(selected).dialog.submitEnabled);
     source->reconcileAppliedDraft({}, actions->state);
-    QCOMPARE(first->storageDialogState().selectedVolume, QStringLiteral("D:"));
-    QVERIFY(first->submitStorageDraft());
+    QCOMPARE(first->storageDialogState(selected).selectedVolume, QStringLiteral("D:"));
+    QVERIFY(first->submitStorageDraft(selected));
     QCOMPARE(source->draft().storageVolume, std::optional{QStringLiteral("volume-d")});
     QCOMPARE(actions->writes.load(), 0);
   }
@@ -294,13 +356,14 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   void hormDialogCanUndoThePendingIntent() {
     QFETCH(bool, active);
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.hormEnabled = active;
+    actions->state.runtime.hormEnabled = active;
     auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
     source->setInteractionContext(true, false);
     source->reconcileAppliedDraft({}, actions->state);
     QVERIFY(source->stageHorm(!active));
     const auto edit = presentation::OverlayMaintenanceViewModel::editDraft(source);
-    QCOMPARE(edit->hormDialogState().disabling, !active);
+    QVERIFY(edit->hormDialogState().pendingRemoval);
+    QCOMPARE(edit->hormDialogState().dialog.submitLabel, QStringLiteral("Remove from draft"));
     QVERIFY(edit->hormDialogState().dialog.submitEnabled);
     QVERIFY(edit->submitHormDraft());
     QVERIFY(!source->draft().hormEnabled);
@@ -309,9 +372,10 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   }
   void hormDialogAcceptsProtectionWithoutInventingAHormEnableRequest() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.currentFlags = actions->state.nextFlags = app::OverlayFlags{0};
-    actions->state.allVolumesProtected = false;
-    actions->state.allVolumesNextProtected = false;
+    actions->state.policy.next.flags.setValue(app::OverlayFlags{0});
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
+    actions->state.horm.allVolumesProtected = false;
+    actions->state.bulkProtection.protectAll.satisfied = false;
     auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
     source->setInteractionContext(true, false);
     source->reconcileAppliedDraft({}, actions->state);
@@ -336,30 +400,29 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   }
   void dialogReadFailureRequiresAnotherReadBeforeAcceptingTheSelection() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.filterEnabled = false;
-    actions->state.volumesReadable = true;
-    actions->state.systemVolumeId = QStringLiteral("volume-c");
-    actions->state.volumes = {{QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0}};
+    actions->state.policy.current.filterEnabled.setValue(false);
+    actions->state.storage.systemVolumeId = QStringLiteral("volume-c");
+    actions->state.storage.volumes = std::vector<app::OverlaySwapVolume>{{QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0}};
     auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
     source->setInteractionContext(true, false);
     source->reconcileAppliedDraft({}, actions->state);
     const auto edit = presentation::OverlayMaintenanceViewModel::editDraft(source);
-    edit->selectStorageVolume(QStringLiteral("volume-c"));
+    const auto selected = QStringLiteral("volume-c");
     const auto ready = actions->state;
-    actions->state.filterEnabled.reset();
-    actions->state.hormEnabled.reset();
+    actions->state.policy.current.filterEnabled.setValue({});
+    actions->state.runtime.hormEnabled.reset();
     actions->state.readError = QStringLiteral("Read failed");
     edit->refresh();
     QTRY_VERIFY(!edit->busy());
-    QCOMPARE(edit->storageDialogState().dialog.submitLabel, QCoreApplication::translate("uwf", "Read state again"));
-    QCOMPARE(edit->storageDialogState().dialog.feedbackTone, presentation::OverlayMaintenanceViewModel::DialogFeedbackTone::Error);
-    QVERIFY(!edit->storageDialogState().selectionEnabled);
+    QCOMPARE(edit->storageDialogState(selected).dialog.submitLabel, QCoreApplication::translate("uwf", "Read state again"));
+    QCOMPARE(edit->storageDialogState(selected).dialog.feedbackTone, presentation::OverlayMaintenanceViewModel::DialogFeedbackTone::Error);
+    QVERIFY(!edit->storageDialogState(selected).selectionEnabled);
     actions->state = ready;
-    QVERIFY(!edit->submitStorageDraft());
+    QVERIFY(!edit->submitStorageDraft(selected));
     QVERIFY(!source->hasPendingChanges());
     QTRY_VERIFY(!edit->busy());
-    QVERIFY(edit->storageDialogState().selectionEnabled);
-    QCOMPARE(edit->storageDialogState().selectedVolume, QStringLiteral("C:"));
+    QVERIFY(edit->storageDialogState(selected).selectionEnabled);
+    QCOMPARE(edit->storageDialogState(selected).selectedVolume, QStringLiteral("C:"));
     QCOMPARE(actions->writes.load(), 0);
   }
   void blockedVolumeRowsKeepIdentitySeparateFromDisplayNames_data() {
@@ -373,7 +436,7 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QFETCH(QString, name);
     const auto id = QStringLiteral("11111111-1111-1111-1111-111111111111");
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.blockedVolumes = {{id, name}};
+    actions->state.horm.blockedVolumes = {{id, name}};
     presentation::OverlayMaintenanceViewModel model(actions);
     model.refresh();
     QTRY_VERIFY(!model.busy());
@@ -381,7 +444,7 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QCOMPARE(rows.size(), std::size_t{1});
     QCOMPARE(rows.front().volumeId, id);
     QCOMPARE(rows.front().displayName, name.isEmpty() ? QCoreApplication::translate("uwf", "Partition") : name);
-    QCOMPARE(model.snapshot().blockedVolumes.front().name, name);
+    QCOMPARE(model.snapshot().horm.blockedVolumes.front().name, name);
     QCOMPARE(actions->writes.load(), 0);
   }
   void synchronousNotificationsMayReleaseTheLastOwner_data() {
@@ -436,12 +499,12 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     connect(&model, &presentation::OverlayMaintenanceViewModel::busyChanged, &model, [&] {
       if (model.busy() || std::exchange(restarted, true)) return;
       QVERIFY(model.hasSnapshot());
-      QCOMPARE(model.snapshot().hormEnabled, std::optional<bool>{true});
+      QCOMPARE(model.snapshot().runtime.hormEnabled, std::optional<bool>{true});
       QVERIFY(!model.hasPendingChanges());
       model.refresh();
     });
     auto observed = actions->state;
-    observed.hormEnabled = true;
+    observed.runtime.hormEnabled = true;
     model.reconcileAppliedDraft(draft, observed);
     QVERIFY(restarted);
     QVERIFY(model.busy());
@@ -451,41 +514,81 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QTRY_VERIFY(!model.busy());
     QCOMPARE(finished.size(), 1);
   }
+  void failedObservationsCannotSatisfyHormPrerequisites_data() {
+    QTest::addColumn<int>("field");
+    QTest::newRow("filter-enabled") << 0;
+    QTest::newRow("overlay-type") << 1;
+    QTest::newRow("overlay-flags") << 2;
+  }
+  void failedObservationsCannotSatisfyHormPrerequisites() {
+    QFETCH(int, field);
+    auto actions = std::make_shared<MemoryMaintenance>();
+    auto& current = actions->state.policy.current;
+    if (field == 0)
+      current.filterEnabled = app::PolicyObservation<bool>::failed({});
+    else if (field == 1)
+      current.overlayType = app::PolicyObservation<std::int64_t>::failed({});
+    else
+      current.flags = app::PolicyObservation<app::OverlayFlags>::failed({});
+    presentation::OverlayMaintenanceViewModel model(actions);
+    model.setInteractionContext(true, false);
+    model.adoptPublishedState();
+    const auto eligibility = model.hormEligibility(true);
+    QCOMPARE(eligibility.issue, app::HormIssue::PrerequisitesUnknown);
+    QVERIFY(!eligibility.requirements[field == 0 ? 0 : 1].has_value());
+    QVERIFY(!model.canSetHorm(true));
+  }
   void hormEnableReportsKnownFailuresBeforeUnavailableRuntimePrerequisites() {
     auto actions = std::make_shared<MemoryMaintenance>();
     auto state = actions->state;
-    state.filterEnabled = false;
-    state.romDisposition.reset();
-    state.allVolumesProtected.reset();
+    state.policy.current.filterEnabled.setValue(false);
+    state.runtime.romDisposition.reset();
+    state.horm.allVolumesProtected.reset();
     const auto disabled = app::evaluateHormEligibility(state, true);
     QCOMPARE(disabled.issue, app::HormIssue::FilterDisabled);
     QCOMPARE(disabled.blockingRequirement, std::optional{app::HormRequirement::FilterEnabled});
     QVERIFY(disabled.checklistCoversIssue());
     QVERIFY(app::evaluateHormEligibility(state, false).allowed());
-    state.hormEnabled = true;
+    state.runtime.hormEnabled = true;
     QVERIFY(app::evaluateHormEligibility(state, true).allowed());
 
-    state.hormEnabled = false;
-    state.filterEnabled = true;
-    state.currentOverlayType = 1;
+    state.runtime.hormEnabled = false;
+    state.policy.current.filterEnabled.setValue(true);
+    state.policy.current.overlayType.setValue(1);
     QCOMPARE(app::evaluateHormEligibility(state, true).issue, app::HormIssue::OverlayNotRam);
-    state.currentOverlayType = 0;
-    state.currentFlags = app::OverlayFlags{0};
+    state.policy.current.overlayType.setValue(0);
+    state.policy.current.flags.setValue(app::OverlayFlags{0});
     QCOMPARE(app::evaluateHormEligibility(state, true).issue, app::HormIssue::ConfigurationIncompatible);
-    state.currentFlags = app::OverlayFlags{4};
-    state.hibernationAvailable = false;
+    state.policy.current.flags.setValue(app::OverlayFlags{4});
+    state.horm.hibernationAvailable = false;
     QCOMPARE(app::evaluateHormEligibility(state, true).issue, app::HormIssue::HibernationUnavailable);
-    state.hibernationAvailable = true;
-    state.allVolumesProtected = true;
+    state.horm.hibernationAvailable = true;
+    state.horm.allVolumesProtected = true;
     QCOMPARE(app::evaluateHormEligibility(state, true).issue, app::HormIssue::PrerequisitesUnknown);
+
+    // FullCommit observed solely via control-device disposition bit reports FullCommitActive.
+    state.runtime.fullCommit.reset();
+    state.runtime.romDisposition = core::RomDispositionFlags::FullCommit;
+    QCOMPARE(app::evaluateHormEligibility(state, true).issue, app::HormIssue::FullCommitActive);
+    state.runtime.romDisposition.reset();
+
+    // Explicit Failed observation on OverlayPolicySnapshot::current.flags downgrades
+    // a stale Unsupported flag state back to fail-closed Unknown, while preserving Observed.
+    app::OverlayPolicySnapshot failedPolicy;
+    failedPolicy.current.flags = app::PolicyObservation<app::OverlayFlags>::failed({.message = "rpc down"});
+    core::IndividualCommitState unsupportedRuntime;
+    unsupportedRuntime.overlayFlags = core::ObservedOverlayFlags::unsupported();
+    QVERIFY(failedPolicy.currentCommitState(unsupportedRuntime).overlayFlags.isUnknown());
+    core::IndividualCommitState observedRuntime;
+    observedRuntime.overlayFlags = core::ObservedOverlayFlags::observed(core::OverlayFlags::ReadOnlyMedia);
+    QCOMPARE(failedPolicy.currentCommitState(observedRuntime).overlayFlags, core::ObservedOverlayFlags::observed(core::OverlayFlags::ReadOnlyMedia));
 
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
-    state.filterEnabled = false;
-    state.allVolumesProtected.reset();
+    state.policy.current.filterEnabled.setValue(false);
+    state.horm.allVolumesProtected.reset();
     model.reconcileAppliedDraft({}, state);
     QVERIFY(model.hormDisabledReason(true).contains(QStringLiteral("Enable UWF and restart")));
-    QVERIFY(model.hormRestrictionCoveredByChecklist());
   }
   void hormEligibilityAndChecklistShareTheCompleteObservedStateSpace() {
     auto actions = std::make_shared<MemoryMaintenance>();
@@ -504,27 +607,30 @@ class OverlayMaintenanceViewModelTests final : public QObject {
             for (const auto protection : booleans)
               for (const auto disposition : dispositions) {
                 auto state = actions->state;
-                state.filterEnabled = filter;
-                state.currentOverlayType = type;
-                state.currentFlags = flags ? std::optional{app::OverlayFlags{*flags}} : std::nullopt;
-                state.hibernationAvailable = hibernation;
-                state.allVolumesProtected = protection;
-                state.romDisposition = disposition;
+                state.policy.current.filterEnabled.setValue(filter);
+                state.policy.current.overlayType.setValue(type);
+                state.policy.current.flags.setValue(flags ? std::optional{app::OverlayFlags{*flags}} : std::nullopt);
+                state.horm.hibernationAvailable = hibernation;
+                state.horm.allVolumesProtected = protection;
+                state.runtime.romDisposition = disposition;
                 const auto eligibility = app::evaluateHormEligibility(state, true);
                 const bool expected =
                     filter == true && type == 0 && flags == app::OverlayFlags::ReadOnlyMedia && hibernation == true && protection == true && disposition == 0;
                 QCOMPARE(eligibility.allowed(), expected);
                 if (eligibility.checklistCoversIssue()) {
                   QVERIFY(!eligibility.allowed());
-                  QVERIFY(eligibility.requirements[static_cast<std::size_t>(*eligibility.blockingRequirement)] != true);
+                  const auto observed = eligibility.requirements[static_cast<std::size_t>(*eligibility.blockingRequirement)];
+                  if (eligibility.issue == app::HormIssue::PrerequisitesUnknown)
+                    QVERIFY(!observed.has_value());
+                  else
+                    QCOMPARE(observed, std::optional{false});
                 }
                 model.reconcileAppliedDraft({}, state);
                 QCOMPARE(model.canSetHorm(true), expected);
                 QCOMPARE(model.hormDisabledReason(true).isEmpty(), expected);
-                QCOMPARE(model.hormRestrictionCoveredByChecklist(), eligibility.checklistCoversIssue());
                 QCOMPARE(model.hormEligibility(true).requirements, eligibility.requirements);
                 QVERIFY(app::evaluateHormEligibility(state, false).allowed());
-                state.hormEnabled = true;
+                state.runtime.hormEnabled = true;
                 QVERIFY(app::evaluateHormEligibility(state, true).allowed());
               }
   }
@@ -543,40 +649,64 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     }
   }
 
+  void bulkStatusDisplaysEitherConfirmedDirection_data() {
+    QTest::addColumn<std::optional<bool>>("protectedNext");
+    QTest::addColumn<std::optional<bool>>("unprotectedNext");
+    QTest::addColumn<QString>("status");
+    const std::optional<bool> knownTrue{true}, knownFalse{false}, unknown;
+    QTest::newRow("protected-without-registration-inventory") << knownTrue << unknown << QStringLiteral("Next startup: all volumes protected");
+    QTest::newRow("unprotected-without-physical-inventory") << unknown << knownTrue << QStringLiteral("Next startup: all volumes unprotected");
+    QTest::newRow("mixed") << knownFalse << knownFalse << QStringLiteral("Next startup: individual volume settings");
+    QTest::newRow("unprotected-unknown") << knownFalse << unknown << QStringLiteral("State unknown");
+    QTest::newRow("protected-unknown") << unknown << knownFalse << QStringLiteral("State unknown");
+    QTest::newRow("both-unknown") << unknown << unknown << QStringLiteral("State unknown");
+  }
+  void bulkStatusDisplaysEitherConfirmedDirection() {
+    QFETCH(std::optional<bool>, protectedNext);
+    QFETCH(std::optional<bool>, unprotectedNext);
+    QFETCH(QString, status);
+    auto actions = std::make_shared<MemoryMaintenance>();
+    actions->state.bulkProtection.protectAll.satisfied = protectedNext;
+    actions->state.bulkProtection.unprotectAll.satisfied = unprotectedNext;
+    presentation::OverlayMaintenanceViewModel model(actions);
+    model.reconcileAppliedDraft({}, actions->state);
+    QCOMPARE(model.panelState().protectionStatus, status);
+  }
   void bulkProtectionRequiresConfirmedConfigurationPersistence() {
-    using Issue = app::OverlayMaintenanceEditor::Issue;
+    using EditIssue = app::OverlayMaintenanceEditor::EditIssue;
+    using Restriction = app::OverlayMaintenanceEditor::Restriction;
     struct Case {
       const char* name;
       std::optional<bool> filter, protectedSystem;
       std::optional<std::uint32_t> flags, disposition;
       bool fullCommit;
-      Issue issue;
+      Restriction restriction;
     };
     const std::array cases{
-        Case{"normal", true, true, 0, 0, false, Issue::None},
-        Case{"flags-unknown", true, true, {}, 0, false, Issue::ProtectionUnknown},
-        Case{"filter-unknown", {}, true, 0, 0, false, Issue::ProtectionUnknown},
-        Case{"system-protection-unknown-in-ROM", true, {}, 4, 0, false, Issue::ProtectionUnknown},
-        Case{"disposition-unknown-in-ROM", true, true, 4, {}, false, Issue::ProtectionUnknown},
-        Case{"filter-off-needs-no-ROM-facts", false, true, {}, {}, false, Issue::None},
-        Case{"unprotected-system-needs-no-ROM-facts", true, false, {}, {}, false, Issue::None},
-        Case{"ordinary-ROM", true, true, 4, 0, false, Issue::ConfigurationNotPersistent},
-        Case{"FullCommit-direct-future-writes", true, true, 4, 4, true, Issue::None},
-        Case{"HORM-disabled-disposition-three", true, true, 4, 3, false, Issue::None},
+        Case{"normal", true, true, 0, 0, false, {}},
+        Case{"flags-unknown", true, true, {}, 0, false, EditIssue::ProtectionUnknown},
+        Case{"filter-unknown", {}, true, 0, 0, false, EditIssue::ProtectionUnknown},
+        Case{"system-protection-unknown-in-ROM", true, {}, 4, 0, false, EditIssue::ProtectionUnknown},
+        Case{"disposition-unknown-in-ROM", true, true, 4, {}, false, EditIssue::ProtectionUnknown},
+        Case{"filter-off-needs-no-ROM-facts", false, true, {}, {}, false, {}},
+        Case{"unprotected-system-needs-no-ROM-facts", true, false, {}, {}, false, {}},
+        Case{"ordinary-ROM", true, true, 4, 0, false, EditIssue::ConfigurationNotPersistent},
+        Case{"FullCommit-direct-future-writes", true, true, 4, 4, true, {}},
+        Case{"HORM-disabled-disposition-three", true, true, 4, 3, false, {}},
     };
     for (const auto& item : cases) {
       auto actions = std::make_shared<MemoryMaintenance>();
       auto& state = actions->state;
-      state.filterEnabled = item.filter;
+      state.policy.current.filterEnabled.setValue(item.filter);
       state.systemVolumeProtected = item.protectedSystem;
-      state.currentFlags = item.flags ? std::optional{app::OverlayFlags{*item.flags}} : std::nullopt;
-      state.romDisposition = item.disposition;
-      state.overlayCommit = item.fullCommit;
-      state.allVolumesNextProtected = state.allVolumesNextUnprotected = false;
+      state.policy.current.flags.setValue(item.flags ? std::optional{app::OverlayFlags{*item.flags}} : std::nullopt);
+      state.runtime.romDisposition = item.disposition;
+      state.runtime.fullCommit = item.fullCommit;
+      state.bulkProtection.protectAll.satisfied = state.bulkProtection.unprotectAll.satisfied = false;
       presentation::OverlayMaintenanceViewModel model(actions);
       model.setInteractionContext(true, false);
       model.reconcileAppliedDraft({}, state);
-      const bool allowed = item.issue == Issue::None;
+      const bool allowed = item.restriction.empty();
       const auto panel = model.panelState();
       QVERIFY2(panel.protectEnabled == allowed, item.name);
       QVERIFY2(panel.unprotectEnabled == allowed, item.name);
@@ -584,20 +714,46 @@ class OverlayMaintenanceViewModelTests final : public QObject {
       QVERIFY2(panel.protectReason.isEmpty() == allowed, item.name);
       QVERIFY2(panel.unprotectReason.isEmpty() == allowed, item.name);
       for (const bool protect : {false, true}) {
-        QVERIFY2(model.editor()->allVolumesProtectionRestriction(protect).issue == item.issue, item.name);
+        QVERIFY2(model.editor()->allVolumesProtectionRestriction(protect) == item.restriction, item.name);
         QVERIFY2(model.stageAllVolumesProtection(protect) == allowed, item.name);
         QVERIFY2(model.hasPendingChanges() == allowed, item.name);
         model.discardDraft();
       }
       QCOMPARE(actions->writes.load(), 0);
     }
+    // WMI-only host (OverlayFlags unsupported) on active protected system volume blocks
+    // bulk protection edits with ConfigurationPersistenceUnverifiable instead of allowing volatile writes.
+    {
+      auto actions = std::make_shared<MemoryMaintenance>();
+      auto& state = actions->state;
+      state.policy.current.filterEnabled.setValue(true);
+      state.systemVolumeProtected = true;
+      state.policy.current.flags = app::PolicyObservation<app::OverlayFlags>::unsupported();
+      state.runtime.hormEnabled = false;
+      state.runtime.romDisposition = 0;
+      state.runtime.fullCommit = false;
+      state.bulkProtection.protectAll.satisfied = state.bulkProtection.unprotectAll.satisfied = false;
+      presentation::OverlayMaintenanceViewModel model(actions);
+      model.setInteractionContext(true, false);
+      model.reconcileAppliedDraft({}, state);
+      const auto panel = model.panelState();
+      QVERIFY(!panel.protectEnabled);
+      QVERIFY(!panel.unprotectEnabled);
+      QVERIFY(panel.protectReason.contains(QStringLiteral("Read-Only Media mode cannot be verified")));
+      for (const bool protect : {false, true}) {
+        QCOMPARE(model.editor()->allVolumesProtectionRestriction(protect), Restriction{EditIssue::ConfigurationPersistenceUnverifiable});
+        QVERIFY(!model.stageAllVolumesProtection(protect));
+      }
+      QCOMPARE(actions->writes.load(), 0);
+    }
   }
   void bulkProtectionIsOneReversibleDraftAndDoesNotChangeCurrentReadiness() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.currentFlags = actions->state.nextFlags = app::OverlayFlags{0};
-    actions->state.allVolumesProtected = false;
-    actions->state.allVolumesNextProtected = false;
-    actions->state.allVolumesNextUnprotected = false;
+    actions->state.policy.next.flags.setValue(app::OverlayFlags{0});
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
+    actions->state.horm.allVolumesProtected = false;
+    actions->state.bulkProtection.protectAll.satisfied = false;
+    actions->state.bulkProtection.unprotectAll.satisfied = false;
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -616,19 +772,20 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QTRY_VERIFY(!model.busy());
     QVERIFY(model.draft().allVolumesProtected.has_value());
     auto observed = actions->state;
-    observed.allVolumesNextProtected = true;
-    observed.allVolumesNextUnprotected = false;
+    observed.bulkProtection.protectAll.satisfied = true;
+    observed.bulkProtection.unprotectAll.satisfied = false;
     model.reconcileAppliedDraft({.allVolumesProtected = true}, observed);
     QVERIFY(!model.hasPendingChanges());
     QVERIFY(!model.canSetHorm(true));
-    QCOMPARE(model.snapshot().allVolumesProtected, std::optional<bool>{false});
+    QCOMPARE(model.snapshot().horm.allVolumesProtected, std::optional<bool>{false});
     QCOMPARE(actions->writes.load(), 0);
   }
   void aConfirmedBulkReceiptMayHaveLaterPerVolumeExceptions() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.currentFlags = actions->state.nextFlags = app::OverlayFlags{0};
-    actions->state.allVolumesNextProtected = false;
-    actions->state.allVolumesNextUnprotected = false;
+    actions->state.policy.next.flags.setValue(app::OverlayFlags{0});
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
+    actions->state.bulkProtection.protectAll.satisfied = false;
+    actions->state.bulkProtection.unprotectAll.satisfied = false;
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -637,14 +794,15 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     model.reconcileAppliedDraft({.allVolumesProtected = false}, actions->state);
     QVERIFY(!model.hasPendingChanges());
     auto observed = actions->state;
-    observed.allVolumesNextUnprotected = true;
+    observed.bulkProtection.unprotectAll.satisfied = true;
     model.reconcileAppliedDraft({.allVolumesProtected = false}, observed);
     QVERIFY(!model.hasPendingChanges());
     QCOMPARE(actions->writes.load(), 0);
   }
   void anEarlierReadCannotOverwriteAppliedReadback() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.currentFlags = actions->state.nextFlags = app::OverlayFlags{0};
+    actions->state.policy.next.flags.setValue(app::OverlayFlags{0});
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -654,14 +812,14 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     model.refresh();
     QTRY_COMPARE(gate->started.load(), 1);
     auto observed = actions->state;
-    observed.allVolumesNextProtected = true;
-    observed.allVolumesNextUnprotected = false;
+    observed.bulkProtection.protectAll.satisfied = true;
+    observed.bulkProtection.unprotectAll.satisfied = false;
     model.reconcileAppliedDraft({.allVolumesProtected = true}, observed);
     QVERIFY(!model.busy());
     gate->release();
     QTRY_COMPARE(gate->finished.load(), 1);
     QTest::qWait(30);
-    QCOMPARE(model.snapshot().allVolumesNextProtected, std::optional<bool>{true});
+    QCOMPARE(model.snapshot().bulkProtection.protectAll.satisfied, std::optional<bool>{true});
     QVERIFY(!model.hasPendingChanges());
   }
   void hibernationReasonsDistinguishFullAndReducedFiles() {
@@ -669,8 +827,8 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     const auto verify = [&](app::OverlayHibernationCapabilities capabilities, const QString& expected) {
-      actions->state.hibernationCapabilities = capabilities;
-      actions->state.hibernationAvailable = capabilities.available();
+      actions->state.horm.hibernationCapabilities = capabilities;
+      actions->state.horm.hibernationAvailable = capabilities.available();
       model.refresh();
       QTRY_VERIFY(!model.busy());
       QCOMPARE(model.hibernationStateText(), expected);
@@ -692,7 +850,7 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(model.stageFullCommit());
     QCOMPARE(pending.size(), 1);
     QCOMPARE(model.pendingCount(), std::size_t{1});
-    QCOMPARE(model.snapshot().overlayCommit, std::optional<bool>{false});
+    QCOMPARE(model.snapshot().runtime.fullCommit, std::optional<bool>{false});
     QCOMPARE(model.fullCommitLabel(), QStringLiteral("Full volume commit (pending apply)"));
     QCOMPARE(actions->writes.load(), 0);
     model.refresh();
@@ -704,7 +862,7 @@ class OverlayMaintenanceViewModelTests final : public QObject {
 
     // A returned task can leave a mode enabled until restart; the bit is not progress.
     auto observed = actions->state;
-    observed.overlayCommit = true;
+    observed.runtime.fullCommit = true;
     model.reconcileAppliedDraft({.fullCommit = true}, observed);
     QVERIFY(!model.hasPendingChanges());
     QVERIFY(!model.busy());
@@ -717,14 +875,14 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(!model.stageFullCommit());
     model.refresh();
     QTRY_VERIFY(!model.busy());
-    QCOMPARE(model.snapshot().overlayCommit, std::optional<bool>{true});
+    QCOMPARE(model.snapshot().runtime.fullCommit, std::optional<bool>{true});
     QCOMPARE(model.fullCommitLabel(), QStringLiteral("Full volume commit mode (enabled until restart)"));
     QVERIFY(model.runtimeNotice());
     QCOMPARE(actions->writes.load(), 0);
   }
   void unknownHormAndPrerequisitesPreventStagingUntilVerified() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.hormEnabled.reset();
+    actions->state.runtime.hormEnabled.reset();
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -732,15 +890,15 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(!model.canSetHorm(true));
     QVERIFY(!model.stageHorm(true));
     QVERIFY(!model.canFullCommit());
-    actions->state.hormEnabled = false;
-    actions->state.currentFlags.reset();
-    actions->state.currentOverlayType.reset();
+    actions->state.runtime.hormEnabled = false;
+    actions->state.policy.current.flags.setValue({});
+    actions->state.policy.current.overlayType.setValue({});
     model.refresh();
     QTRY_VERIFY(!model.busy());
     QVERIFY(!model.canSetHorm(true));
     QVERIFY(!model.stageHorm(true));
-    actions->state.currentFlags = app::OverlayFlags{4};
-    actions->state.currentOverlayType = 0;
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{4});
+    actions->state.policy.current.overlayType.setValue(0);
     model.refresh();
     QTRY_VERIFY(!model.busy());
     QVERIFY(model.canSetHorm(true));
@@ -755,7 +913,7 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(!model.hasPendingChanges());
     QVERIFY(model.stageHorm(true));
     auto observed = actions->state;
-    observed.hormEnabled = true;
+    observed.runtime.hormEnabled = true;
     model.reconcileAppliedDraft({.hormEnabled = true}, observed);
     QVERIFY(model.hormActive());
     QVERIFY(!model.hasPendingChanges());
@@ -763,13 +921,13 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   }
   void disablingHormRemainsPendingAndDoesNotReleaseTheCurrentLock() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.hormEnabled = true;
-    actions->state.filterEnabled = false;
-    actions->state.currentOverlayType = 1;
-    actions->state.currentFlags = app::OverlayFlags{0};
-    actions->state.hibernationAvailable = false;
-    actions->state.allVolumesProtected = false;
-    actions->state.romDisposition.reset();
+    actions->state.runtime.hormEnabled = true;
+    actions->state.policy.current.filterEnabled.setValue(false);
+    actions->state.policy.current.overlayType.setValue(1);
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
+    actions->state.horm.hibernationAvailable = false;
+    actions->state.horm.allVolumesProtected = false;
+    actions->state.runtime.romDisposition.reset();
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -781,15 +939,15 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QCOMPARE(model.draft().hormEnabled, std::optional<bool>{false});
     QCOMPARE(actions->writes.load(), 0);
     auto observed = actions->state;
-    observed.hormEnabled = false;
+    observed.runtime.hormEnabled = false;
     model.reconcileAppliedDraft({.hormEnabled = false}, observed);
     QVERIFY(!model.hormActive());
     QVERIFY(model.restartRequired());
     QVERIFY(!model.hasPendingChanges());
     actions->state = observed;
-    actions->state.filterEnabled = true;
-    actions->state.currentOverlayType = 0;
-    actions->state.currentFlags = app::OverlayFlags{4};
+    actions->state.policy.current.filterEnabled.setValue(true);
+    actions->state.policy.current.overlayType.setValue(0);
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{4});
     model.refresh();
     QTRY_VERIFY(!model.busy());
     QVERIFY(!model.canFullCommit());
@@ -819,7 +977,7 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(!model.hasPendingChanges());
     model.replaceDraft(saved);
     QVERIFY(model.draft() == saved);
-    QCOMPARE(model.snapshot().overlayCommit, std::optional<bool>{false});
+    QCOMPARE(model.snapshot().runtime.fullCommit, std::optional<bool>{false});
     QVERIFY(!model.hormActive());
     QCOMPARE(actions->writes.load(), 0);
   }
@@ -833,7 +991,7 @@ class OverlayMaintenanceViewModelTests final : public QObject {
       QTest::newRow(qPrintable(QStringLiteral("condition-%1-not-ready").arg(condition)))
           << condition << false << incompatible[static_cast<std::size_t>(condition)];
     }
-    for (const quint32 disposition : {quint32{2}, quint32{3}, quint32{4}, quint32{0x80000000}})
+    for (const quint32 disposition : {quint32{2}, quint32{3}, quint32{8}, quint32{0x80000000}})
       QTest::newRow(qPrintable(QStringLiteral("nonidle-disposition-%1").arg(disposition))) << 5 << false << disposition;
   }
   void enableRequiresEveryReadOnlyPrerequisiteKnownAndReady() {
@@ -844,27 +1002,27 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     const auto ready = actions->state;
     switch (condition) {
       case 0:
-        actions->state.filterEnabled = unknown ? std::nullopt : std::optional<bool>{value != 0};
+        actions->state.policy.current.filterEnabled.setValue(unknown ? std::nullopt : std::optional<bool>{value != 0});
         break;
       case 1:
-        actions->state.currentOverlayType = unknown ? std::nullopt : std::optional<std::int64_t>{value};
+        actions->state.policy.current.overlayType.setValue(unknown ? std::nullopt : std::optional<std::int64_t>{value});
         break;
       case 2:
-        actions->state.currentFlags = unknown ? std::nullopt : std::optional<app::OverlayFlags>{app::OverlayFlags{value}};
+        actions->state.policy.current.flags.setValue(unknown ? std::nullopt : std::optional<app::OverlayFlags>{app::OverlayFlags{value}});
         break;
       case 3:
-        actions->state.hibernationAvailable = unknown ? std::nullopt : std::optional<bool>{value != 0};
+        actions->state.horm.hibernationAvailable = unknown ? std::nullopt : std::optional<bool>{value != 0};
         break;
       case 4:
-        actions->state.allVolumesProtected = unknown ? std::nullopt : std::optional<bool>{value != 0};
+        actions->state.horm.allVolumesProtected = unknown ? std::nullopt : std::optional<bool>{value != 0};
         break;
       case 5:
-        actions->state.romDisposition = unknown ? std::nullopt : std::optional<std::uint32_t>{value};
+        actions->state.runtime.romDisposition = unknown ? std::nullopt : std::optional<std::uint32_t>{value};
         break;
     }
     // False only excludes Full Commit's bit. Dispositions1/2/3 and opaque
     // nonzero bits still prohibit preparation for HORM.
-    QCOMPARE(actions->state.overlayCommit, std::optional<bool>{false});
+    QCOMPARE(actions->state.runtime.fullCommit, std::optional<bool>{false});
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -884,12 +1042,11 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   }
   void selectingTheSameStorageHostRemainsAnExplicitIntentUntilConfirmedReadback() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.filterEnabled = false;
-    actions->state.nextOverlayType = 1;
-    actions->state.maximumOverlaySize = 0;  // Can be corrected in the combined draft.
-    actions->state.volumesReadable = true;
-    actions->state.volumes = {{QStringLiteral("host-a"), QStringLiteral("C:"), {}, 0, true, 1, 1},
-                              {QStringLiteral("host-b"), QStringLiteral("D:"), {}, 0, true, 0, 0}};
+    actions->state.policy.current.filterEnabled.setValue(false);
+    actions->state.policy.next.overlayType.setValue(1);
+    actions->state.storage.maximumOverlaySize = 0;  // Can be corrected in the combined draft.
+    actions->state.storage.volumes = std::vector<app::OverlaySwapVolume>{{QStringLiteral("host-a"), QStringLiteral("C:"), {}, 0, true, 1, 1},
+                                                                         {QStringLiteral("host-b"), QStringLiteral("D:"), {}, 0, true, 0, 0}};
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -903,14 +1060,22 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     auto observed = actions->state;
     model.reconcileAppliedDraft({}, observed);  // An unrelated receipt cannot clear this intent.
     QVERIFY(model.draft().storageVolume.has_value());
-    observed.nextOverlayType = 0;
+    observed.policy.next.overlayType.setValue(0);
     model.reconcileAppliedDraft({.storageVolume = QStringLiteral("host-a")}, observed);
     QVERIFY(model.draft().storageVolume.has_value());
-    observed.nextOverlayType = 1;
-    observed.volumes[0].nextMarker = 0;
+    observed.policy.next.overlayType.setValue(1);
+    (*observed.storage.volumes)[0].nextMarker = 0;
     model.reconcileAppliedDraft({.storageVolume = QStringLiteral("host-a")}, observed);
     QVERIFY(model.draft().storageVolume.has_value());
-    observed.volumes[0].nextMarker = 1;
+    // Dual non-zero storage markers violate exclusive-host verification and must not confirm the draft.
+    (*observed.storage.volumes)[0].nextMarker = 1;
+    (*observed.storage.volumes)[1].currentMarker = 1;
+    (*observed.storage.volumes)[1].nextMarker = 1;
+    model.reconcileAppliedDraft({.storageVolume = QStringLiteral("host-a")}, observed);
+    QVERIFY(model.draft().storageVolume.has_value());
+    QVERIFY(!model.swapRestartRequired());
+    (*observed.storage.volumes)[1].currentMarker = 0;
+    (*observed.storage.volumes)[1].nextMarker = 0;
     model.reconcileAppliedDraft({.storageVolume = QStringLiteral("host-a")}, observed);
     QVERIFY(!model.hasPendingChanges());
     QVERIFY(model.swapRestartRequired());
@@ -918,11 +1083,10 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   }
   void confirmationDoesNotDiscardANewerStorageIntent() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.filterEnabled = false;
-    actions->state.nextOverlayType = 1;
-    actions->state.volumesReadable = true;
-    actions->state.volumes = {{QStringLiteral("host-a"), QStringLiteral("C:"), {}, 0, true, 0, 0},
-                              {QStringLiteral("host-b"), QStringLiteral("D:"), {}, 0, true, 0, 0}};
+    actions->state.policy.current.filterEnabled.setValue(false);
+    actions->state.policy.next.overlayType.setValue(1);
+    actions->state.storage.volumes = std::vector<app::OverlaySwapVolume>{{QStringLiteral("host-a"), QStringLiteral("C:"), {}, 0, true, 0, 0},
+                                                                         {QStringLiteral("host-b"), QStringLiteral("D:"), {}, 0, true, 0, 0}};
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -930,7 +1094,7 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(model.stageStorageLocation(QStringLiteral("host-a")));
     QVERIFY(model.stageStorageLocation(QStringLiteral("host-b")));
     auto observed = actions->state;
-    observed.volumes[0].nextMarker = 1;
+    (*observed.storage.volumes)[0].nextMarker = 1;
     model.reconcileAppliedDraft({.storageVolume = QStringLiteral("host-a")}, observed);
     QCOMPARE(model.draft().storageVolume, std::optional<QString>{QStringLiteral("host-b")});
     model.discardDraft();
@@ -944,12 +1108,11 @@ class OverlayMaintenanceViewModelTests final : public QObject {
   void failedWorkflowReadbackDoesNotClearDraftOnRefresh() {
     QFETCH(bool, horm);
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.hormEnabled = horm;
+    actions->state.runtime.hormEnabled = horm;
     if (!horm) {
-      actions->state.filterEnabled = false;
-      actions->state.nextOverlayType = 0;
-      actions->state.volumesReadable = true;
-      actions->state.volumes = {{QStringLiteral("host-a"), QStringLiteral("D:"), {}, 0, true, 0, 0}};
+      actions->state.policy.current.filterEnabled.setValue(false);
+      actions->state.policy.next.overlayType.setValue(0);
+      actions->state.storage.volumes = std::vector<app::OverlaySwapVolume>{{QStringLiteral("host-a"), QStringLiteral("D:"), {}, 0, true, 0, 0}};
     }
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
@@ -959,14 +1122,14 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     const auto requested = model.draft();
     auto observed = actions->state;
     if (horm)
-      observed.hormEnabled = false;
+      observed.runtime.hormEnabled = false;
     else {
-      observed.nextOverlayType = 1;
-      observed.volumes.front().nextMarker = 1;
+      observed.policy.next.overlayType.setValue(1);
+      observed.storage.volumes->front().nextMarker = 1;
     }
-    const app::OverlayMaintenanceResult failed{observed, QStringLiteral("Workflow failed after dispatch"),
-                                               app::OperationFailure{app::OperationFailureKind::Failed, app::WriteEffect::Uncertain, {}},
-                                               app::WriteEffect::Uncertain, false};
+    const auto failed = app::OverlayMaintenanceResult::failed(
+        observed, {app::OperationFailure{app::OperationFailureKind::Failed, app::WriteEffect::Uncertain, {}}, std::nullopt,
+                   QStringLiteral("Workflow failed after dispatch")});
     QVERIFY(!failed.succeeded());
     // MainWindow passes only successful operation intents as confirmed. A
     // failed step can still supply its matching, diagnostically useful state.
@@ -985,23 +1148,62 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(!model.hasPendingChanges());
   }
   void observingStartedFullCommitStillRemovesItsDraftAndPreventsRepeats() {
-    auto actions = std::make_shared<MemoryMaintenance>();
-    presentation::OverlayMaintenanceViewModel model(actions);
-    model.setInteractionContext(true, false);
-    model.refresh();
-    QTRY_VERIFY(!model.busy());
-    QVERIFY(model.stageFullCommit());
-    actions->state.overlayCommit = true;
-    model.refresh();
-    QTRY_VERIFY(!model.busy());
-    QVERIFY(!model.draft().fullCommit);
-    QVERIFY(!model.canFullCommit());
-    QVERIFY(!model.stageFullCommit());
-    QCOMPARE(actions->writes.load(), 0);
+    for (const bool viaDispositionBit : {false, true}) {
+      auto actions = std::make_shared<MemoryMaintenance>();
+      presentation::OverlayMaintenanceViewModel model(actions);
+      model.setInteractionContext(true, false);
+      model.refresh();
+      QTRY_VERIFY(!model.busy());
+      QVERIFY(model.stageFullCommit());
+      if (viaDispositionBit) {
+        actions->state.runtime.fullCommit.reset();
+        actions->state.runtime.romDisposition = core::RomDispositionFlags::FullCommit;
+      } else {
+        actions->state.runtime.fullCommit = true;
+      }
+      model.refresh();
+      QTRY_VERIFY(!model.busy());
+      QVERIFY(!model.draft().fullCommit);
+      QVERIFY(!model.canFullCommit());
+      QVERIFY(!model.stageFullCommit());
+      QVERIFY(!model.canSetHorm(true));
+      QVERIFY(!model.fullCommitDialogState().submitVisible);
+      // Full Commit cannot be undone without restart: a later idle read keeps the session latch.
+      actions->state.runtime.fullCommit = false;
+      actions->state.runtime.romDisposition = 0;
+      model.refresh();
+      QTRY_VERIFY(!model.busy());
+      QVERIFY(!model.canFullCommit());
+      QVERIFY(!model.canSetHorm(true));
+      QCOMPARE(actions->writes.load(), 0);
+    }
+    // On hosts where FullCommit is proven Unsupported (e.g. WMI-only), fullCommitDialogState
+    // must NOT treat nullopt runtime.fullCommit as a transient reread condition.
+    {
+      auto actions = std::make_shared<MemoryMaintenance>();
+      actions->state.capabilities.fullCommit.support = app::OverlayMaintenanceSupport::Unsupported;
+      actions->state.runtime.fullCommit.reset();
+      presentation::OverlayMaintenanceViewModel model(actions);
+      model.setInteractionContext(true, false);
+      model.refresh();
+      QTRY_VERIFY(!model.busy());
+      const auto dialog = model.fullCommitDialogState();
+      QVERIFY(!dialog.submitEnabled);
+      QCOMPARE(dialog.submitLabel, QStringLiteral("Add to draft"));
+      QVERIFY(dialog.feedbackVisible);
+
+      // When observation itself fails on an Unsupported host, reread remains enabled.
+      actions->state.readError = QStringLiteral("Observation failed");
+      model.refresh();
+      QTRY_VERIFY(!model.busy());
+      const auto failedDialog = model.fullCommitDialogState();
+      QVERIFY(failedDialog.submitEnabled);
+      QCOMPARE(failedDialog.submitLabel, QStringLiteral("Read state again"));
+    }
   }
   void nextRomDoesNotBecomeCurrentRom() {
     auto actions = std::make_shared<MemoryMaintenance>();
-    actions->state.currentFlags = app::OverlayFlags{0};
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
     presentation::OverlayMaintenanceViewModel model(actions);
     model.setInteractionContext(true, false);
     model.refresh();
@@ -1009,6 +1211,105 @@ class OverlayMaintenanceViewModelTests final : public QObject {
     QVERIFY(!model.currentRomLoaded());
     QVERIFY(!model.stageFullCommit());
     QCOMPARE(actions->writes.load(), 0);
+  }
+  void submitHormDraftStagesHormWhenObservedProtectionAlreadySatisfied() {
+    auto actions = std::make_shared<MemoryMaintenance>();
+    actions->state.policy.current.filterEnabled.setValue(true);
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{4});
+    actions->state.policy.next.flags.setValue(app::OverlayFlags{4});
+    actions->state.systemVolumeProtected = false;
+    actions->state.runtime.hormEnabled = false;
+    actions->state.horm.hibernationAvailable = true;
+    actions->state.horm.allVolumesProtected = true;
+    actions->state.bulkProtection.protectAll.satisfied = true;
+    actions->state.bulkProtection.protectAll.targetVolumes = std::vector<QString>{QStringLiteral("11111111-1111-1111-1111-111111111111")};
+    auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
+    source->setInteractionContext(true, false);
+    source->refresh();
+    QTRY_VERIFY(!source->busy());
+    const auto dialog = presentation::OverlayMaintenanceViewModel::editDraft(source);
+    // Stage allVolumesProtected even though observed allVolumesProtected is already true.
+    QVERIFY(dialog->stageAllVolumesProtection(true));
+    const auto state = dialog->hormDialogState();
+    QVERIFY(!state.protectionVisible);
+    QCOMPARE(state.dialog.submitLabel, QStringLiteral("Add to draft"));
+    QVERIFY(state.dialog.submitEnabled);
+    QVERIFY(dialog->submitHormDraft());
+    QCOMPARE(source->draft().hormEnabled, std::optional<bool>{true});
+    QCOMPARE(actions->writes.load(), 0);
+  }
+  void refreshingExistingSnapshotKeepsObservedPanelAndDialogStateVisible() {
+    auto actions = std::make_shared<MemoryMaintenance>();
+    actions->state.policy.current.filterEnabled.setValue(true);
+    actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
+    actions->state.policy.next.flags.setValue(app::OverlayFlags{0});
+    actions->state.horm.allVolumesProtected = false;
+    actions->state.bulkProtection.protectAll.satisfied = false;
+    actions->state.bulkProtection.unprotectAll.satisfied = false;
+    actions->state.storage.volumes = std::vector<app::OverlaySwapVolume>{{QStringLiteral("volume-c"), QStringLiteral("C:"), {}, 0, true, 0, 0}};
+    actions->state.horm.blockedVolumes = {{QStringLiteral("11111111-1111-1111-1111-111111111111"), QStringLiteral("D:")}};
+    actions->gate = std::make_shared<test::WorkerGate>();
+    const auto release = qScopeGuard([gate = actions->gate] { gate->release(); });
+    auto source = std::make_shared<presentation::OverlayMaintenanceViewModel>(actions);
+    source->setInteractionContext(true, false);
+    // Cold refresh without any snapshot shows loading placeholders everywhere.
+    source->refresh();
+    QTRY_COMPARE(actions->gate->started.load(), 1);
+    QVERIFY(source->busy() && !source->hasSnapshot() && !source->hasObservedDetails());
+    QCOMPARE(source->panelState().storageStatus, QCoreApplication::translate("uwf", "Reading state…"));
+    QCOMPARE(source->panelState().protectionStatus, QCoreApplication::translate("uwf", "Reading state…"));
+    // Adopted published state without detailed host observation shows real published
+    // panel summaries, while child maintenance dialogs keep their loading presentation
+    // until the first full observation completes.
+    source->adoptPublishedState();
+    QVERIFY(source->hasSnapshot() && !source->hasObservedDetails());
+    QVERIFY(source->panelState().storageStatus != QCoreApplication::translate("uwf", "Reading state…"));
+    const auto coldHorm = source->hormDialogState();
+    QVERIFY(coldHorm.dialog.activityVisible);
+    QVERIFY(!coldHorm.dialog.feedbackVisible);
+    QVERIFY(!coldHorm.blockersVisible);
+    QVERIFY(!coldHorm.protectionVisible);
+    QCOMPARE(coldHorm.dialog.submitLabel, QCoreApplication::translate("uwf", "Processing…"));
+    const auto coldStorage = source->storageDialogState();
+    QVERIFY(coldStorage.dialog.activityVisible);
+    QVERIFY(!coldStorage.dialog.feedbackVisible);
+    actions->gate->release();
+    QTRY_VERIFY(!source->busy() && source->hasSnapshot() && source->hasObservedDetails());
+    const auto steadyPanel = source->panelState();
+    const auto steadyStorage = source->storageDialogState();
+    const auto steadyHorm = source->hormDialogState();
+    QVERIFY(!steadyStorage.dialog.feedback.isEmpty());
+    QVERIFY(steadyHorm.blockersVisible && steadyHorm.protectionVisible);
+    // Subsequent refresh keeps observed text, layout, and button labels steady while disabling actions.
+    actions->gate = std::make_shared<test::WorkerGate>();
+    const auto releaseSecond = qScopeGuard([gate = actions->gate] { gate->release(); });
+    const auto child = presentation::OverlayMaintenanceViewModel::editDraft(source);
+    child->refresh();
+    QTRY_COMPARE(actions->gate->started.load(), 1);
+    QVERIFY(source->busy() && source->hasSnapshot() && source->hasObservedDetails());
+    const auto refreshingPanel = source->panelState();
+    QCOMPARE(refreshingPanel.storageStatus, steadyPanel.storageStatus);
+    QCOMPARE(refreshingPanel.hormStatus, steadyPanel.hormStatus);
+    QCOMPARE(refreshingPanel.protectionStatus, steadyPanel.protectionStatus);
+    QVERIFY(!refreshingPanel.manageProtectionEnabled);
+    const auto refreshingStorage = child->storageDialogState();
+    QVERIFY(!refreshingStorage.dialog.activityVisible);
+    QVERIFY(refreshingStorage.dialog.feedbackVisible);
+    QCOMPARE(refreshingStorage.dialog.feedback, steadyStorage.dialog.feedback);
+    QCOMPARE(refreshingStorage.dialog.submitLabel, steadyStorage.dialog.submitLabel);
+    QVERIFY(!refreshingStorage.dialog.submitEnabled);
+    QVERIFY(!refreshingStorage.selectionEnabled);
+    const auto refreshingHorm = child->hormDialogState();
+    QVERIFY(!refreshingHorm.dialog.activityVisible);
+    QVERIFY(refreshingHorm.dialog.feedbackVisible);
+    QCOMPARE(refreshingHorm.dialog.feedback, steadyHorm.dialog.feedback);
+    QCOMPARE(refreshingHorm.dialog.submitLabel, steadyHorm.dialog.submitLabel);
+    QVERIFY(refreshingHorm.blockersVisible);
+    QVERIFY(refreshingHorm.protectionVisible);
+    QVERIFY(!refreshingHorm.protectEnabled);
+    QVERIFY(!refreshingHorm.dialog.submitEnabled);
+    actions->gate->release();
+    QTRY_VERIFY(!source->busy());
   }
 };
 }  // namespace

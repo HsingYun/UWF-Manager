@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include <QScopeGuard>
+#include <QSignalSpy>
 #include <QTest>
 #include <QTranslator>
 #include <algorithm>
@@ -16,35 +17,40 @@
 #include "application/configuration/editing/ConfigurationEditSession.h"
 #include "application/configuration/exclusions/ExclusionEditor.h"
 #include "application/configuration/execution/ConfigurationExecutor.h"
-#include "application/configuration/overlay/OverlayPolicyConstraints.h"
+#include "application/overlay/policy/OverlayPolicyConstraints.h"
 #include "application/configuration/volumes/VolumeConfigurationEditor.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "application/uwf/adapters/UwfConfigurationRepository.h"
 #include "application/uwf/adapters/UwfReadState.h"
 #include "cases/presentation/viewmodels/common/ViewModelStateFixture.h"
 #include "presentation/viewmodels/configuration/ApplyPlanViewModel.h"
 #include "presentation/viewmodels/configuration/OverlayAdvancedViewModel.h"
 #include "simulation/app/ConfigurationState.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 
 namespace {
 using namespace uwf;
 using namespace uwf::test::viewmodels;
 
+void verifyExport(presentation::ApplyPlanViewModel& model, const QString& path, bool expectedSuccess,
+                  presentation::ApplyPlanViewModel::ScriptScope scope = presentation::ApplyPlanViewModel::ScriptScope::PendingChanges) {
+  QSignalSpy finished(&model, &presentation::ApplyPlanViewModel::exportFinished);
+  model.exportFile(path, scope);
+  QTRY_COMPARE(finished.size(), 1);
+  QCOMPARE(finished.front().at(0).toString(), path);
+  QCOMPARE(finished.front().last().toString().isEmpty(), expectedSuccess);
+}
+
 class FakeConfigurationActions final : public app::ConfigurationActions {
  public:
   app::ConfigurationApplyResult result;
-  std::optional<core::UwfSnapshot> observedSnapshot;
   std::optional<app::ConfigurationPlan> observedPlan;
   int calls = 0;
-  ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot& snapshot) override {
-    ++calls;
-    observedSnapshot = snapshot;
-    return [value = result] { return value; };
-  }
   ApplyOperation prepareApply(const app::ConfigurationPlan& plan) override {
+    ++calls;
     observedPlan = plan;
-    return prepareApply(plan.changes, plan.snapshot);
+    return [value = result] { return value; };
   }
 };
 class ConfigurationReviewViewModelTests final : public QObject {
@@ -52,6 +58,43 @@ class ConfigurationReviewViewModelTests final : public QObject {
  private slots:
   void activationTextReflectsDynamicThresholdsAndMixedPlans_data();
   void activationTextReflectsDynamicThresholdsAndMixedPlans();
+  void multiplePlanWarningsArePreservedWithoutOverwriting() {
+    app::ConfigurationPlan plan;
+    plan.snapshot = snapshot();
+    plan.snapshot.current.filter.enabled = true;
+    plan.snapshot.next.overlay.type = core::OverlayType::Disk;
+    plan.changes.setOverlay.type = core::OverlayType::RAM;
+    plan.maintenance.storageVolume = QString::fromLatin1(uwf::simulation::application::fixtureVolumeDName);
+    const auto actions = std::make_shared<FakeConfigurationActions>();
+    presentation::ApplyPlanViewModel model(plan, actions);
+    QVERIFY(!model.canApply());
+    const QStringList lines = model.warning().split(u'\n', Qt::SkipEmptyParts);
+    QVERIFY2(lines.size() >= 2, qPrintable(model.warning()));
+    QVERIFY(model.warning().contains(QStringLiteral("Disable UWF and restart before changing the overlay type or maximum capacity.")));
+  }
+  void partialNextVolumeInventoryBlocksTargetExportWithExactReason() {
+    app::ConfigurationPlan plan;
+    plan.snapshot = snapshot();
+    plan.snapshot.current.filter.enabled = false;
+    plan.snapshot.next.filter.enabled = true;
+    plan.snapshot.next.volumeInventoryComplete = false;
+    plan.changes.setFilterEnabled = false;
+    int exports = 0;
+    presentation::ApplyPlanViewModel model(plan, std::make_shared<FakeConfigurationActions>(), [&](const QString&, const QString&) {
+      ++exports;
+      return app::TextFileWriteResult{};
+    });
+    using Scope = presentation::ApplyPlanViewModel::ScriptScope;
+    QVERIFY(model.canExport(Scope::PendingChanges));
+    QVERIFY(model.exportRestrictionText(Scope::PendingChanges).isEmpty());
+    QVERIFY(!model.canExport(Scope::NextConfiguration));
+    QVERIFY(model.exportCommands(Scope::NextConfiguration).empty());
+    const auto expected = QStringLiteral("The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.");
+    QCOMPARE(model.exportRestrictionText(Scope::NextConfiguration), expected);
+    QVERIFY(model.targetCommandsText().contains(expected));
+    verifyExport(model, QStringLiteral("blocked.cmd"), false, Scope::NextConfiguration);
+    QCOMPARE(exports, 0);
+  }
   void storageReviewUsesTheSharedOverlayTypeTranslation() {
     class DiskTranslation final : public QTranslator {
      public:
@@ -184,11 +227,13 @@ void ConfigurationReviewViewModelTests::storageReviewShowsItsFinalTypeAndFlagEff
   plan.snapshot.current.overlay.maximumSizeMb = plan.snapshot.next.overlay.maximumSizeMb = 2048;
   plan.maintenance.storageVolume = QString::fromLatin1(uwf::simulation::application::fixtureVolumeDName);
   auto& observed = plan.maintenanceSnapshot.emplace();
-  observed.filterEnabled = false;
-  observed.currentOverlayType = observed.nextOverlayType = initialType;
-  observed.maximumOverlaySize = 2048;
-  observed.currentFlags = observed.nextFlags = app::OverlayFlags{initialFlags};
-  observed.volumes.push_back({*plan.maintenance.storageVolume, QStringLiteral("D:"), {}, 0, true, {}, {}});
+  plan.policySnapshot.current.filterEnabled.setValue(false);
+  plan.policySnapshot.next.overlayType.setValue(initialType);
+  plan.policySnapshot.current.overlayType.setValue(initialType);
+  observed.storage.maximumOverlaySize = 2048;
+  plan.policySnapshot.next.flags.setValue(app::OverlayFlags{initialFlags});
+  plan.policySnapshot.current.flags.setValue(app::OverlayFlags{initialFlags});
+  observed.storage.volumes = std::vector<app::OverlaySwapVolume>{{*plan.maintenance.storageVolume, QStringLiteral("D:"), {}, 0, true, {}, {}}};
   if (requestedPersistent >= 0) plan.overlayPolicy.persistent = requestedPersistent != 0;
   if (requestedPassthrough >= 0) plan.overlayPolicy.passthrough = requestedPassthrough != 0;
   if (explicitDisk) plan.changes.setOverlay.type = core::OverlayType::Disk;
@@ -236,12 +281,16 @@ void ConfigurationReviewViewModelTests::storageReviewDoesNotInventUnobservedFlag
   plan.snapshot.current.filter.enabled = false;
   plan.snapshot.current.overlay.maximumSizeMb = plan.snapshot.next.overlay.maximumSizeMb = 2048;
   plan.maintenance.storageVolume = QString::fromLatin1(uwf::simulation::application::fixtureVolumeDName);
-  plan.policySnapshot.next.flags.status = app::PolicyObservationStatus::Failed;
-  auto& observed = plan.maintenanceSnapshot.emplace();
-  observed.filterEnabled = false;
-  observed.currentOverlayType = observed.nextOverlayType = 0;
-  observed.maximumOverlaySize = 2048;
-  observed.currentFlags = observed.nextFlags = app::OverlayFlags{3};
+  app::OverlayPolicySnapshot policy;
+  policy.next.flags = app::PolicyObservation<app::OverlayFlags>::failed({});
+  app::OverlayMaintenanceSnapshot observed;
+  observed.policy.current.filterEnabled.setValue(false);
+  observed.policy.next.overlayType.setValue(0);
+  observed.policy.current.overlayType.setValue(0);
+  observed.storage.maximumOverlaySize = 2048;
+  observed.policy.next.flags.setValue(app::OverlayFlags{3});
+  observed.policy.current.flags.setValue(app::OverlayFlags{3});
+  plan.setOverlayObservations(std::move(policy), std::move(observed));
   const auto actions = std::make_shared<FakeConfigurationActions>();
   presentation::ApplyPlanViewModel model(plan, actions);
   QVERIFY(!model.canApply());
@@ -255,6 +304,7 @@ void ConfigurationReviewViewModelTests::storageReviewPreservesSubGiBRamCapacity_
   QTest::addColumn<quint32>("requestedSize");
   QTest::newRow("storage-only-512") << quint32{0};
   QTest::newRow("resize-768-and-storage") << quint32{768};
+  QTest::newRow("resize-1024-and-storage") << quint32{1024};
 }
 void ConfigurationReviewViewModelTests::storageReviewPreservesSubGiBRamCapacity() {
   QFETCH(quint32, requestedSize);
@@ -264,12 +314,15 @@ void ConfigurationReviewViewModelTests::storageReviewPreservesSubGiBRamCapacity(
   plan.snapshot.current.overlay = plan.snapshot.next.overlay = {core::OverlayType::RAM, 512, 128, 256};
   plan.maintenance.storageVolume = QString::fromLatin1(uwf::simulation::application::fixtureVolumeDName);
   auto& observed = plan.maintenanceSnapshot.emplace();
-  observed.filterEnabled = observed.hormEnabled = observed.overlayCommit = false;
-  observed.currentOverlayType = observed.nextOverlayType = 0;
-  observed.maximumOverlaySize = 512;
-  observed.currentFlags = observed.nextFlags = app::OverlayFlags{0};
-  observed.volumesReadable = true;
-  observed.volumes.push_back({*plan.maintenance.storageVolume, QStringLiteral("D:"), {}, 0, true, {}, {}});
+  observed.runtime.fullCommit = false;
+  observed.runtime.hormEnabled = false;
+  plan.policySnapshot.current.filterEnabled.setValue(false);
+  plan.policySnapshot.next.overlayType.setValue(0);
+  plan.policySnapshot.current.overlayType.setValue(0);
+  observed.storage.maximumOverlaySize = 4096;
+  plan.policySnapshot.next.flags.setValue(app::OverlayFlags{0});
+  plan.policySnapshot.current.flags.setValue(app::OverlayFlags{0});
+  observed.storage.volumes = std::vector<app::OverlaySwapVolume>{{*plan.maintenance.storageVolume, QStringLiteral("D:"), {}, 0, true, {}, {}}};
   if (requestedSize) plan.changes.setOverlay.maximumSizeMb = requestedSize;
   const auto target = app::configurationOverlayTarget(plan).overlay;
   QCOMPARE(target.type, core::OverlayType::Disk);
@@ -293,13 +346,20 @@ void ConfigurationReviewViewModelTests::storageReviewPreservesSubGiBRamCapacity(
   const auto capacity = matching(QStringLiteral("Maximum overlay capacity"));
   QCOMPARE(capacity.size(), requestedSize ? qsizetype{1} : qsizetype{0});
   if (requestedSize) {
-    QCOMPARE(capacity.constFirst().before, QStringLiteral("512 MB"));
-    QCOMPARE(capacity.constFirst().after, QStringLiteral("768 MB"));
+    QCOMPARE(capacity.constFirst().before, QStringLiteral("%L1 MB").arg(512));
+    QCOMPARE(capacity.constFirst().after, QStringLiteral("%L1 MB").arg(requestedSize));
     QCOMPARE(capacity.constFirst().description, QStringLiteral("Disk"));
   }
   const auto storage = matching(QStringLiteral("Configure storage location"));
   QCOMPARE(storage.size(), qsizetype{1});
   QCOMPARE(storage.constFirst().after, QStringLiteral("D:"));
+  const auto& script = model.exportCommands(app::ConfigurationScriptScope::NextConfiguration);
+  const auto size = std::ranges::find(script, app::UwfmgrKind::OverlaySetSize, &app::UwfmgrCommand::kind);
+  const auto swap = std::ranges::find(script, app::UwfmgrKind::VolumeCreateSwapfile, &app::UwfmgrCommand::kind);
+  QVERIFY(size != script.end());
+  QVERIFY(swap != script.end());
+  QVERIFY(size < swap);
+  QCOMPARE(size->args.front(), std::to_string(target.maximumSizeMb));
   QCOMPARE(model.snapshot().next.overlay.maximumSizeMb, std::uint32_t{512});
   QCOMPARE(actions->calls, 0);
 }
@@ -357,20 +417,24 @@ void ConfigurationReviewViewModelTests::safeRestartUsesTheLatestRuntimeMode() {
   plan.snapshot = snapshot();
   plan.snapshot.runtime.romDisposition = static_cast<std::uint32_t>(source == 0 ? disposition : disposition == 1 ? 0 : 1);
   plan.snapshot.runtime.fullCommit = false;
-  plan.policySnapshot.current.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{4}};
-  plan.changes.setFilterEnabled = false;
+  plan.policySnapshot.current.flags.setValue(app::OverlayFlags{4});
+  if (requestedHorm != 1) plan.changes.setFilterEnabled = false;
   if (requestedHorm >= 0) plan.maintenance.hormEnabled = requestedHorm != 0;
   app::OverlayMaintenanceSnapshot mode;
-  mode.filterEnabled = true;
-  mode.currentFlags = app::OverlayFlags{4};
-  mode.hormEnabled = horm;
-  mode.romDisposition = static_cast<std::uint32_t>(disposition);
-  mode.overlayCommit = (disposition & 4) != 0;
-  if (source == 2) plan.maintenanceSnapshot = mode;
+  mode.policy.current.filterEnabled.setValue(true);
+  mode.policy.current.flags.setValue(app::OverlayFlags{4});
+  mode.runtime.hormEnabled = horm;
+  mode.runtime.romDisposition = static_cast<std::uint32_t>(disposition);
+  mode.runtime.fullCommit = (disposition & 4) != 0;
+  if (source == 2) plan.setOverlayObservations(plan.policySnapshot, mode);
   auto actions = std::make_shared<FakeConfigurationActions>();
   if (source == 1) actions->result.observedOverlayMaintenance = mode;
-  actions->result.steps.push_back({"Filter", app::ConfigurationStepOutcome::Succeeded, written ? app::WriteEffect::Confirmed : app::WriteEffect::None,
-                                   app::ConfigurationOperation{app::ConfigurationOperationKind::Filter, {}}});
+  actions->result.steps.push_back({requestedHorm == 1 ? "Enable HORM" : "Filter",
+                                   app::ConfigurationStepOutcome::Succeeded,
+                                   written ? app::WriteEffect::Confirmed : app::WriteEffect::None,
+                                   app::ConfigurationOperation{requestedHorm == 1 ? app::ConfigurationOperationKind::Horm
+                                                                                  : app::ConfigurationOperationKind::Filter,
+                                                               {}}});
   if (requestedHorm == 0 && !written)
     actions->result.steps.push_back({"Disable HORM", app::ConfigurationStepOutcome::Failed, app::WriteEffect::None,
                                      app::ConfigurationOperation{app::ConfigurationOperationKind::Horm, {}}});
@@ -404,7 +468,7 @@ void ConfigurationReviewViewModelTests::applyRetryAndReconciliationDoNotReplayWr
   auto actions = std::make_shared<FakeConfigurationActions>();
   core::PendingChanges changes;
   changes.setFilterEnabled = false;
-  presentation::ApplyPlanViewModel model(changes, state, actions);
+  presentation::ApplyPlanViewModel model(app::planConfiguration(changes, state), actions);
   connect(&model, &presentation::ApplyPlanViewModel::applyingChanged, &model, [&] {
     if (model.applying()) model.apply();
   });
@@ -447,19 +511,21 @@ void ConfigurationReviewViewModelTests::reviewUsesApplicationValidationForResetP
   state.current.overlay.maximumSizeMb = state.next.overlay.maximumSizeMb = 2048;
   app::OverlayPolicySnapshot baseline;
   baseline.transportAvailable = true;
-  baseline.current.filterEnabled = {.status = app::PolicyObservationStatus::Available, .value = true};
-  baseline.current.overlayType = baseline.next.overlayType = {.status = app::PolicyObservationStatus::Available, .value = 1};
-  baseline.current.flags = baseline.next.flags = {.status = app::PolicyObservationStatus::Available, .value = app::OverlayFlags{app::OverlayFlags::Persistent}};
-  baseline.resetPersistentState = {.status = app::PolicyObservationStatus::Available, .value = 1};
+  baseline.current.filterEnabled.setValue(true);
+  baseline.current.overlayType.setValue(1);
+  baseline.next.overlayType.setValue(1);
+  baseline.current.flags.setValue(app::OverlayFlags{app::OverlayFlags::Persistent});
+  baseline.next.flags.setValue(app::OverlayFlags{app::OverlayFlags::Persistent});
+  baseline.resetPersistentState.setValue(1);
   if (failed) {
     if (missingType)
-      baseline.current.overlayType = {.status = app::PolicyObservationStatus::Failed};
+      baseline.current.overlayType = app::PolicyObservation<std::int64_t>::failed({});
     else
-      baseline.current.flags = {.status = app::PolicyObservationStatus::Failed};
+      baseline.current.flags = app::PolicyObservation<app::OverlayFlags>::failed({});
   }
   app::ConfigurationChanges changes;
   changes.overlayPolicy.reset = app::PersistentReset::Preserve;
-  const auto plan = app::reviewApplicationConfiguration(changes, state, baseline);
+  const auto plan = app::reviewApplicationConfiguration({changes, state, baseline});
   const auto validation = app::validateOverlayPolicyPlan(plan);
   auto actions = std::make_shared<FakeConfigurationActions>();
   presentation::ApplyPlanViewModel model(plan, actions, [](const QString&, const QString&) { return app::TextFileWriteResult{}; });
@@ -480,29 +546,34 @@ void ConfigurationReviewViewModelTests::reviewUsesApplicationValidationForResetP
 }
 
 void ConfigurationReviewViewModelTests::persistentResetExportUsesTheSelectedScopeWithoutExecuting_data() {
+  QTest::addColumn<int>("baseline");
+  QTest::addColumn<QString>("beforeText");
   QTest::addColumn<bool>("clear");
-  QTest::newRow("schedule-clear") << true;
-  QTest::newRow("cancel-clear") << false;
+  QTest::newRow("schedule-clear") << 0 << QStringLiteral("Not scheduled to clear") << true;
+  QTest::newRow("cancel-clear") << 1 << QStringLiteral("Scheduled to clear") << false;
+  QTest::newRow("override-saved-mode") << 255 << QStringLiteral("Use saved mode") << false;
 }
 
 void ConfigurationReviewViewModelTests::persistentResetExportUsesTheSelectedScopeWithoutExecuting() {
+  QFETCH(int, baseline);
+  QFETCH(QString, beforeText);
   QFETCH(bool, clear);
   using Scope = presentation::ApplyPlanViewModel::ScriptScope;
   auto state = snapshot();
   state.current.filter.enabled = state.next.filter.enabled = true;
   state.current.overlay.type = state.next.overlay.type = core::OverlayType::Disk;
-  state.runtime.currentOverlayFlags = app::OverlayFlags::Persistent;
+  state.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(app::OverlayFlags::Persistent);
   app::OverlayPolicySnapshot policy;
   policy.transportAvailable = true;
-  policy.current.filterEnabled = {app::PolicyObservationStatus::Available, true};
-  policy.current.overlayType = {app::PolicyObservationStatus::Available, 1};
-  policy.current.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{app::OverlayFlags::Persistent}};
+  policy.current.filterEnabled.setValue(true);
+  policy.current.overlayType.setValue(1);
+  policy.current.flags.setValue(app::OverlayFlags{app::OverlayFlags::Persistent});
   policy.next = policy.current;
-  policy.resetPersistentState = {app::PolicyObservationStatus::Available, clear ? 0 : 1};
+  policy.resetPersistentState.setValue(baseline);
   app::ConfigurationChanges changes;
   changes.overlayPolicy.reset = clear ? app::PersistentReset::Clear : app::PersistentReset::Preserve;
   changes.settings.addRegistryExclusions = {"HKEY_LOCAL_MACHINE\\SOFTWARE\\ResetExport"};
-  const auto plan = app::planApplicationConfiguration(changes, state, policy);
+  const auto plan = app::planApplicationConfiguration({changes, state, policy});
   const auto actions = std::make_shared<FakeConfigurationActions>();
   QString saved;
   int exports = 0;
@@ -512,6 +583,10 @@ void ConfigurationReviewViewModelTests::persistentResetExportUsesTheSelectedScop
     return app::TextFileWriteResult{};
   });
   QVERIFY2(model.canApply(), qUtf8Printable(model.warning()));
+  const auto afterText = clear ? QStringLiteral("Scheduled to clear") : QStringLiteral("Not scheduled to clear");
+  QVERIFY(std::ranges::any_of(model.groups(), [&](const auto& group) {
+    return std::ranges::any_of(group.items, [&](const auto& item) { return item.before == beforeText && item.after == afterText; });
+  }));
   QVERIFY(model.canExport(Scope::PendingChanges));
   QVERIFY(model.canExport(Scope::NextConfiguration));
   QVERIFY(model.exportRestrictionText(Scope::PendingChanges).isEmpty());
@@ -521,7 +596,7 @@ void ConfigurationReviewViewModelTests::persistentResetExportUsesTheSelectedScop
   QVERIFY(!model.targetCommandsText().contains(QStringLiteral("uwfmgr.exe overlay reset-persistentstate")));
   QVERIFY(model.targetCommandsText().contains(QStringLiteral("Pending changes")));
   for (const auto scope : {Scope::PendingChanges, Scope::NextConfiguration}) {
-    QVERIFY(model.exportFile(QStringLiteral("reset-scope.cmd"), scope).isEmpty());
+    verifyExport(model, QStringLiteral("reset-scope.cmd"), true, scope);
     auto parsed = app::parseUwfmgrText(saved.toStdString());
     std::erase_if(parsed, [](const auto& item) { return item.parseError == app::ParseError::Comment; });
     QCOMPARE(parsed.size(), model.exportCommands(scope).size());
@@ -546,13 +621,13 @@ void ConfigurationReviewViewModelTests::persistentResetExportUsesTheSelectedScop
 void ConfigurationReviewViewModelTests::stagingCleanupRemainsApplicableWhenOverlayFlagsCannotBeRead() {
   app::OverlayPolicySnapshot policy;
   policy.transportAvailable = true;
-  policy.next.overlayType = {.status = app::PolicyObservationStatus::Available, .value = static_cast<std::int64_t>(core::OverlayType::RAM)};
-  policy.next.flags = {.status = app::PolicyObservationStatus::Failed};
+  policy.next.overlayType.setValue(static_cast<std::int64_t>(core::OverlayType::RAM));
+  policy.next.flags = app::PolicyObservation<app::OverlayFlags>::failed({});
   const QList<app::FileStagingEntry> entries{{app::FileStagingKind::File, QStringLiteral("C:\\Data\\saved.bin")}};
   for (const bool clear : {true, false}) {
-    const QList<app::FileStagingEntry> after =
-        clear ? QList<app::FileStagingEntry>{} : QList<app::FileStagingEntry>{{app::FileStagingKind::File, QStringLiteral("C:\\Data\\replacement.bin")}};
-    const auto plan = app::reviewApplicationConfiguration({}, snapshot(), policy, app::FileStagingChanges{entries, after, false});
+    QList<app::FileStagingEntry> after;
+    if (!clear) after.append({app::FileStagingKind::File, QStringLiteral("C:\\Data\\replacement.bin")});
+    const auto plan = app::reviewApplicationConfiguration({{}, snapshot(), policy, app::FileStagingChanges{entries, after, false}});
     auto actions = std::make_shared<FakeConfigurationActions>();
     presentation::ApplyPlanViewModel model(plan, actions);
     QVERIFY(model.canApply());
@@ -576,14 +651,16 @@ void ConfigurationReviewViewModelTests::romReviewPreservesStaging() {
   state.next.registryExclusions = {std::string(app::kFileStagingRegistryRoot)};
   app::OverlayPolicySnapshot policy;
   policy.transportAvailable = true;
-  policy.current.filterEnabled = {app::PolicyObservationStatus::Available, false};
-  policy.current.overlayType = policy.next.overlayType = {app::PolicyObservationStatus::Available, 0};
-  policy.current.flags = policy.next.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{0}};
+  policy.current.filterEnabled.setValue(false);
+  policy.current.overlayType.setValue(0);
+  policy.next.overlayType.setValue(0);
+  policy.current.flags.setValue(app::OverlayFlags{0});
+  policy.next.flags.setValue(app::OverlayFlags{0});
   const QList<app::FileStagingEntry> entries{{app::FileStagingKind::File, QStringLiteral("C:\\Data\\saved.bin")}};
   app::ConfigurationChanges changes;
   changes.overlayPolicy.readOnlyMedia = true;
   const auto plan =
-      app::reviewApplicationConfiguration(changes, state, policy, app::FileStagingChanges{saved ? entries : QList<app::FileStagingEntry>{}, entries, false});
+      app::reviewApplicationConfiguration({changes, state, policy, app::FileStagingChanges{saved ? entries : QList<app::FileStagingEntry>{}, entries, false}});
   auto actions = std::make_shared<FakeConfigurationActions>();
   presentation::ApplyPlanViewModel model(plan, actions, [](const QString&, const QString&) { return app::TextFileWriteResult{}; });
   QVERIFY(model.canApply());
@@ -615,13 +692,13 @@ void ConfigurationReviewViewModelTests::configurationReviewUsesTheNextSessionBas
   changes.setPersistDomainSecretKey = true;
   changes.setPersistTSCAL = true;
   auto actions = std::make_shared<FakeConfigurationActions>();
-  presentation::ApplyPlanViewModel model(changes, state, actions);
+  presentation::ApplyPlanViewModel model(app::planConfiguration(changes, state), actions);
   QCOMPARE(model.groups().size(), 3);
   const auto& protection = model.groups()[0].items;
   QCOMPARE(protection[0].before, QStringLiteral("On"));
   QCOMPARE(protection[0].after, QStringLiteral("Off"));
-  QCOMPARE(protection[1].before, QStringLiteral("2,048 MB"));
-  QCOMPARE(protection[1].after, QStringLiteral("4,096 MB"));
+  QCOMPARE(protection[1].before, QStringLiteral("%L1 MB").arg(2048));
+  QCOMPARE(protection[1].after, QStringLiteral("%L1 MB").arg(4096));
   QCOMPARE(protection[3].before, QStringLiteral("By drive letter"));
   QCOMPARE(protection[3].after, QStringLiteral("By volume ID"));
   QCOMPARE(model.groups()[1].items[0].title, QStringLiteral("C:\\<literal>&data"));
@@ -641,14 +718,14 @@ void ConfigurationReviewViewModelTests::configurationReviewUsesTheNextSessionBas
   model.apply();
   QTRY_VERIFY(!model.applying());
   QCOMPARE(actions->calls, 1);
-  QVERIFY(actions->observedSnapshot.has_value());
-  QCOMPARE(actions->observedSnapshot->next.overlay.maximumSizeMb, uint32_t{2048});
-  QVERIFY(actions->observedSnapshot->next.filter.enabled);
+  QVERIFY(actions->observedPlan.has_value());
+  QCOMPARE(actions->observedPlan->snapshot.next.overlay.maximumSizeMb, uint32_t{2048});
+  QVERIFY(actions->observedPlan->snapshot.next.filter.enabled);
   // Bypassing editor normalization cannot make a reviewed zero-capacity
   // target executable or export an invalid set-size command.
   state.next.overlay.type = core::OverlayType::RAM;
   changes.setOverlay.maximumSizeMb = 0;
-  presentation::ApplyPlanViewModel invalid(changes, state, actions);
+  presentation::ApplyPlanViewModel invalid(app::planConfiguration(changes, state), actions);
   QVERIFY(!invalid.canApply());
   QVERIFY(!invalid.warning().isEmpty());
   QVERIFY(!invalid.changeCommandsText().contains(QStringLiteral("set-size 0")));
@@ -675,13 +752,16 @@ void ConfigurationReviewViewModelTests::maintenancePreviewUsesNativeCommandsAndS
     plan.snapshot.current.filter.enabled = plan.snapshot.next.filter.enabled = false;
     plan.maintenance.storageVolume = QString::fromLatin1(uwf::simulation::application::fixtureVolumeDName);
     auto& observed = plan.maintenanceSnapshot.emplace();
-    observed.filterEnabled = observed.hormEnabled = false;
-    observed.currentOverlayType = observed.nextOverlayType = static_cast<int>(core::OverlayType::RAM);
-    observed.currentFlags = observed.nextFlags = app::OverlayFlags{0};
-    observed.maximumOverlaySize = plan.snapshot.next.overlay.maximumSizeMb;
+    observed.runtime.hormEnabled = false;
+    plan.policySnapshot.current.filterEnabled.setValue(false);
+    plan.policySnapshot.next.overlayType.setValue(static_cast<int>(core::OverlayType::RAM));
+    plan.policySnapshot.current.overlayType.setValue(static_cast<int>(core::OverlayType::RAM));
+    plan.policySnapshot.next.flags.setValue(app::OverlayFlags{0});
+    plan.policySnapshot.current.flags.setValue(app::OverlayFlags{0});
+    observed.storage.maximumOverlaySize = plan.snapshot.next.overlay.maximumSizeMb;
     observed.systemVolumeProtected = plan.snapshot.runtime.systemVolumeProtected;
-    observed.swapCapability.support = app::OverlayMaintenanceSupport::Supported;
-    observed.volumes.push_back({*plan.maintenance.storageVolume, QStringLiteral("D:"), {}, 0, true, {}, {}});
+    observed.capabilities.swap.support = app::OverlayMaintenanceSupport::Supported;
+    observed.storage.volumes = std::vector<app::OverlaySwapVolume>{{*plan.maintenance.storageVolume, QStringLiteral("D:"), {}, 0, true, {}, {}}};
   } else if (operation == 3)
     plan.maintenance.fullCommit = true;
   else
@@ -708,7 +788,7 @@ void ConfigurationReviewViewModelTests::maintenancePreviewUsesNativeCommandsAndS
     QVERIFY(!model.changeCommandsText().contains(QStringLiteral("not included in command export")));
     QVERIFY(model.canExport());
     QVERIFY(model.exportRestrictionText().isEmpty());
-    QVERIFY(model.exportFile(QStringLiteral("pending.cmd")).isEmpty());
+    verifyExport(model, QStringLiteral("pending.cmd"), true);
     QCOMPARE(exports, 1);
     auto parsed = app::parseUwfmgrText(saved.toStdString());
     std::erase_if(parsed, [](const auto& row) { return row.parseError == app::ParseError::Comment; });
@@ -718,7 +798,7 @@ void ConfigurationReviewViewModelTests::maintenancePreviewUsesNativeCommandsAndS
     QVERIFY(model.canExport(Scope::NextConfiguration));
     QCOMPARE(std::ranges::count(model.exportCommands(Scope::NextConfiguration), kind, &app::UwfmgrCommand::kind),
              operation == 2 ? std::ptrdiff_t{1} : std::ptrdiff_t{0});
-    QVERIFY(model.exportFile(QStringLiteral("next.cmd"), Scope::NextConfiguration).isEmpty());
+    verifyExport(model, QStringLiteral("next.cmd"), true, Scope::NextConfiguration);
     QCOMPARE(exports, 2);
   } else {
     QCOMPARE(model.changeCommandCount(), std::size_t{0});
@@ -728,7 +808,7 @@ void ConfigurationReviewViewModelTests::maintenancePreviewUsesNativeCommandsAndS
     QCOMPARE(model.exportRestrictionText(Scope::NextConfiguration), restriction);
     QVERIFY(!model.canExport());
     QVERIFY(!model.canExport(Scope::NextConfiguration));
-    QVERIFY(!model.exportFile(QStringLiteral("unused.cmd")).isEmpty());
+    verifyExport(model, QStringLiteral("unused.cmd"), false);
     QCOMPARE(exports, 0);
   }
   QCOMPARE(actions->calls, 0);
@@ -750,7 +830,7 @@ void ConfigurationReviewViewModelTests::exportScopesRequireActualCommandsWithout
   QString saved;
   int writes = 0;
   auto actions = std::make_shared<FakeConfigurationActions>();
-  presentation::ApplyPlanViewModel model(changes, state, actions, {}, [&](const QString&, const QString& text) {
+  presentation::ApplyPlanViewModel model(app::planConfiguration(changes, state), actions, [&](const QString&, const QString& text) {
     ++writes;
     saved = text;
     return app::TextFileWriteResult{};
@@ -758,11 +838,11 @@ void ConfigurationReviewViewModelTests::exportScopesRequireActualCommandsWithout
   QCOMPARE(model.changeCommandCount(), std::size_t{0});
   QVERIFY(model.exportCommands().empty());
   QVERIFY(!model.canExport());
-  QVERIFY(!model.exportFile(QStringLiteral("empty-pending.cmd")).isEmpty());
+  verifyExport(model, QStringLiteral("empty-pending.cmd"), false);
   QCOMPARE(writes, 0);
   QVERIFY(model.canExport(Scope::NextConfiguration));
   QVERIFY(!model.exportCommands(Scope::NextConfiguration).empty());
-  QVERIFY(model.exportFile(QStringLiteral("next.cmd"), Scope::NextConfiguration).isEmpty());
+  verifyExport(model, QStringLiteral("next.cmd"), true, Scope::NextConfiguration);
   QCOMPARE(writes, 1);
   QVERIFY(saved.contains(QStringLiteral("set-size")));
   QCOMPARE(actions->calls, 0);
@@ -777,7 +857,7 @@ void ConfigurationReviewViewModelTests::commandPreviewPreservesOmissionScopeWith
   changes.setPersistTSCAL = true;
   const app::FileStagingChanges staging{{}, {{app::FileStagingKind::File, QStringLiteral("C:\\State\\saved.bin")}}};
   auto actions = std::make_shared<FakeConfigurationActions>();
-  presentation::ApplyPlanViewModel model(changes, state, actions, staging);
+  presentation::ApplyPlanViewModel model(app::planConfiguration(changes, state, staging), actions);
   const auto preview = model.changeCommandsText();
   QVERIFY(preview.startsWith(QStringLiteral("uwfmgr.exe")));
   for (const auto* description : {"Volume binding", "Domain Secret Key persistence", "Terminal Services license persistence", "File staging"})
@@ -790,7 +870,7 @@ void ConfigurationReviewViewModelTests::conflictingMaintenanceDraftRemainsReview
   app::ConfigurationChanges changes;
   changes.maintenance.fullCommit = true;
   changes.maintenance.hormEnabled = true;
-  const auto plan = app::reviewApplicationConfiguration(changes, snapshot(), {});
+  const auto plan = app::reviewApplicationConfiguration({changes, snapshot(), {}});
   std::unique_ptr<presentation::ApplyPlanViewModel> model;
   try {
     model = std::make_unique<presentation::ApplyPlanViewModel>(plan, actions);
@@ -818,10 +898,10 @@ void ConfigurationReviewViewModelTests::batchProtectionReviewExportsCommandsAndK
     changes.maintenance.allVolumesProtected = enabled;
     auto state = snapshot();
     state.next.volumes.push_back({"Volume{aaaaaaaa-bbbb-cccc-dddd-111111111111}", {}, true, core::VolumeBinding::VolumeId});
-    auto plan = app::reviewApplicationConfiguration(changes, state, {});
+    auto plan = app::reviewApplicationConfiguration({changes, state, {}});
     plan.maintenanceSnapshot.emplace();
-    plan.maintenanceSnapshot->unprotectScopeConfirmed = true;
-    for (const auto& volume : state.next.volumes) plan.maintenanceSnapshot->unprotectTargetVolumes.push_back(QString::fromStdString(volume.volumeName));
+    plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes.emplace();
+    for (const auto& volume : state.next.volumes) plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes->push_back(QString::fromStdString(volume.volumeName));
     QString saved;
     presentation::ApplyPlanViewModel model(plan, actions, [&saved](const QString&, const QString& text) {
       saved = text;
@@ -852,13 +932,13 @@ void ConfigurationReviewViewModelTests::batchProtectionReviewExportsCommandsAndK
       QVERIFY(preview.contains(QStringLiteral("aaaaaaaa-bbbb-cccc-dddd-111111111111"), Qt::CaseInsensitive));
       QVERIFY(!preview.contains(QStringLiteral("volume unprotect all")));
     }
-    QVERIFY(model.exportFile(QStringLiteral("commands.cmd"), Scope::NextConfiguration).isEmpty());
+    verifyExport(model, QStringLiteral("commands.cmd"), true, Scope::NextConfiguration);
     QVERIFY(saved.startsWith(QString::fromUtf8(app::kUwfmgrScriptMarker.data(), static_cast<qsizetype>(app::kUwfmgrScriptMarker.size()))));
     QVERIFY(saved.contains(QStringLiteral("setlocal"), Qt::CaseInsensitive));
     QCOMPARE(actions->calls, 0);
     if (!enabled) {
       auto unknownScope = plan;
-      unknownScope.maintenanceSnapshot->unprotectScopeConfirmed = false;
+      unknownScope.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes.reset();
       int writes = 0;
       presentation::ApplyPlanViewModel unavailable(unknownScope, actions, [&writes](const QString&, const QString&) {
         ++writes;
@@ -867,7 +947,7 @@ void ConfigurationReviewViewModelTests::batchProtectionReviewExportsCommandsAndK
       QVERIFY(unavailable.canApply());
       QVERIFY(!unavailable.canExport());
       QVERIFY(!unavailable.exportRestrictionText().isEmpty());
-      QVERIFY(!unavailable.exportFile(QStringLiteral("unknown-scope.cmd")).isEmpty());
+      verifyExport(unavailable, QStringLiteral("unknown-scope.cmd"), false);
       QCOMPARE(writes, 0);
       QCOMPARE(actions->calls, 0);
     }
@@ -880,19 +960,19 @@ void ConfigurationReviewViewModelTests::batchProtectionReviewShowsInheritedTarge
     state.next.volumes.front().isProtected = !enabled;
     app::ConfigurationEditSession session;
     const auto volume = session.editVolume(disk(), false);
-    session.resetSnapshot(state, {}, false);
+    session.resetSnapshot(state);
     const auto maintenance = session.maintenanceEditor();
     app::OverlayMaintenanceSnapshot observed;
-    observed.filterEnabled = observed.hormEnabled = observed.overlayCommit = false;
-    observed.protectScopeConfirmed = observed.unprotectScopeConfirmed = true;
-    observed.protectTargetVolumes = observed.unprotectTargetVolumes = {QString::fromLatin1(uwf::simulation::application::fixtureVolumeCName)};
-    const auto ticket = maintenance->beginObservation();
-    QVERIFY(ticket);
-    maintenance->finishObservation(*ticket, observed);
+    observed.runtime.fullCommit = false;
+    observed.runtime.hormEnabled = false;
+    observed.policy.current.filterEnabled.setValue(false);
+    observed.bulkProtection.protectAll.targetVolumes = observed.bulkProtection.unprotectAll.targetVolumes =
+        std::vector<QString>{QString::fromLatin1(uwf::simulation::application::fixtureVolumeCName)};
+    maintenance->applySnapshot(observed);
     maintenance->setInteractionContext(true, false);
     QVERIFY(maintenance->stageAllVolumesProtection(enabled));
     QVERIFY(volume->importProtect(!enabled));
-    const auto plan = app::reviewApplicationConfiguration(session.pendingConfiguration(), state, {}, {}, observed);
+    const auto plan = app::reviewApplicationConfiguration({session.pendingConfiguration(), state, {}, {}, observed});
     presentation::ApplyPlanViewModel model(plan, std::make_shared<FakeConfigurationActions>());
     QVERIFY(model.canApply());
     QCOMPARE(model.groups().size(), 1);
@@ -904,21 +984,21 @@ void ConfigurationReviewViewModelTests::batchProtectionReviewShowsInheritedTarge
     QCOMPARE(rows.back().after, enabled ? QStringLiteral("Off") : QStringLiteral("On"));
     const auto commands = model.changeCommandsText().split(u'\n', Qt::SkipEmptyParts);
     QCOMPARE(commands.size(), 2);
-    QVERIFY(commands.back().contains(enabled ? QStringLiteral("volume unprotect") : QStringLiteral("volume protect")));
-    QVERIFY(commands.back().contains(QString::fromLatin1(uwf::simulation::application::fixtureVolumeCName)));
+    QCOMPARE(commands.back(), enabled ? QStringLiteral("uwfmgr.exe volume unprotect C:") : QStringLiteral("uwfmgr.exe volume protect C:"));
+    QVERIFY(!commands.back().contains(QString::fromLatin1(uwf::simulation::application::fixtureVolumeCName)));
   }
   auto state = snapshot();
   state.next.volumes.clear();
   app::ConfigurationChanges changes;
   changes.maintenance.allVolumesProtected = true;
   changes.settings.volumeBindings["C:"] = core::VolumeBinding::DriveLetter;
-  presentation::ApplyPlanViewModel binding(app::reviewApplicationConfiguration(changes, state, {}), std::make_shared<FakeConfigurationActions>());
+  presentation::ApplyPlanViewModel binding(app::reviewApplicationConfiguration({changes, state, {}}), std::make_shared<FakeConfigurationActions>());
   const auto& row = binding.groups().front().items.back();
   QCOMPARE(row.before, QStringLiteral("By volume ID"));
   QCOMPARE(row.after, QStringLiteral("By drive letter"));
   changes.settings.volumeBindings.clear();
   changes.settings.volumeProtect["D:"] = true;
-  presentation::ApplyPlanViewModel ordinary(app::reviewApplicationConfiguration(changes, snapshot(), {}), std::make_shared<FakeConfigurationActions>());
+  presentation::ApplyPlanViewModel ordinary(app::reviewApplicationConfiguration({changes, snapshot(), {}}), std::make_shared<FakeConfigurationActions>());
   const auto& outside = ordinary.groups().front().items.back();
   QCOMPARE(outside.title, QStringLiteral("Volume D: protection"));
   QCOMPARE(outside.before, QStringLiteral("Off"));
@@ -932,7 +1012,7 @@ void ConfigurationReviewViewModelTests::hiddenProtectionReviewUsesTheMatchingUui
   state.next.volumes.push_back({"Volume{AAAAAAAA-1111-2222-3333-444444444444}", {}, true, core::VolumeBinding::VolumeId});
   core::PendingChanges changes;
   changes.volumeProtect[identity] = false;
-  presentation::ApplyPlanViewModel model(changes, state, std::make_shared<FakeConfigurationActions>());
+  presentation::ApplyPlanViewModel model(app::planConfiguration(changes, state), std::make_shared<FakeConfigurationActions>());
   QCOMPARE(model.groups().size(), 1);
   const auto& row = model.groups().front().items.front();
   QCOMPARE(row.title, QStringLiteral("Volume protection"));
@@ -945,30 +1025,62 @@ void ConfigurationReviewViewModelTests::batchProtectionResultListsIndividualRece
   auto actions = std::make_shared<FakeConfigurationActions>();
   app::ConfigurationChanges changes;
   changes.maintenance.allVolumesProtected = false;
-  presentation::ApplyPlanViewModel model(app::reviewApplicationConfiguration(changes, snapshot(), {}), actions);
+  presentation::ApplyPlanViewModel model(app::reviewApplicationConfiguration({changes, snapshot(), {}}), actions);
   app::OverlayMaintenanceResult batch;
   const QString known = QStringLiteral("11111111-1111-1111-1111-111111111111");
   const QString uncertain = QStringLiteral("22222222-2222-2222-2222-222222222222");
   const QString notApplied = QStringLiteral("33333333-3333-3333-3333-333333333333");
-  batch.snapshot.volumes.push_back({known, QStringLiteral("C:"), QStringLiteral("System"), 0, true, {}, {}});
-  batch.allVolumeItems = {{known, true, false, {}, {}, app::WriteEffect::Confirmed, true},
-                          {uncertain, true, false, QStringLiteral("Provider reported a partial failure"),
-                           app::OperationFailure{app::OperationFailureKind::Failed, app::WriteEffect::Uncertain, {}}, app::WriteEffect::Uncertain, true},
-                          {notApplied, true, true, QStringLiteral("Access denied"),
-                           app::OperationFailure{app::OperationFailureKind::AccessDenied, app::WriteEffect::None, {}}, app::WriteEffect::None, true}};
+  batch.snapshot.storage.volumes = std::vector<app::OverlaySwapVolume>{{known, QStringLiteral("C:"), QStringLiteral("System"), 0, true, {}, {}}};
+  batch.allVolumeItems = {{known, false, {}, {}, app::WriteEffect::Confirmed},
+                          {uncertain, false, QStringLiteral("Provider reported a partial failure"),
+                           app::OperationFailure{app::OperationFailureKind::Failed, app::WriteEffect::Uncertain, {}}, app::WriteEffect::Uncertain},
+                          {notApplied, true, QStringLiteral("Access denied"),
+                           app::OperationFailure{app::OperationFailureKind::AccessDenied, app::WriteEffect::None, {}}, app::WriteEffect::None}};
   app::ConfigurationStepResult receipt{"Unprotect all: partial failure", app::ConfigurationStepOutcome::Failed, app::WriteEffect::Uncertain,
                                        app::ConfigurationOperation{app::ConfigurationOperationKind::UnprotectAllVolumes, {}}};
-  receipt.maintenance = app::ConfigurationMaintenanceDetail{batch.snapshot, batch.allVolumeItems};
+  receipt.detail = app::ConfigurationMaintenanceDetail{batch.snapshot, batch.allVolumeItems};
   actions->result.steps.push_back(std::move(receipt));
   model.apply();
   QTRY_VERIFY(!model.applying());
   const auto text = model.resultText();
   QVERIFY(model.resultFailed());
-  QVERIFY(text.contains(QStringLiteral("System (C:) — Applied\n  ") + known));
+  QVERIFY(text.contains(QStringLiteral("System (C:) — Applied")));
+  QVERIFY(!text.contains(known));
   QVERIFY(text.contains(QStringLiteral("Partition — Could not confirm\n  ") + uncertain));
   QVERIFY(text.contains(QStringLiteral("\n  Provider reported a partial failure")));
   QVERIFY(text.contains(QStringLiteral("Partition — Not applied\n  ") + notApplied));
   QVERIFY(!text.contains(uncertain + QStringLiteral(" — Applied")));
+
+  // If post-execution storage inventory observes a previously lettered volume without
+  // a drive letter (while another volume took its old letter), keep the GUID visible
+  // instead of reusing the reviewed plan's stale drive letter.
+  const QString movedOld = QStringLiteral("44444444-4444-4444-4444-444444444444");
+  const QString newOwner = QStringLiteral("55555555-5555-5555-5555-555555555555");
+  auto staleState = snapshot();
+  staleState.next.volumes.push_back({"Volume{" + movedOld.toStdString() + "}", "D:", true, core::VolumeBinding::VolumeId, std::string("D:")});
+  auto reassignedActions = std::make_shared<FakeConfigurationActions>();
+  presentation::ApplyPlanViewModel reassignedModel(app::reviewApplicationConfiguration({changes, staleState, {}}), reassignedActions);
+  app::OverlayMaintenanceResult reassignedBatch;
+  reassignedBatch.snapshot.storage.volumes = std::vector<app::OverlaySwapVolume>{
+      {movedOld, QString{}, QString{}, 0, true, {}, {}},
+      {newOwner, QStringLiteral("D:"), QStringLiteral("Data"), 0, true, {}, {}},
+  };
+  reassignedBatch.allVolumeItems = {
+      {movedOld, true, QStringLiteral("Access denied"), app::OperationFailure{app::OperationFailureKind::AccessDenied, app::WriteEffect::None, {}},
+       app::WriteEffect::None},
+      {newOwner, false, {}, {}, app::WriteEffect::Confirmed},
+  };
+  app::ConfigurationStepResult reassignedReceipt{"Unprotect all: partial failure", app::ConfigurationStepOutcome::Failed, app::WriteEffect::Uncertain,
+                                                 app::ConfigurationOperation{app::ConfigurationOperationKind::UnprotectAllVolumes, {}}};
+  reassignedReceipt.detail = app::ConfigurationMaintenanceDetail{reassignedBatch.snapshot, reassignedBatch.allVolumeItems};
+  reassignedActions->result.steps.push_back(std::move(reassignedReceipt));
+  reassignedModel.apply();
+  QTRY_VERIFY(!reassignedModel.applying());
+  const auto reassignedText = reassignedModel.resultText();
+  QVERIFY(reassignedText.contains(QStringLiteral("Partition — Not applied\n  ") + movedOld));
+  QVERIFY(reassignedText.contains(QStringLiteral("Data (D:) — Applied")));
+  QVERIFY(!reassignedText.contains(newOwner));
+  QCOMPARE(reassignedText.count(QStringLiteral("D:")), 1);
 }
 
 void ConfigurationReviewViewModelTests::configurationReviewIdentifiesStagingDependencies_data() {
@@ -1016,7 +1128,7 @@ void ConfigurationReviewViewModelTests::configurationReviewIdentifiesStagingDepe
   }
   if (!added) state.current.registryExclusions = state.next.registryExclusions = {key.toStdString()};
   auto actions = std::make_shared<FakeConfigurationActions>();
-  presentation::ApplyPlanViewModel model(changes, state, actions, staging);
+  presentation::ApplyPlanViewModel model(app::planConfiguration(changes, state, staging), actions);
   const auto group = std::ranges::find_if(model.groups(), [](const auto& value) { return value.title == QStringLiteral("Registry exclusions"); });
   QVERIFY(group != model.groups().end());
   QCOMPARE(group->items.size(), registryRows);
@@ -1058,7 +1170,7 @@ void ConfigurationReviewViewModelTests::stagingPersistenceReviewDistinguishesCle
   else
     staging.before = staging.after = {{app::FileStagingKind::File, QStringLiteral("C:\\Data\\settings.json")}};
   const auto actions = std::make_shared<FakeConfigurationActions>();
-  presentation::ApplyPlanViewModel model(changes, state, actions, staging);
+  presentation::ApplyPlanViewModel model(app::planConfiguration(changes, state, staging), actions);
   QVERIFY(model.hasStagingChanges());
   QVERIFY(!model.canExport());
   QCOMPARE(model.changeCount(), cleanup ? std::size_t{2} : std::size_t{1});
@@ -1087,23 +1199,25 @@ void ConfigurationReviewViewModelTests::failedProtectionCreationSkipsDependentCo
   QFETCH(bool, registered);
   QFETCH(uwf::simulation::FakeUwfBackend::FaultTiming, timing);
   constexpr auto volumeId = "11111111-2222-3333-4444-555555555555";
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
-  auto physicalState = system->snapshot();
-  physicalState.runtime.fileMaintenancePrefixes[volumeId] = "C:";
-  system->seed(std::move(physicalState));
+  uwf::simulation::FakeUwfBackend::State physicalState;
+  physicalState.runtime.host.physicalVolumes[volumeId] = {true, true};
+  physicalState.runtime.host.fileMaintenancePrefixes[volumeId] = "C:";
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(physicalState));
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   (void)compat::call(*system, compat::AddVolume{volumeId, "C:"});
-  system->simulateRestart();
+  backend->simulateRestart();
+  QVERIFY(system->refreshState().succeeded());
   if (!registered) (void)compat::call(*system, compat::RemoveVolume{volumeId});
-  const auto before = system->snapshot();
+  const auto before = backend->snapshot();
   const auto baseline = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
   core::PendingChanges changes;
   changes.volumeProtect["C:"] = true;
   changes.volumeBindings["C:"] = uwf::core::VolumeBinding::VolumeId;
   changes.addFileExclusions["C:"] = {"C:\\Data\\dependent.bin"};
   const auto plan = app::planConfiguration(changes, baseline);
-  const compat::SetVolume faultTarget{volumeId, compat::VolumeProperty::Protected, true, registered ? "C:" : "", registered};
-  system->inject({.request = faultTarget, .operation = {}, .timing = timing, .kind = compat::ErrorKind::Failed, .message = "Injected protection failure"});
-  system->clearTrace();
+  const compat::SetVolume faultTarget{volumeId, compat::VolumeProperty::Protected, true};
+  backend->inject({.request = faultTarget, .operation = {}, .timing = timing, .kind = compat::ErrorKind::Failed, .message = "Injected protection failure"});
+  backend->clearTrace();
   const auto result = app::ConfigurationExecutor(app::uwfConfigurationRepository(system)).apply(plan);
   QCOMPARE(result.failedOperations(), 1);
   QCOMPARE(result.dependencySkippedOperations(), registered ? 0 : 2);
@@ -1126,8 +1240,8 @@ void ConfigurationReviewViewModelTests::failedProtectionCreationSkipsDependentCo
     expected.next.volumes.at(volumeId).volume.protectedVolume = protectionWritten;
     expected.next.volumes.at(volumeId).fileExclusions = {"\\Data\\dependent.bin"};
   }
-  QVERIFY(system->snapshot() == expected);
-  const auto trace = system->trace();
+  QVERIFY(backend->snapshot() == expected);
+  const auto trace = backend->trace();
   QCOMPARE(std::ranges::count_if(trace, [](const auto& entry) { return std::holds_alternative<compat::EditFileExclusion>(entry.request); }),
            registered ? 1 : 0);
   QCOMPARE(std::ranges::count_if(trace,

@@ -30,7 +30,8 @@ QLayoutItem* FlowLayout::takeAt(const int index) {
   if (index < 0 || index >= count()) return nullptr;
   auto item = std::move(m_items[static_cast<size_t>(index)]);
   m_items.erase(m_items.begin() + index);
-  if (auto* widget = item->widget()) setGraphicVerticalAlignmentOffset(*widget, 0);
+  // ~QWidget() completes before ChildRemoved triggers QLayout::takeAt(), clearing isWidgetType().
+  if (auto* widget = item->widget(); widget && widget->isWidgetType()) setGraphicVerticalAlignmentOffset(*widget, 0);
   invalidate();
   return item.release();
 }
@@ -76,15 +77,23 @@ FlowLayout::Placement FlowLayout::arrange(const QRect& rect) const {
       placement.items.emplace_back();
       continue;
     }
-    QSize size = item->sizeHint().expandedTo(item->minimumSize());
-    if (item->hasHeightForWidth()) size.setWidth(std::max(item->minimumSize().width(), std::min(size.width(), available.width())));
+    const QSize minimum = item->minimumSize();
+    const QSize maximum = item->maximumSize();
+    QSize size = item->sizeHint().expandedTo(minimum).boundedTo(maximum);
+    if (item->hasHeightForWidth()) {
+      const int minWidth = std::min(minimum.width(), maximum.width());
+      size.setWidth(std::max(minWidth, std::min(size.width(), available.width())));
+    }
     if (x > available.x() && x + size.width() > available.x() + available.width()) {
       alignLine();
       x = available.x();
       y += lineHeight + gap;
       lineHeight = 0;
     }
-    if (item->hasHeightForWidth()) size.setHeight(item->heightForWidth(size.width()));
+    if (item->hasHeightForWidth()) {
+      const int minHeight = std::min(minimum.height(), maximum.height());
+      size.setHeight(std::clamp(item->heightForWidth(size.width()), minHeight, maximum.height()));
+    }
     if (item->alignment() & Qt::AlignRight) x = std::max(x, available.x() + available.width() - size.width());
     placement.items.push_back({QRect(QPoint(x, y), size), 0});
     x += size.width() + gap;
@@ -107,3 +116,5 @@ void FlowLayout::setGeometry(const QRect& rect) {
 }
 
 }  // namespace uwf::ui
+
+#include "moc_FlowLayout.cpp"

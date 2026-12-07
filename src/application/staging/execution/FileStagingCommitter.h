@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <cstddef>
 #include <map>
+#include <set>
 #include <stop_token>
 #include <vector>
 
@@ -20,42 +21,6 @@ namespace uwf::app {
 class FileStagingCommitOperation;
 class FileStagingCommitter;
 
-// Resolve durability before scanning so already-persistent directories do not
-// require recursive enumeration during shutdown.
-class FileStagingScanPlan {
- private:
-  friend class FileStagingCommitter;
-
-  std::shared_ptr<const CommitTraversalSource> m_source;
-
-  QList<CommitNode> m_entries;
-  QList<CommitNode> m_pausedTargets;
-  QList<CommitNode> m_persistentTargets;
-  std::map<std::string, std::vector<std::string>> m_fileExclusions;
-  QList<CommitNode> m_selectedTargets;
-  std::vector<std::shared_ptr<UwfVolumeTarget>> m_volumes;
-  std::size_t m_skippedEntries = 0;
-  QList<FileStagingCommitFailure> m_failures;
-};
-
-// Scanning uses the prepared volume/exclusion snapshot and performs no UWF calls.
-class FileStagingScan {
- private:
-  friend class FileStagingCommitter;
-
-  std::shared_ptr<const CommitTraversalSource> m_source;
-
-  QList<CommitNode> m_files;
-  QList<CommitNode> m_pausedTargets;
-  QList<CommitNode> m_persistentTargets;
-  std::map<std::string, std::vector<std::string>> m_fileExclusions;
-  QList<CommitNode> m_selectedTargets;
-  std::vector<std::shared_ptr<UwfVolumeTarget>> m_volumes;
-  std::size_t m_skippedFiles = 0;
-  std::size_t m_skippedEntries = 0;
-  QList<FileStagingCommitFailure> m_failures;
-};
-
 // Freeze the discovered file set; later directory additions are excluded from
 // this batch. Skipped entries and scan failures remain explicit results.
 class FileStagingCommitPlan {
@@ -66,12 +31,12 @@ class FileStagingCommitPlan {
   friend class FileStagingCommitter;
   friend class FileStagingCommitOperation;
 
-  std::shared_ptr<const CommitTraversalSource> m_source;
-
   QList<CommitNode> m_files;
   QList<CommitNode> m_pausedTargets;
   QList<CommitNode> m_persistentTargets;
   QList<CommitNode> m_selectedTargets;
+  QList<CommitNode> m_excludedTargets;
+  std::set<std::string> m_exclusionSkippedVolumes;
   std::vector<std::shared_ptr<UwfVolumeTarget>> m_volumes;
   std::size_t m_discoveredFiles = 0;
   std::size_t m_skippedFiles = 0;
@@ -92,12 +57,13 @@ class FileStagingCommitOperation {
   [[nodiscard]] const AutomaticCommitProposal& proposal() const { return m_proposal; }
 
   // Return the processed path; calling after finished() is a logic error.
-  [[nodiscard]] QString advance();
+  [[nodiscard]] QString advance(std::stop_token stop = {});
 
  private:
   friend class FileStagingCommitter;
 
-  FileStagingCommitOperation(const std::shared_ptr<UwfMaintenanceRepository>& repository, FileStagingCommitPlan plan);
+  FileStagingCommitOperation(std::shared_ptr<UwfMaintenanceRepository> repository, std::shared_ptr<const CommitTraversalSource> source,
+                             FileStagingCommitPlan plan, bool includeProposal = true);
 
   std::shared_ptr<UwfMaintenanceRepository> m_repository;
   std::shared_ptr<const CommitTraversalSource> m_source;
@@ -114,16 +80,15 @@ class FileStagingCommitter {
  public:
   FileStagingCommitter(std::shared_ptr<UwfMaintenanceRepository> repository, std::shared_ptr<const CommitTraversalSource> source);
 
+  [[nodiscard]] UwfCapability uwfCapability() const { return m_repository->uwfCapability(); }
+
+  // Resolve durability first so already-persistent directories skip recursive
+  // enumeration, then scan remaining selections into a frozen commit plan.
   // Provider snapshot failures propagate to the batch owner, without target results.
-  [[nodiscard]] FileStagingScanPlan prepareScan(const QList<app::FileStagingEntry>& entries) const;
-  [[nodiscard]] static FileStagingScan scan(FileStagingScanPlan plan, std::stop_token stopToken = {});
-  [[nodiscard]] FileStagingCommitPlan prepare(FileStagingScan scan) const;
-  // Revalidate live durability before execution, including all-skipped plans.
-  // Required-read/admission failures propagate to the batch owner.
-  [[nodiscard]] FileStagingCommitOperation beginCommit(FileStagingCommitPlan plan) const;
+  [[nodiscard]] FileStagingCommitPlan plan(const QList<app::FileStagingEntry>& entries, std::stop_token stop = {}) const;
   // Reuse scanned objects, discovering only scopes which were previously skipped
   // and now need a commit. The updated plan remains available for confirmation.
-  [[nodiscard]] FileStagingCommitOperation revalidate(FileStagingCommitPlan& plan, std::stop_token stop = {}) const;
+  [[nodiscard]] FileStagingCommitOperation revalidate(FileStagingCommitPlan& plan, std::stop_token stop = {}, bool includeProposal = true) const;
 
  private:
   std::shared_ptr<UwfMaintenanceRepository> m_repository;

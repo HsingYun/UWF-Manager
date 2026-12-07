@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Chế độ mô phỏng · Các thay đổi UWF chỉ được lưu trong bộ nhớ</translation></message>
     <message><source>Access denied</source><translation>Truy cập bị từ chối</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Văn bản và tập lệnh (*.txt *.bat *.ps1 *.cmd);;Tệp văn bản (*.txt);;Tất cả tệp (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>Không thể hoàn tất thao tác</translation></message>
     <message><source>Select files</source><translation>Chọn tệp</translation></message>
     <message><source>Open configuration file</source><translation>Mở tệp cấu hình</translation></message>
     <message><source>Committed to disk</source><translation>Đã lưu vào đĩa</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>Đã xuất xong</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>Thất bại: Mở tệp (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>Thất bại: Ghi tệp (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>Đã lưu %1 mục vào:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>Không thể loại trừ toàn bộ ổ đĩa (%1).</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>Không thể thêm tệp phân trang, hoán đổi và ngủ đông làm mục loại trừ.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>Không thể loại trừ toàn bộ thư mục: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>Một thành phần khóa sổ đăng ký quá dài.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>Đường dẫn sổ đăng ký vượt quá giới hạn độ sâu lồng nhau của UWF.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>Thêm tệp hoặc thư mục vào danh sách loại trừ.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>Chọn tệp cần thêm · Loại trừ tệp.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>Chọn thư mục cần thêm · Loại trừ tệp. Bao gồm toàn bộ thư mục con.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>Nhập đường dẫn khóa sổ đăng ký cần loại trừ.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>Nhập đường dẫn khóa sổ đăng ký cần loại trừ. / Lưu giữ qua các phiên.</translation></message>
     <message><source>Registry key…</source><translation>Sổ đăng ký · Khóa…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>Ghi vĩnh viễn thay đổi trong lớp phủ của thư mục vào đĩa…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>Ghi vĩnh viễn thay đổi trong lớp phủ của tệp vào đĩa…</translation></message>
     <message><source>Copied to clipboard</source><translation>Đã sao chép vào bảng nhớ tạm</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>Chọn tệp cần thêm · Loại trừ tệp. Có thể chọn nhiều tệp.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>Chọn thư mục cần thêm · Loại trừ tệp</translation></message>
     <message><source>Add registry exclusion</source><translation>Thêm loại trừ sổ đăng ký</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>Đường dẫn %1 không thuộc ổ %2 nên không thể thêm vào loại trừ của ổ này.</translation></message>
     <message><source>Path is not on this volume</source><translation>Đường dẫn không thuộc ổ này</translation></message>
@@ -257,7 +249,6 @@ Phiên tiếp theo: %2</translation></message>
     <message><source>✓ Filter: %1</source><translation>✓ Bộ lọc: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ Đặt ngưỡng cảnh báo: %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ Đặt ngưỡng nghiêm trọng: %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ Chưa áp dụng loại / dung lượng tối đa: UWF đang bật. Hãy tắt UWF và khởi động lại trước.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ Đặt loại lớp phủ: %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ Đã đặt dung lượng lớp phủ tối đa thành %1 MB</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ Ổ đĩa %1 · Bảo vệ UWF: %2</translation></message>
@@ -320,9 +311,14 @@ Loại trừ: %1</translation></message>
     <message><source>No current-session registry filter record found.</source><translation>Không có bản ghi bộ lọc sổ đăng ký cho phiên hiện tại.</translation></message>
 
     <message><source>Export commands to file</source><translation>Xuất lệnh ra tệp</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>Xuất ra tệp… · Lệnh: %1
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>Đã xuất %n lệnh tới:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>Nhập</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>Nhập lệnh uwfmgr vào bản nháp. Các thay đổi chỉ được ghi sau khi xác nhận trong Xem lại và áp dụng.</translation></message>
     <message><source>Load from file…</source><translation>Tải từ tệp…</translation></message>
@@ -375,6 +371,7 @@ Loại trừ: %1</translation></message>
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>Tệp văn bản (*.txt *.cmd);;Tất cả tệp (*)</translation></message>
     <message><source>Status</source><translation>Trạng thái</translation></message>
     <message><source>Import failed</source><translation>Nhập thất bại</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>Cấu hình đã thay đổi. Hãy kiểm tra các giá trị mới nhất rồi thử lại.</translation></message>
     <message><source>Command import is not ready.</source><translation>Chức năng nhập lệnh chưa sẵn sàng.</translation></message>
     <message><source>Nothing to import</source><translation>Không có lệnh để nhập</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>Không tìm thấy lệnh uwfmgr trong dữ liệu nhập.</translation></message>
@@ -387,19 +384,20 @@ Loại trừ: %1</translation></message>
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>Tệp %1 lớn hơn 5 MB nên chưa được phân tích. Hãy lọc thủ công trước.</translation></message>
     <message><source>Cannot read file</source><translation>Không thể đọc tệp</translation></message>
     <message><source>Could not open file %1: %2</source><translation>Thất bại: Mở tệp (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>Tệp %1 không phải là văn bản UTF-8 hợp lệ và không thể nhập.</translation></message>
     <message><source>Discard pending changes?</source><translation>Hủy các thay đổi đang chờ?</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>Có %1 thay đổi chưa được áp dụng.
+Discard them and continue?</source><translation><numerusform>Có %n thay đổi chưa được áp dụng.
 
-Bỏ các thay đổi này và tiếp tục?</translation></message>
+Bỏ các thay đổi này và tiếp tục?</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>Lệnh uwfmgr chưa đầy đủ</translation></message>
     <message><source>Missing size argument (MB)</source><translation>Thiếu tham số: Dung lượng (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>Kích thước phải là số nguyên không âm (MB)</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>Nhập số nguyên từ 0 đến %1 MB. Dung lượng tối đa của lớp phủ phải từ 1 MB trở lên.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>Thiếu tham số: Lớp phủ · Loại (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>Giá trị không hợp lệ: Lớp phủ · Loại: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>Thiếu tham số: Ổ đĩa (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>Ổ đĩa phải là ký tự như C:</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>Dùng ký tự ổ đĩa (%1), đường dẫn GUID của ổ đĩa (%2) hoặc đường dẫn thiết bị (%3).</translation></message>
     <message><source>Missing path argument</source><translation>Thiếu tham số: Đường dẫn</translation></message>
     <message><source>Missing registry key argument</source><translation>Thiếu tham số: Sổ đăng ký · Khóa</translation></message>
     <message><source>Unclosed double quote in command</source><translation>Dấu ngoặc kép trong lệnh chưa đóng</translation></message>
@@ -419,7 +417,6 @@ Bỏ các thay đổi này và tiếp tục?</translation></message>
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>Ổ đĩa %1: UWF Không được hỗ trợ</translation></message>
     <message><source>file exclusion</source><translation>Loại trừ tệp</translation></message>
     <message><source>registry exclusion</source><translation>Loại trừ sổ đăng ký</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>Không có thẻ sổ đăng ký nên không dùng được loại trừ sổ đăng ký</translation></message>
     <message><source>Unsupported command</source><translation>Lệnh: Không được hỗ trợ</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>Hiện hoặc ẩn tiện ích lớp phủ.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: Đã bật</translation></message>
@@ -517,17 +514,22 @@ Bỏ các thay đổi này và tiếp tục?</translation></message>
     <message><source>Clear…</source><translation>Xóa hết…</translation></message>
     <message><source>Committing</source><translation>Đang ghi vĩnh viễn</translation></message>
     <message><source> · %1 selected</source><translation> · Đã chọn %1 mục</translation></message>
-    <message><source>%1 changes</source><translation>%1 thay đổi</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n thay đổi</numerusform></translation></message>
     <message><source>%1 commands</source><translation>%1 lệnh</translation></message>
-    <message><source>%1 items</source><translation>%1 mục</translation></message>
-    <message><source>%1 items · %2</source><translation>%1 mục · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>%1 thay đổi đang chờ</translation></message>
-    <message><source>%1 records</source><translation>%1 bản ghi</translation></message>
-    <message><source>%1 records · %2 total</source><translation>%1 bản ghi · tổng cộng %2</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n mục</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n mục · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n thay đổi đang chờ</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n bản ghi</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n bản ghi · tổng cộng %1</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>Đã chọn %1 mục</translation></message>
-    <message><source>/ %1 files</source><translation>/ %1 tệp</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln tệp</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32 bit</translation></message>
     <message><source>64-bit</source><translation>64 bit</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;Phát hành theo &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Điều khoản đầy đủ nằm trong tệp LICENSE đi kèm ứng dụng.&lt;/p&gt;&lt;p&gt;Bạn có thể phân phối lại hoặc sửa đổi phần mềm theo GPL v3. Phần mềm được cung cấp nguyên trạng, không có bất kỳ bảo đảm nào.&lt;/p&gt;</translation></message>
@@ -672,7 +674,7 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
     <message><source>Line</source><translation>Dòng</translation></message>
     <message><source>Local disk (%1)</source><translation>Đĩa cục bộ (%1)</translation></message>
     <message><source>Log level</source><translation>Mức nhật ký</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>Đọc nhật ký thất bại. Thử lại hoặc kiểm tra quyền truy cập tệp nhật ký.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>Đọc nhật ký thất bại. Hãy thử đọc lại hoặc xem chi tiết lỗi bên dưới.</translation></message>
     <message><source>Maximize</source><translation>Phóng to</translation></message>
     <message><source>Message details</source><translation>Chi tiết thông báo</translation></message>
     <message><source>Minimize</source><translation>Thu nhỏ</translation></message>
@@ -841,7 +843,7 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
     <message><source>Try another search term.</source><translation>Thử từ tìm kiếm khác.</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>Tắt UWF và khởi động lại trước khi đổi loại hoặc dung lượng tối đa của lớp phủ.</translation></message>
     <message><source>UI agent</source><translation>Tác nhân giao diện</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1 dòng</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n dòng</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>Không thể đọc cấu hình UWF. Xác nhận Unified Write Filter đã được cài trong Windows rồi đọc lại.</translation></message>
     <message><source>UWF feature</source><translation>Tính năng UWF</translation></message>
     <message><source>UWF filter</source><translation>Bộ lọc UWF</translation></message>
@@ -897,10 +899,7 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
 
     <message><source>Command processing result</source><translation>Kết quả xử lý lệnh</translation></message>
     <message><source>Copy command</source><translation>Sao chép lệnh</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · Không đọc được %1 nhánh</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>Không đọc được %1 nhánh. Tiếp tục với nội dung đã tìm thấy hoặc chỉ thử lại các mục bị lỗi.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>%1 tệp · %2 thư mục</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>%1 giá trị · %2 khóa</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · Không đọc được %n nhánh</numerusform></translation></message>
     <message><source>Attempts</source><translation>Số lần thử</translation></message>
     <message><source>Cancel remaining tasks</source><translation>Hủy các tác vụ còn lại</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>Chỉ ghi vĩnh viễn nội dung đã duyệt thành công. Các nhánh không đọc được giữ nguyên.</translation></message>
@@ -949,8 +948,7 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
     <message><source>No operations succeeded</source><translation>Không có thao tác nào thành công</translation></message>
     <message><source>No targets to process</source><translation>Không có mục tiêu cần xử lý</translation></message>
     <message><source>Commit interrupted</source><translation>Ghi vĩnh viễn bị gián đoạn</translation></message>
-    <message><source>%1 items were not processed.</source><translation>%1 mục chưa được xử lý.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>%1 thao tác sổ đăng ký thất bại.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>%n mục chưa được xử lý.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>Thư mục không tồn tại.</translation></message>
     <message><source>Access denied.</source><translation>Truy cập bị từ chối.</translation></message>
     <message><source>An item with this name already exists.</source><translation>Đã có mục trùng tên này.</translation></message>
@@ -1105,6 +1103,10 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>Sẽ có hiệu lực ở lần khởi động tiếp theo sau khi áp dụng.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>Sử dụng chế độ đã lưu</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1330,6 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>Đường dẫn loại trừ chứa ký tự không được UWF hỗ trợ.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>Đường dẫn loại trừ vượt quá giới hạn độ dài của UWF.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>Không thể ghi nhận thay đổi tệp và sổ đăng ký khi HORM đang hoạt động.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>Không thể ghi vào sổ đăng ký khi HORM đang hoạt động.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>Không thể lưu vĩnh viễn các thao tác ghi vào sổ đăng ký khi chế độ phương tiện chỉ đọc đang hoạt động.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>Không thể ghi nhận thay đổi tệp và sổ đăng ký khi chế độ phương tiện chỉ đọc đang hoạt động.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>Chặn các thao tác ghi vào phương tiện vật lý, bao gồm siêu dữ liệu. Các mục loại trừ không bỏ qua bảo vệ. Không thể ghi nhận riêng lẻ các thay đổi tệp và sổ đăng ký; Full Commit là một thao tác toàn cục riêng biệt.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>Không thể thay đổi cài đặt UWF khi HORM đang hoạt động.</translation></message>
@@ -1424,7 +1424,6 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>Không thể hoàn tác những thay đổi đã lưu thành công bằng cách khởi động lại.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>Những thay đổi đã lưu thành công sẽ được giữ lại</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>Không rõ trạng thái HORM. Hãy đọc lại trạng thái trước khi tiếp tục.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>Không rõ trạng thái HORM. Hãy làm mới trước khi tiếp tục.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>Không rõ trạng thái ghi vĩnh viễn hoặc HORM. Hãy làm mới trước khi tiếp tục.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>Không đọc được trạng thái UWF hiện tại. Hãy làm mới trước khi tiếp tục.</translation></message>
@@ -1535,7 +1534,6 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>Việc cấu hình vị trí lưu trữ và ghi vĩnh viễn toàn bộ ổ đĩa yêu cầu các chế độ UWF hiện tại khác nhau.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>Chọn ổ đĩa lưu trữ trước khi áp dụng thay đổi.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>Việc cấu hình vị trí lưu trữ trên đĩa xung đột với lớp phủ RAM được yêu cầu.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>Áp dụng thay đổi bộ lọc và khởi động lại trước khi yêu cầu ghi vĩnh viễn toàn bộ ổ đĩa.</translation></message>
     <message><source>Canceled</source><translation>Đã hủy</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>Ổ đĩa lưu trữ đã xem xét không còn khả dụng. Quay lại chỉnh sửa và chọn ổ đĩa khác.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>Không thể đăng ký ổ đĩa này với UWF vì bus lưu trữ của ổ đĩa không được hỗ trợ.</translation></message>
@@ -1546,7 +1544,9 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>Mục tạm dừng: %1 · Tệp tạm dừng: %2</translation></message>
     <message><source>Read-only ROM</source><translation>ROM chỉ đọc</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 thay đổi · %2 lệnh</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n lệnh</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>Không thể xác định hệ thống tệp. Tạm thời không thể loại trừ tệp hoặc xác nhận từng tệp.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>Bạn vẫn có thể ghi vĩnh viễn các thay đổi trong sổ đăng ký. Không thể ghi vĩnh viễn thay đổi của từng tệp vì không xác định được hệ thống tệp.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>Hệ thống tệp %1: không hỗ trợ loại trừ tệp và xác nhận từng tệp.</translation></message>
     <message><source>Applying changes</source><translation>Đang áp dụng thay đổi</translation></message>
     <message><source>Automatic commits paused</source><translation>Đã tạm dừng xác nhận tự động</translation></message>
@@ -1564,8 +1564,208 @@ Quản lý bảo vệ ổ đĩa, lớp phủ, loại trừ và tệp trong danh 
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>Thay đổi ngưỡng cần xác nhận sổ đăng ký, không khả dụng trong ROM chỉ đọc.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Đang chờ Windows hoàn tất. Quá trình này có thể mất một lúc.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM đã tắt. Tạm dừng xác nhận tự động các tệp đã chuẩn bị đến khi khởi động lại. Thao tác thủ công tuân theo các khả năng UWF hiện tại.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>Ảnh chụp cấu hình này bao gồm các thiết đặt yêu cầu tắt UWF trong phiên hiện tại. Hãy tắt UWF và khởi động lại trước khi chạy.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>Thao tác của phiên hiện tại (HORM, FullCommit và đặt lại lớp phủ bền vững; xuất từ Thay đổi đang chờ)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>Gỡ bảo vệ hàng loạt yêu cầu xác nhận đầy đủ phạm vi ổ đĩa của phiên tiếp theo.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>Không thể xác minh chế độ Phương tiện Chỉ đọc trên máy chủ này, vì vậy các thiết đặt UWF thông thường có thể không được lưu bền vững trên ổ đĩa hệ thống được bảo vệ. Hãy tắt UWF và khởi động lại trước khi thay đổi.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>Danh sách ổ đĩa của phiên tiếp theo không đầy đủ; các ổ đĩa ngoại tuyến hoặc chưa được liệt kê có thể bị thiếu.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>Không thể xác nhận cấu hình phiên tiếp theo của ổ đĩa. Hãy làm mới trước khi xóa mục loại trừ.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>Không thể xác nhận trạng thái bảo vệ hiện tại của ổ đĩa. Hãy làm mới trước khi kiểm tra lớp phủ.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>Không thể xác nhận trạng thái bảo vệ hiện tại của ổ đĩa. Hãy làm mới trước khi ghi vĩnh viễn thay đổi.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>Không thể xác nhận các mục loại trừ lưu bền vững thao tác ghi khi cờ lớp phủ hiện tại không được hỗ trợ.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>Hệ thống đã chấp nhận yêu cầu xóa, nhưng không thể xác minh trạng thái mục tiêu: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>Đã yêu cầu xóa dịch vụ chế độ nâng cao, nhưng không thể xác minh trạng thái dịch vụ cuối cùng.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>Đã yêu cầu xóa dịch vụ chế độ nâng cao, nhưng vẫn còn tàn dư dịch vụ hoặc cấu hình.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>Mức sử dụng quan sát lần cuối</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>Lỗi làm mới mức sử dụng</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>Không thể xác nhận với dịch vụ chế độ nâng cao rằng việc tự động cam kết tệp sẽ được bỏ qua. Thao tác nguồn trực tiếp đã bị hủy.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>Nhiều mục trong thư mục này chỉ khác nhau về chữ hoa/chữ thường (%1 và %2) và UWF không thể cam kết một cách rõ ràng.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · Đã giữ lại %n thư mục cha hoặc khóa cha</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>Không đọc được %n nhánh. Tiếp tục với nội dung đã tìm thấy hoặc chỉ thử lại các mục bị lỗi.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n tệp</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n thư mục</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n mục đã có trong danh sách loại trừ.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n khóa</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>%n thao tác sổ đăng ký thất bại.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n giá trị</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>Đã lưu %n mục vào:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>Không thể xóa thư mục gốc của ổ đĩa.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>Đã có trong danh sách loại trừ: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>Chỉ xóa và ghi cố định các mục có thể xử lý. Các mục bị bỏ qua cùng thư mục cha hoặc khóa cha của chúng sẽ được giữ lại.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>Xóa và ghi cố định các thay đổi sổ đăng ký từ nhánh đang hoạt động. Thao tác này không thể hoàn tác.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Vị trí lưu trữ lớp phủ Disk</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Đã đạt ngưỡng nghiêm trọng của lớp phủ. Khởi động lại vẫn giữ dữ liệu lớp phủ bền vững; hãy xóa lớp phủ bền vững hoặc điều chỉnh cài đặt lớp phủ.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Đã đạt ngưỡng cảnh báo của lớp phủ. Khởi động lại vẫn giữ dữ liệu lớp phủ bền vững; hãy xóa lớp phủ bền vững hoặc điều chỉnh cài đặt lớp phủ.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>Không tìm thấy khóa sổ đăng ký: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>Hãy chọn một thư mục con thay vì thư mục gốc của ổ đĩa.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>Một số thay đổi có thể đã được ghi. Trạng thái hệ thống sẽ tự động làm mới; hãy mở lại Xem lại và áp dụng để thử lại các thay đổi còn lại.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>Một số thư mục cha hoặc khóa cha sẽ được giữ lại</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>Khóa sổ đăng ký được chọn trước đó không còn khả dụng.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>Giá trị sổ đăng ký được chọn trước đó không còn khả dụng.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>Không thể chọn khóa sổ đăng ký này trong chế độ hiện tại: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1 (đã cấu hình)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>Ngưỡng cảnh báo hoặc nguy cấp đã cấu hình bằng hoặc lớn hơn dung lượng lớp phủ tối đa và có thể không bao giờ kích hoạt trước khi lớp phủ đầy.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>Thư mục gốc của ổ đĩa chỉ hiển thị để chẩn đoán và không thể ghi vĩnh viễn.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>Hủy xóa dữ liệu bền vững ở lần khởi động tiếp theo</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>Hủy yêu cầu xóa đã lên lịch. Vì UWF bị tắt cho lần khởi động tiếp theo nên lớp phủ bền vững sẽ không được tải.</translation></message>
+    <message><source>Critical Off</source><translation>Nguy cấp Tắt</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>Tắt UWF ở lần khởi động tiếp theo và gỡ bỏ ngay các hạn chế của chế độ phương tiện chỉ đọc hiện tại.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>Tắt UWF sẽ gỡ bỏ ngay các hạn chế ghi vĩnh viễn của chế độ phương tiện chỉ đọc trong phần còn lại của phiên khởi động này và chặn Ghi vĩnh viễn toàn bộ ổ đĩa cùng HORM cho đến khi khởi động lại.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>Không thể áp dụng cùng lúc việc bật HORM và thay đổi trạng thái bảo vệ UWF.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>Không thể áp dụng cùng lúc Ghi vĩnh viễn toàn bộ ổ đĩa và thay đổi bảo vệ UWF. Hãy áp dụng ghi vĩnh viễn toàn bộ ổ đĩa trước rồi mới thay đổi bảo vệ UWF.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>Ghi vĩnh viễn toàn bộ ổ đĩa đang chờ trong bản nháp và chưa bắt đầu. Xác nhận sẽ gỡ bỏ khỏi bản nháp.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>Chế độ ghi vĩnh viễn toàn bộ ổ đĩa đang hoạt động; không thể ghi vĩnh viễn từng tệp và sổ đăng ký riêng lẻ.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>Chế độ ghi vĩnh viễn toàn bộ ổ đĩa đang hoạt động; các thay đổi mới được lưu trực tiếp. Chỉ thao tác xóa sổ đăng ký vẫn khả dụng.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>HORM chưa được bật. Xác nhận sẽ gỡ thay đổi bật đang chờ khỏi bản nháp mà không thay đổi hệ thống.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>HORM vẫn đang hoạt động trong phiên hiện tại. Xác nhận sẽ gỡ thay đổi tắt đang chờ khỏi bản nháp mà không thay đổi hệ thống.</translation></message>
+    <message><source>Last refresh error</source><translation>Lỗi làm mới gần nhất</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>Phiên tiếp theo: Vẫn thuộc phạm vi %1</translation></message>
+    <message><source>Not processed</source><translation>Chưa xử lý</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>Chưa xử lý vì thao tác đã bị hủy.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>Chưa xử lý vì thao tác đã bị gián đoạn.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>Chế độ phương tiện chỉ đọc yêu cầu RAM. Hãy tắt trong cài đặt lớp phủ nâng cao trước khi áp dụng.</translation></message>
+    <message><source>Remove from draft</source><translation>Gỡ khỏi bản nháp</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>Gỡ thay đổi tắt HORM đang chờ khỏi bản nháp?</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>Gỡ thay đổi bật HORM đang chờ khỏi bản nháp?</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>Gỡ thao tác ghi vĩnh viễn toàn bộ ổ đĩa đang chờ khỏi bản nháp?</translation></message>
+    <message><source>Restore for next session</source><translation>Khôi phục cho phiên tiếp theo</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>Được giữ lại rõ ràng (ghi đè mặc định của lớp phủ đĩa). Có hiệu lực ở lần khởi động tiếp theo sau khi áp dụng.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>Đang chạy ở chế độ tương thích. Phiên bản Windows này có thể không hỗ trợ Bộ lọc Ghi Hợp nhất; hãy kiểm tra tính khả dụng hoặc đọc lại.</translation></message>
+    <message><source>Suppressed until restart</source><translation>Tạm ẩn cho đến khi khởi động lại</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>Trạng thái bộ lọc UWF đã thay đổi trong lần khởi động này. Hãy khởi động lại trước khi dùng ghi vĩnh viễn toàn bộ ổ đĩa.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>Ảnh chụp cấu hình này bao gồm các thiết đặt yêu cầu tắt UWF trong phiên hiện tại. Hãy tắt UWF và khởi động lại trước khi chạy. Các mục loại trừ tệp và sổ đăng ký trong tập lệnh này chỉ bổ sung thêm và không xóa các mục loại trừ hiện có.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>Thư mục này nằm trên ổ đĩa được UWF bảo vệ nên UWF.ini đã được ghi vào lớp phủ. Hãy ghi vĩnh viễn UWF.ini xuống đĩa để giữ lại sau khi khởi động lại (việc thêm mục loại trừ tệp chỉ có hiệu lực sau khi khởi động lại).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>Đường dẫn này nằm trong một quy tắc loại trừ tệp của phiên hiện tại và không thể ghi vĩnh viễn.
+Loại trừ: %1</translation></message>
+    <message><source>Warning Off</source><translation>Cảnh báo Tắt</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>Ảnh chụp cấu hình này bao gồm các thiết đặt yêu cầu tắt UWF trong phiên hiện tại. Hãy tắt UWF và khởi động lại trước khi chạy. Tập lệnh này bao gồm các lệnh xóa mục loại trừ tường minh từ các thay đổi đang chờ; các mục loại trừ tệp và sổ đăng ký hiện có khác được giữ nguyên.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>Thư mục này nằm trên ổ đĩa được UWF bảo vệ nên UWF.ini đã được ghi vào lớp phủ và sẽ bị mất sau khi khởi động lại. Không thể ghi vĩnh viễn từng tệp cho vị trí này; hãy sao chép UWF.ini sang ổ đĩa không được bảo vệ trước khi khởi động lại.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>Không thể truy cập khóa sổ đăng ký %1: %2</translation></message>
+    <message><source>Files or folders…</source><translation>Tệp hoặc thư mục…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>Duyệt và chọn tệp hoặc thư mục để thêm vào danh sách loại trừ.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>Duyệt và chọn khóa sổ đăng ký để thêm vào danh sách loại trừ.</translation></message>
+    <message><source>Enter path…</source><translation>Nhập đường dẫn…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>Nhập đường dẫn tệp hoặc thư mục để thêm vào danh sách loại trừ.</translation></message>
+    <message><source>Add file exclusion</source><translation>Thêm loại trừ tệp</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>Nhập đường dẫn tệp hoặc thư mục trên ổ đĩa này. Cho phép các đường dẫn chưa tồn tại.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>Nhập đường dẫn khóa sổ đăng ký thuộc HKEY_LOCAL_MACHINE. Cho phép các khóa chưa tồn tại.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>Chấp nhận đường dẫn đầy đủ trên %1 hoặc đường dẫn tương đối theo ổ đĩa bắt đầu bằng \.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>Nhập đường dẫn tương đối theo ổ đĩa bắt đầu bằng \.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>Nhập đường dẫn trên ổ đĩa này.</translation></message>
+    <message><source>Example: %1</source><translation>Ví dụ: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>Đường dẫn kết thúc bằng dấu gạch chéo ngược sẽ không loại trừ tệp bên trong thư mục. Hãy xóa dấu gạch chéo ngược ở cuối để loại trừ thư mục và toàn bộ nội dung.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>Khóa kết thúc bằng dấu gạch chéo ngược sẽ không loại trừ khóa con hay giá trị bên trong. Hãy xóa dấu gạch chéo ngược ở cuối để loại trừ khóa và các khóa con.</translation></message>
+    <message><source>Will be added as</source><translation>Sẽ được thêm là</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>Duyệt tệp cần có ký tự ổ đĩa. Hãy nhập đường dẫn tương đối theo ổ đĩa.</translation></message>
 </context>
 </TS>

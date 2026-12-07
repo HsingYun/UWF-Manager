@@ -6,7 +6,7 @@
 #include <QThreadPool>
 #include <utility>
 
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/configuration/OverlayAdvancedViewModel.h"
 #include "presentation/viewmodels/shell/MainWindowViewModel.h"
@@ -23,7 +23,7 @@ using namespace uwf::test::application;
 class ReviewActions final : public app::ConfigurationActions {
  public:
   int preparations = 0;
-  ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override {
+  ApplyOperation prepareApply(const app::ConfigurationPlan&) override {
     ++preparations;
     return [] { return app::ConfigurationApplyResult{}; };
   }
@@ -62,7 +62,7 @@ class ConfigurationLifecycleTests final : public QObject {
       QVERIFY(!model->overlayStorageEditingAllowed());
       QCOMPARE(model->draft().overlay.maximumSizeMb, uint32_t{12000});
       QVERIFY(!model->controlsEnabled());
-      QVERIFY(configuration->pendingChanges().empty());
+      QVERIFY(configuration->editSession().pendingChanges().empty());
       if (releaseOwner)
         configuration.reset();
       else
@@ -96,9 +96,9 @@ class ConfigurationLifecycleTests final : public QObject {
     QFETCH(int, notification);
     QFETCH(bool, releaseOwner);
     const core::VolumeInfo physical{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported};
-    auto model = std::make_unique<presentation::VolumeConfigurationViewModel>(physical, true);
-    const auto observed = uwf::simulation::application::editableSnapshot();
-    model->applySnapshot(observed, false, std::uint32_t{0});
+    auto model = std::make_unique<presentation::VolumeConfigurationViewModel>(std::make_shared<app::VolumeConfigurationEditor>(physical, true));
+    auto observed = uwf::simulation::application::editableSnapshot();
+    model->editor()->applySnapshot(observed);
     const auto files = model->files();
     const auto registry = model->registry();
     bool notified = false;
@@ -107,16 +107,17 @@ class ConfigurationLifecycleTests final : public QObject {
       if (releaseOwner)
         model.reset();
       else
-        model->setCommitContext(false, QStringLiteral("newer context"));
+        model->setCommitContext({false, QStringLiteral("newer context")});
     };
     if (notification < 2)
       connect(notification == 0 ? files.get() : registry.get(), &QAbstractItemModel::dataChanged, this, observe);
     else
       connect(notification == 2 ? files.get() : registry.get(), &presentation::ExclusionListViewModel::commitAvailabilityChanged, this, observe);
-    if (notification < 2)
-      model->applySnapshot(observed, false, std::uint32_t{4});
-    else
-      model->setCommitContext(false, QStringLiteral("older context"));
+    if (notification < 2) {
+      observed.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(core::OverlayFlags::ReadOnlyMedia);
+      model->editor()->applySnapshot(observed);
+    } else
+      model->setCommitContext({false, QStringLiteral("older context")});
     QVERIFY(notified);
     if (releaseOwner) {
       QVERIFY(!model);
@@ -141,7 +142,7 @@ class ConfigurationLifecycleTests final : public QObject {
     configuration->resetSnapshot(uwf::simulation::application::editableSnapshot());
     const auto destroy = [&] { configuration.reset(); };
     if (volumeNotification)
-      connect(volume->status().get(), &presentation::VolumeStatusViewModel::stateChanged, this, destroy);
+      connect(volume->status().get(), &app::VolumeStatusEditor::stateChanged, this, destroy);
     else
       connect(global.get(), &presentation::GlobalConfigurationViewModel::availabilityChanged, this, destroy);
     configuration->resetSnapshot(uwf::simulation::application::editableSnapshot());
@@ -166,7 +167,7 @@ class ConfigurationLifecycleTests final : public QObject {
       configuration.clearVolumes();
       replacement = configuration.addVolume(other, false);
     });
-    configuration.setCommitContext(false, QStringLiteral("execution active"));
+    configuration.setCommitContext({false, QStringLiteral("execution active")});
     QVERIFY(replacement);
     QVERIFY(!first->status()->controlsEnabled());
     QVERIFY(!second->status()->controlsEnabled());
@@ -196,8 +197,7 @@ class ConfigurationLifecycleTests final : public QObject {
     const auto files = std::make_shared<ReadOnlyFileBrowser>();
     files->entries[base] = {.path = base, .name = {}, .directory = !directory};
     files->entries[target] = {.path = target, .name = {}, .directory = directory};
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available, {}, {}, files);
-    model.initializeConfiguration(16384, QStringLiteral("C:"));
+    presentation::MainWindowViewModel model(source, {.files = files, .totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
     for (int round = 0; round < 2; ++round) {
       if (round != 0) files->entries[target].directory = !directory;
       model.refresh();
@@ -237,9 +237,9 @@ class ConfigurationLifecycleTests final : public QObject {
     snapshot.current.filter.enabled = currentState > 0;
     snapshot.next.filter.enabled = false;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled = currentState < 0 ? app::PolicyObservation<bool>{app::PolicyObservationStatus::Failed}
-                                                    : app::PolicyObservation<bool>{app::PolicyObservationStatus::Available, currentState > 0};
-    policy.next.filterEnabled.value = false;
+    policy.current.filterEnabled =
+        currentState < 0 ? app::PolicyObservation<bool>::failed({}) : app::PolicyObservation<bool>::available(currentState > 0);
+    policy.next.filterEnabled.setValue(false);
     auto editor = std::make_shared<app::OverlayPolicyEditor>();
     editor->reset(policy, snapshot);
     presentation::OverlayAdvancedViewModel controls(editor);
@@ -254,7 +254,7 @@ class ConfigurationLifecycleTests final : public QObject {
     changes.settings.setFilterEnabled = false;
     app::OverlayPolicyEditor::setValue(changes.overlayPolicy, field, false);
     auto actions = std::make_shared<ReviewActions>();
-    presentation::ApplyPlanViewModel review(app::reviewApplicationConfiguration(changes, snapshot, policy), actions);
+    presentation::ApplyPlanViewModel review(app::reviewApplicationConfiguration({changes, snapshot, policy}), actions);
     const bool allowed = currentState == 0;
     QCOMPARE(controls.conflicts(edit).isEmpty(), allowed);
     QCOMPARE(review.canApply(), allowed);
@@ -285,11 +285,11 @@ class ConfigurationLifecycleTests final : public QObject {
     snapshot.current.filter.enabled = currentFilter;
     snapshot.current.overlay.type = snapshot.next.overlay.type = core::OverlayType::Disk;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled.value = currentFilter;
-    policy.resetPersistentState.value = 1;
+    policy.current.filterEnabled.setValue(currentFilter);
+    policy.resetPersistentState.setValue(1);
     app::ConfigurationChanges changes;
     changes.overlayPolicy = {.persistent = false, .reset = cancelClear ? app::PersistentReset::Preserve : app::PersistentReset::Clear};
-    const auto plan = app::reviewApplicationConfiguration(changes, snapshot, policy);
+    const auto plan = app::reviewApplicationConfiguration({changes, snapshot, policy});
     auto actions = std::make_shared<ReviewActions>();
     presentation::ApplyPlanViewModel review(plan, actions);
     QCOMPARE(review.canApply(), app::validateOverlayPolicyPlan(plan).valid());
@@ -310,12 +310,11 @@ class ConfigurationLifecycleTests final : public QObject {
     source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported}};
     auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
     auto draft = std::make_shared<app::FileStagingDraft>(store);
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available, draft);
-    model.initializeConfiguration(16384, QStringLiteral("C:"));
+    presentation::MainWindowViewModel model(source, {.staging = draft, .totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
     model.refresh();
     QTRY_VERIFY(!model.refreshing());
     const auto registry = model.configuration()->volume(QStringLiteral("C:"))->registry();
-    QCOMPARE(registry->importRemove(root), app::ExclusionImportOutcome::Applied);
+    QCOMPARE(registry->editor()->importRemove(root), app::ExclusionImportOutcome::Applied);
     QList<bool> rootRemovalAtPublication;
     connect(&model, &presentation::MainWindowViewModel::pendingChanged, &model,
             [&] { rootRemovalAtPublication.append(registry->draft().removed().contains(root)); });
@@ -356,8 +355,7 @@ class ConfigurationLifecycleTests final : public QObject {
     const QList<app::FileStagingEntry> entries{{app::FileStagingKind::File, QStringLiteral("C:\\State\\saved.bin")}};
     if (saved) store->entries = entries;
     auto draft = std::make_shared<app::FileStagingDraft>(store);
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available, draft);
-    model.initializeConfiguration(16384, QStringLiteral("C:"));
+    presentation::MainWindowViewModel model(source, {.staging = draft, .totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
     model.refresh();
     QTRY_VERIFY(!model.refreshing());
     draft->replace(entries);
@@ -366,10 +364,10 @@ class ConfigurationLifecycleTests final : public QObject {
       QTRY_VERIFY(!model.refreshing());
     }
     const auto registry = model.configuration()->volume(QStringLiteral("C:"))->registry();
-    QCOMPARE(registry->importRemove(QString::fromLatin1(app::kFileStagingRegistryRoot.data())), app::ExclusionImportOutcome::RejectedRequired);
-    QVERIFY(model.configuration()->pendingChanges().removeRegistryExclusions.empty());
+    QCOMPARE(registry->editor()->importRemove(QString::fromLatin1(app::kFileStagingRegistryRoot.data())), app::ExclusionImportOutcome::RejectedRequired);
+    QVERIFY(model.configuration()->editSession().pendingChanges().removeRegistryExclusions.empty());
     draft->replace({});
-    QCOMPARE(registry->importRemove(QString::fromLatin1(app::kFileStagingRegistryRoot.data())), app::ExclusionImportOutcome::Applied);
+    QCOMPARE(registry->editor()->importRemove(QString::fromLatin1(app::kFileStagingRegistryRoot.data())), app::ExclusionImportOutcome::Applied);
     QCOMPARE(store->writes, 0);
   }
   void refreshPublishesOnlyTheCompletedState_data() {
@@ -389,8 +387,7 @@ class ConfigurationLifecycleTests final : public QObject {
     auto& store = *storeOwner;
     if (savedStaging) store.entries = {{app::FileStagingKind::File, QStringLiteral("C:\\State\\saved.bin")}};
     auto draft = std::make_shared<app::FileStagingDraft>(storeOwner);
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available, draft);
-    model.initializeConfiguration(16384, QStringLiteral("C:"));
+    presentation::MainWindowViewModel model(source, {.staging = draft, .totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
     QCOMPARE(model.pendingChangeCount(), std::size_t{0});
     QList<std::size_t> observed;
     connect(&model, &presentation::MainWindowViewModel::pendingChanged, &model, [&] { observed.append(model.pendingChangeCount()); });
@@ -418,8 +415,7 @@ class ConfigurationLifecycleTests final : public QObject {
     auto& store = *storeOwner;
     store.entries = {{app::FileStagingKind::File, QStringLiteral("C:\\State\\saved.bin")}};
     auto draft = std::make_shared<app::FileStagingDraft>(storeOwner);
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available, draft);
-    model.initializeConfiguration(16384, QStringLiteral("C:"));
+    presentation::MainWindowViewModel model(source, {.staging = draft, .totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
     model.refresh();
     QTRY_VERIFY(!model.refreshing());
     const auto configuration = model.configuration();
@@ -432,7 +428,6 @@ class ConfigurationLifecycleTests final : public QObject {
     draft->replace({});
     const auto before = model.pendingChangeCount();
     QVERIFY(before > 0);
-    model.initializeConfiguration(16384, QStringLiteral("C:"));
     QCOMPARE(model.configuration(), configuration);
     QCOMPARE(model.pendingChangeCount(), before);
     if (reconciliation) model.requireReconciliation();
@@ -451,7 +446,7 @@ class ConfigurationLifecycleTests final : public QObject {
       model.discardPendingChanges();
       QCOMPARE(observed, QList<std::size_t>{0});
       QCOMPARE(model.pendingChangeCount(), std::size_t{0});
-      QVERIFY(configuration->pendingChanges().empty());
+      QVERIFY(configuration->editSession().pendingChanges().empty());
       QCOMPARE(draft->load(), store.entries);
       QVERIFY(!draft->changes());
       model.discardPendingChanges();

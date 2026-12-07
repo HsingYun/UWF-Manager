@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../PreviewHost.h"
 
-#include "composition/desktop/WindowsDesktopComposition.h"
 // clang-format off
 #include <qt_windows.h>
 #include <dwmapi.h>
@@ -9,13 +8,19 @@
 #include <QApplication>
 #include <QWindow>
 
+#include "presentation/design/theme/DesignProperties.h"
+#include "presentation/platform/DesktopPlatform.h"
+#include "presentation/platform/windows/taskbar/OverlayTaskbarWidget.h"
 #include "presentation/views/overlay/hud/OverlayFloatingWidget.h"
-#include "presentation/views/overlay/hud/OverlayTaskbarWidget.h"
 
 namespace uwf::preview::host {
+namespace {
+constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
+constexpr DWORD kDwmwaSystemBackdropType = 38;
+}  // namespace
 bool defaultInteractive() { return false; }
-composition::DesktopPlatformPorts desktopPorts() { return composition::systemDesktopPlatformPorts(); }
 void activateForCapture(QWidget* root, QWidget* background, const bool topmost) {
+  if (!root) return;
   SetForegroundWindow(reinterpret_cast<HWND>(root->winId()));
   if (topmost) {
     if (background) SetWindowPos(reinterpret_cast<HWND>(background->winId()), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -23,22 +28,24 @@ void activateForCapture(QWidget* root, QWidget* background, const bool topmost) 
   }
 }
 void setCaptionStyle(QWidget* root, const QString& style) {
+  if (!root) return;
   const auto handle = reinterpret_cast<HWND>(root->winId());
   auto styles = GetWindowLongPtrW(handle, GWL_STYLE) | WS_SYSMENU;
   if (style == QLatin1String("frameless-menu")) styles &= ~WS_CAPTION;
   SetWindowLongPtrW(handle, GWL_STYLE, styles);
   SetWindowPos(handle, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
-bool isForeground(QWidget* root) { return GetForegroundWindow() == reinterpret_cast<HWND>(root->winId()); }
-bool isMaximizeButton(QWidget* button) { return button->property("nativeCaptionHit").toInt() == HTMAXBUTTON; }
+bool isForeground(QWidget* root) { return root && GetForegroundWindow() == reinterpret_cast<HWND>(root->winId()); }
+bool isMaximizeButton(QWidget* button) { return ui::platform::nativeCaptionHit(button) == HTMAXBUTTON; }
 QJsonObject materialProperties(QWidget* root) {
+  if (!root) return {};
   const auto native = reinterpret_cast<HWND>(root->winId());
   int backdrop = -1;
-  const auto status = DwmGetWindowAttribute(native, 38, &backdrop, sizeof(backdrop));
+  const auto status = DwmGetWindowAttribute(native, kDwmwaSystemBackdropType, &backdrop, sizeof(backdrop));
   BOOL dark = FALSE;
-  const auto darkStatus = DwmGetWindowAttribute(native, 20, &dark, sizeof(dark));
-  return {{QStringLiteral("requested"), root->property("systemBackdropRequested").toBool()},
-          {QStringLiteral("active"), root->property("systemBackdropActive").toBool()},
+  const auto darkStatus = DwmGetWindowAttribute(native, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark));
+  return {{QStringLiteral("requested"), ui::isSystemBackdropRequested(root)},
+          {QStringLiteral("active"), ui::isSystemBackdropActive(root)},
           {QStringLiteral("qtActive"), root->isActiveWindow()},
           {QStringLiteral("foreground"), GetForegroundWindow() == native},
           {QStringLiteral("dwmQuerySucceeded"), SUCCEEDED(status)},
@@ -48,17 +55,17 @@ QJsonObject materialProperties(QWidget* root) {
           {QStringLiteral("layered"), (GetWindowLongPtrW(native, GWL_EXSTYLE) & WS_EX_LAYERED) != 0},
           {QStringLiteral("nativeStyle"), QString::number(GetWindowLongPtrW(native, GWL_STYLE), 16)},
           {QStringLiteral("remoteSession"), GetSystemMetrics(SM_REMOTESESSION) != 0},
-          {QStringLiteral("alphaBuffer"), root->windowHandle()->format().hasAlpha()}};
+          {QStringLiteral("alphaBuffer"), root->windowHandle() && root->windowHandle()->format().hasAlpha()}};
 }
 void flushCompositor() { DwmFlush(); }
-std::unique_ptr<QWidget> overlayComponent(const QString& component, const app::OverlayUsageEnabled& usage) {
+std::unique_ptr<QWidget> overlayComponent(const QString& component, const app::OverlayUsageEnabled& usage, const bool taskbarHubSupported) {
   if (component == QLatin1String("floating")) {
     auto widget = std::make_unique<ui::OverlayFloatingWidget>();
     widget->applyUsageState(usage);
     return widget;
   }
   if (component == QLatin1String("taskbar")) {
-    auto widget = std::make_unique<ui::OverlayTaskbarWidget>();
+    auto widget = std::make_unique<ui::OverlayTaskbarWidget>(taskbarHubSupported);
     widget->applyUsageState(usage);
     return widget;
   }

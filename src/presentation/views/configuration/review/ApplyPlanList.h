@@ -4,8 +4,10 @@
 
 class QWidget;
 
-namespace uwf::presentation { class ApplyPlanViewModel; }
+namespace uwf::presentation {
+class ApplyPlanViewModel;
+}
 namespace uwf::ui {
 class RecyclingListView;
 RecyclingListView* createApplyPlanList(presentation::ApplyPlanViewModel& model, QWidget* commands, QWidget* parent);
-}
+}  // namespace uwf::ui

@@ -3,12 +3,19 @@
 #include "application/configuration/editing/OverlaySettingsEditSession.h"
 
 #include <QPointer>
+#include <QScopeGuard>
 #include <QSignalBlocker>
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
 
+#include "application/configuration/editing/DraftMerge.h"
+
 namespace uwf::app {
+namespace {
+using PolicyMerge = ThreeWayDraft<OverlayPolicyDelta, &OverlayPolicyDelta::passthrough, &OverlayPolicyDelta::persistent, &OverlayPolicyDelta::readOnlyMedia,
+                                  &OverlayPolicyDelta::reset>;
+}
 
 OverlaySettingsEditSession::OverlaySettingsEditSession(std::shared_ptr<OverlayPolicyEditor> policy, std::shared_ptr<OverlayMaintenanceEditor> maintenance)
     : m_policy(std::move(policy)),
@@ -32,14 +39,9 @@ OverlaySettingsEditSession::PolicyCandidate OverlaySettingsEditSession::policyCa
   auto merged = m_policy->beginEdit();
   bool conflicted = policyEdited() && m_generation != merged.generation;
   if (conflicted) merged.generation = m_generation;
-  for (const auto field : overlayPolicyFields) {
-    const auto origin = OverlayPolicyEditor::value(m_sourceIntent, field);
-    const auto edited = OverlayPolicyEditor::value(m_intent, field);
-    if (origin == edited) continue;
-    const auto current = OverlayPolicyEditor::value(merged.intent, field);
-    if (current != origin && current != edited) conflicted = true;
-    OverlayPolicyEditor::setValue(merged.intent, field, edited);
-  }
+  auto candidate = PolicyMerge::merge(m_sourceIntent, m_intent, merged.intent);
+  conflicted = conflicted || candidate.conflicted;
+  merged.intent = std::move(candidate.draft);
   const auto maintenance = m_maintenance ? m_maintenance->draft() : merged.maintenance;
   return {m_policy->projectEdit(std::move(merged), maintenance), conflicted};
 }
@@ -57,9 +59,10 @@ std::vector<OverlaySettingsEditSession::Conflict> OverlaySettingsEditSession::co
   return result;
 }
 bool OverlaySettingsEditSession::canCommit() const {
-  if (!edited() || (m_maintenance && (m_maintenance->busy() || !m_maintenance->canCommitDraft()))) return false;
+  if (!edited() || (m_maintenance && !m_maintenance->canCommitDraft())) return false;
   const auto candidate = policyCandidate();
-  return !candidate.conflicted && m_policy->conflicts(candidate.edit).empty() && (!policyEdited() || m_policy->canCommit(candidate.edit));
+  if (candidate.conflicted) return false;
+  return policyEdited() ? m_policy->canCommit(candidate.edit) : m_policy->conflicts(candidate.edit).empty();
 }
 void OverlaySettingsEditSession::setPolicyValue(const OverlayPolicyField field, const bool enabled) {
   syncPolicy();
@@ -74,13 +77,18 @@ void OverlaySettingsEditSession::setPolicyValue(const OverlayPolicyField field, 
     OverlayPolicyEditor::setValue(m_editBase.intent, field, OverlayPolicyEditor::value(current.intent, field));
   }
   OverlayPolicyEditor::setValue(m_intent, field, enabled);
-  if (previous != enabled && OverlayPolicyEditor::value(m_editBase.values, field) == enabled) {
+  if (previous != enabled) {
     auto inherited = current;
     inherited.intent = {};
     inherited = m_policy->projectEdit(std::move(inherited), current.maintenance);
     if (OverlayPolicyEditor::value(inherited.values, field) == enabled) {
-      OverlayPolicyEditor::setValue(m_intent, field, OverlayPolicyEditor::value(m_editBase.intent, field));
-      clearPolicyEditBase(field);
+      if (OverlayPolicyEditor::value(m_editBase.values, field) == enabled) {
+        OverlayPolicyEditor::setValue(m_intent, field, OverlayPolicyEditor::value(m_editBase.intent, field));
+        clearPolicyEditBase(field);
+      } else if (OverlayPolicyEditor::value(m_editBase.intent, field).has_value()) {
+        OverlayPolicyEditor::setValue(m_intent, field, std::nullopt);
+        clearPolicyEditBase(field);
+      }
     }
   }
   emit stateChanged();
@@ -109,17 +117,10 @@ void OverlaySettingsEditSession::syncPolicy() {
     if (!policyEdited()) resetPolicyEdit(current, current.intent);
     return;
   }
-  for (const auto field : overlayPolicyFields) {
-    const auto origin = OverlayPolicyEditor::value(m_sourceIntent, field);
-    const auto shared = OverlayPolicyEditor::value(current.intent, field);
-    if (shared == origin) continue;
-    const auto edited = OverlayPolicyEditor::value(m_intent, field);
-    if (edited == origin || edited == shared) {
-      OverlayPolicyEditor::setValue(m_intent, field, shared);
-      OverlayPolicyEditor::setValue(m_sourceIntent, field, shared);
-      clearPolicyEditBase(field);
-    }
-  }
+  PolicyMerge::rebase(m_sourceIntent, m_intent, current.intent, [this](auto member) {
+    (m_editBase.values.*member).reset();
+    (m_editBase.intent.*member).reset();
+  });
 }
 void OverlaySettingsEditSession::rebasePolicy() {
   syncPolicy();
@@ -134,12 +135,28 @@ bool OverlaySettingsEditSession::commit() {
   const bool policyChanged = merged.intent != policy->beginEdit().intent;
   const QPointer self(this);
   {
+    // Block this session's signals across both batch flushes so commit() emits once.
+    const bool previouslyBlocked = blockSignals(true);
+    const auto restoreSignals = qScopeGuard([self, previouslyBlocked] {
+      if (self) self->blockSignals(previouslyBlocked);
+    });
     // Validate both drafts before mutation and publish only their complete state.
+    const auto priorPolicy = policyChanged ? std::optional{policy->captureSnapshot()} : std::nullopt;
     const auto policyBatch = policy->beginBatch();
     const auto maintenanceBatch = destination ? std::optional{destination->beginBatch()} : std::nullopt;
-    const QSignalBlocker editBlock(this);
     if (policyChanged && !policy->commit(merged)) return false;
-    if (maintenance && !maintenance->commitDraft()) return false;
+    bool maintenanceCommitted = true;
+    try {
+      maintenanceCommitted = !maintenance || maintenance->commitDraft();
+    } catch (...) {
+      if (priorPolicy) policy->restoreSnapshot(*priorPolicy);
+      throw;
+    }
+    if (!maintenanceCommitted) {
+      if (priorPolicy) policy->restoreSnapshot(*priorPolicy);
+      return false;
+    }
+    if (!self) return true;
     const auto source = policy->beginEdit();
     resetPolicyEdit(source, source.intent);
   }

@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "application/configuration/commands/UwfmgrCommandParser.h"
+#include "domain/uwf/model/OverlayType.h"
 #include "foundation/text/StringUtil.h"
 
 namespace uwf::app {
@@ -82,15 +83,19 @@ UwfmgrCommand canonicalCommand(const UwfmgrCommand& command) {
 
 std::string booleanText(const bool value) { return value ? "Enabled" : "Disabled"; }
 std::string sessionText(const Session session) { return session == Session::Current ? "Current" : "Next"; }
-std::string resetPolicyText(const std::uint32_t value) {
+std::string resetPolicyText(const NumberProperty property, const std::uint32_t value) {
   switch (static_cast<ResetMode>(value)) {
     case ResetMode::Preserve:
       return "Preserve";
     case ResetMode::Clear:
       return "Rollback";
-    default:
-      return "Unknown (" + std::to_string(value) + ')';
+    case ResetMode::Commit:
+      return "Commit";
+    case ResetMode::Saved:
+      if (property == NumberProperty::ResetPersistentState) return "Use saved mode";
+      break;
   }
+  return "Unknown (" + std::to_string(value) + ')';
 }
 enum class VolumeReport { Configuration, FileExclusions };
 
@@ -111,10 +116,27 @@ std::vector<Session> selectedSessions(const std::vector<std::string>& arguments,
   throw Error({ErrorKind::InvalidArgument, Effect::None, "Expected current or next as the session selector", {}});
 }
 
+bool isReadOnlyReport(const UwfmgrKind kind) noexcept {
+  switch (kind) {
+    case UwfmgrKind::GetConfig:
+    case UwfmgrKind::OverlayGetConfig:
+    case UwfmgrKind::ServicingGetConfig:
+    case UwfmgrKind::VolumeGetConfig:
+    case UwfmgrKind::FileGetExclusions:
+    case UwfmgrKind::RegistryGetExclusions:
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool isDirectReadOnlyCommand(const UwfmgrKind kind) noexcept {
+  return isReadOnlyReport(kind) || kind == UwfmgrKind::OverlayGetAvailableSpace || kind == UwfmgrKind::OverlayGetConsumption;
+}
+
 class Execution {
  public:
-  Execution(const Uwf& system, const ConsoleEnvironment& environment, const Context& context, const AllVolumeProtection* allVolumes)
-      : system(system), environment(environment), context(context), allVolumes(allVolumes) {}
+  Execution(const Uwf& system, const ConsoleEnvironment& environment, const Context& context) : system(system), environment(environment), context(context) {}
 
   ConsoleCommandResult result;
 
@@ -122,21 +144,27 @@ class Execution {
     if (context.stop.stop_requested()) throw Error({ErrorKind::Canceled, Effect::None, "The operation was canceled", {}});
   }
 
-  void fail(Failure failure, std::string operation = "Command") {
+  void fail(Failure failure, std::string operation = "Command", std::string publicReason = {}) {
     result.effect = combineEffects(result.effect, failure.effect);
-    result.failures.push_back({std::move(operation), failure});
-    if (!result.failure) result.failure = std::move(failure);
-    result.failure->effect = result.effect;
-    result.exitCode = consoleFailureExitCode(result.failure->kind);
+    if (!result.failure) {
+      result.failure.emplace(ConsoleFailureSummary{failure, {}, std::move(publicReason)});
+    } else if (result.failure->publicReason.empty() && !publicReason.empty()) {
+      result.failure->publicReason = std::move(publicReason);
+    }
+    result.failure->details.push_back({std::move(operation), std::move(failure)});
+    result.failure->primary.effect = result.effect;
+    result.exitCode = consoleFailureExitCode(result.failure->primary.kind);
   }
 
-  Response request(const Request& operation) {
+  Response dispatchRequest(const Request& operation) const { return readBatch ? readBatch->read(operation, context) : system.execute(operation, context); }
+
+  Response invoke(const Request& operation) {
     canceled();
     auto response = [&] {
       try {
-        return normalizeResponse(operation, system.execute(operation, context));
+        return dispatchRequest(operation);
       } catch (const Error& error) {
-        auto failed = Response::fail(error.failure().kind, error.failure().message, error.failure().effect, error.failure().diagnostics);
+        auto failed = Response::fail(error.failure());
         failed.attempts = error.attempts();
         return failed;
       } catch (const std::exception& error) {
@@ -148,37 +176,51 @@ class Execution {
     result.effect = combineEffects(result.effect, response.effect);
     result.attempts.insert(result.attempts.end(), response.attempts.begin(), response.attempts.end());
     result.warnings.insert(result.warnings.end(), response.warnings.begin(), response.warnings.end());
+    return response;
+  }
+
+  enum class ReadRequirement { Required, Optional };
+
+  Response request(const Request& operation, const ReadRequirement requirement = ReadRequirement::Required) {
+    auto response = invoke(operation);
+    const bool optionalAbsent = requirement == ReadRequirement::Optional && isCapabilityAbsentOnHost(response);
     if (!isWrite(operation)) {
-      if (response.failure)
-        ++result.failedReads;
-      else
-        ++result.successfulReads;
+      if (!response.failure)
+        ++result.reads.succeeded;
+      else if (!optionalAbsent)
+        ++result.reads.failed;
     }
-    if (response.failure) fail(*response.failure, operationName(operation));
+    if (response.failure && !optionalAbsent) fail(*response.failure, operationName(operation));
     return response;
   }
 
   template <class R>
-  std::optional<typename R::Result> observe(const R& operation, ConsoleSection& section, const std::string& field) {
-    auto response = request(operation);
+  std::optional<typename R::Result> observe(const R& operation, ConsoleSection& section, const std::string& field,
+                                            const ReadRequirement requirement = ReadRequirement::Required) {
+    auto response = request(operation, requirement);
     if (response.failure) {
-      section.fields.push_back({field, {}, response.failure});
+      if (requirement == ReadRequirement::Optional && isCapabilityAbsentOnHost(response))
+        section.fields.push_back({field, "Not supported"});
+      else
+        section.fields.push_back({field, {}, response.failure});
       return std::nullopt;
     }
     return std::move(std::get<typename R::Result>(response.value));
   }
 
   template <class R>
-  void booleanField(const R& operation, ConsoleSection& section, const std::string& field) {
-    if (const auto value = observe(operation, section, field)) section.fields.push_back({field, booleanText(*value)});
+  void booleanField(const R& operation, ConsoleSection& section, const std::string& field, const ReadRequirement requirement = ReadRequirement::Required) {
+    if (const auto value = observe(operation, section, field, requirement)) section.fields.push_back({field, booleanText(*value)});
+  }
+
+  const Response& cachedObservation(std::optional<Response>& observation, const Request& operation,
+                                    const ReadRequirement requirement = ReadRequirement::Required) {
+    if (!observation) observation = request(operation, requirement);
+    return *observation;
   }
 
   const Response& filterObservation(const Session session) {
-    // Cache the complete receipt, including failure, for a coherent report.
-    // Counters track actual requests rather than each use of this receipt.
-    auto& observation = filterObservations[session == Session::Current ? 0U : 1U];
-    if (!observation) observation = request(GetBoolean{BooleanProperty::FilterEnabled, session});
-    return *observation;
+    return cachedObservation(filterObservations[session == Session::Current ? 0U : 1U], GetBoolean{BooleanProperty::FilterEnabled, session});
   }
 
   std::optional<bool> filterField(const Session session, ConsoleSection& section, const std::string& field) {
@@ -196,10 +238,6 @@ class Execution {
     if (const auto value = observe(operation, section, field)) section.fields.push_back({field, std::to_string(*value) + " MB"});
   }
 
-  void resetPolicyField(const GetNumber& operation, ConsoleSection& section, const std::string& field) {
-    if (const auto value = observe(operation, section, field)) section.fields.push_back({field, resetPolicyText(*value)});
-  }
-
   void mutate(const Request& operation, const std::string& message, const bool nextSession = false) {
     const auto response = request(operation);
     if (response.failure) return;
@@ -212,7 +250,7 @@ class Execution {
     try {
       return environment.resolveVolume(operand);
     } catch (const Error& error) {
-      if (error.failure().kind == ErrorKind::InvalidArgument && error.failure().diagnostics.empty()) result.publicReason = error.failure().message;
+      if (error.failure().kind == ErrorKind::InvalidArgument && error.failure().diagnostics.empty()) pendingPublicReason = error.failure().message;
       throw;
     }
   }
@@ -222,7 +260,7 @@ class Execution {
     try {
       return environment.resolveFile(operand);
     } catch (const Error& error) {
-      if (error.failure().kind == ErrorKind::InvalidArgument && error.failure().diagnostics.empty()) result.publicReason = error.failure().message;
+      if (error.failure().kind == ErrorKind::InvalidArgument && error.failure().diagnostics.empty()) pendingPublicReason = error.failure().message;
       throw;
     }
   }
@@ -232,17 +270,40 @@ class Execution {
     return sections.back();
   }
 
-  static std::string volumeTitle(const Volume& volume) { return volume.driveLetter.empty() ? volumePath(volume.id) : volume.driveLetter; }
+  static std::string volumeTitle(const Volume& volume) {
+    return !volume.driveLetter || volume.driveLetter->empty() ? volumePath(volume.id) : *volume.driveLetter;
+  }
 
-  void runtimeConfig() {
+  UwfStateSnapshot tryStateSnapshot() const {
+    try {
+      return system.stateSnapshot();
+    } catch (...) {
+      return {};
+    }
+  }
+
+  void runtimeConfig(const bool includeCurrentSession) {
     auto& section = appendSection(result.sections, "Runtime");
     booleanField(GetBoolean{BooleanProperty::HormEnabled}, section, "HORM");
     booleanField(GetBoolean{BooleanProperty::ShutdownPending}, section, "Shutdown pending");
-    booleanField(GetBoolean{BooleanProperty::OverlayCommit}, section, "Full commit");
+    if (const auto snapshot = tryStateSnapshot(); snapshot && !snapshot->current.filterEnabled.has_value()) {
+      if (includeCurrentSession) {
+        (void)filterObservation(Session::Current);
+      } else {
+        canceled();
+        try {
+          (void)dispatchRequest(GetBoolean{BooleanProperty::FilterEnabled, Session::Current});
+        } catch (const Error& error) {
+          if (error.failure().kind == ErrorKind::Canceled) throw;
+        } catch (...) {
+        }
+      }
+    }
+    booleanField(GetBoolean{BooleanProperty::OverlayCommit}, section, "Full commit", ReadRequirement::Optional);
   }
 
-  void servicingConfig(const Session session, ConsoleSection& section) {
-    booleanField(GetBoolean{BooleanProperty::ServicingEnabled, session}, section, "Servicing");
+  void servicingConfig(const Session session, ConsoleSection& section, const ReadRequirement requirement = ReadRequirement::Required) {
+    booleanField(GetBoolean{BooleanProperty::ServicingEnabled, session}, section, "Servicing", requirement);
   }
 
   void overlayConfig(const Session session, ConsoleSection& section, const bool includeFilter) {
@@ -251,27 +312,35 @@ class Execution {
                          : filter.failure ? std::optional<bool>{}
                                           : std::optional{std::get<bool>(filter.value)};
     if (const auto type = observe(GetNumber{NumberProperty::OverlayType, session}, section, "Overlay type")) {
-      const auto text = *type == static_cast<std::uint32_t>(OverlayType::Ram)    ? "RAM"
-                        : *type == static_cast<std::uint32_t>(OverlayType::Disk) ? "Disk"
-                                                                                 : "Unknown (" + std::to_string(*type) + ')';
+      const auto storage = core::overlayTypeFromValue(*type);
+      const auto text = storage == core::OverlayType::RAM ? "RAM" : storage == core::OverlayType::Disk ? "Disk" : "Unknown (" + std::to_string(*type) + ')';
       section.fields.push_back({"Overlay type", text});
     }
     sizeField(GetNumber{NumberProperty::MaximumOverlaySize, session}, section, "Maximum size");
-    const auto overlayFlags = observe(GetNumber{NumberProperty::OverlayFlags, session}, section, "Overlay options");
+    const auto overlayFlags = observe(GetNumber{NumberProperty::OverlayFlags, session}, section, "Overlay options", ReadRequirement::Optional);
     if (overlayFlags) {
       section.fields.push_back({"Free-space passthrough", booleanText((*overlayFlags & flags::passthrough) != 0)});
       section.fields.push_back({"Persistent overlay", booleanText((*overlayFlags & flags::persistent) != 0)});
       section.fields.push_back({"Read-only media mode", booleanText((*overlayFlags & flags::readOnlyMedia) != 0)});
       const auto additional = *overlayFlags & ~(flags::passthrough | flags::persistent | flags::readOnlyMedia);
       if (additional != 0) section.fields.push_back({"Additional flags", std::format("0x{:08X}", additional)});
-      if (session == Session::Current && (*overlayFlags & flags::persistent) != 0) {
-        if (enabled && *enabled)
-          resetPolicyField(GetNumber{NumberProperty::ResetPersistentState}, section, "Reset on next boot");
-        else if (enabled)
+      if ((*overlayFlags & flags::persistent) != 0) {
+        if (session == Session::Next || enabled.value_or(false)) {
+          constexpr auto property = NumberProperty::ResetPersistentState;
+          const auto& reset = cachedObservation(resetObservation, GetNumber{property}, ReadRequirement::Optional);
+          if (reset.failure && isCapabilityAbsentOnHost(reset))
+            section.fields.push_back({"Reset on next boot", "Not supported"});
+          else
+            section.fields.push_back(
+                {"Reset on next boot", reset.failure ? "" : resetPolicyText(property, std::get<std::uint32_t>(reset.value)), reset.failure});
+        } else if (enabled) {
           section.fields.push_back({"Reset on next boot", "Not applicable (UWF is disabled)"});
-      }
-      if (session == Session::Next && (*overlayFlags & flags::persistent) != 0) {
-        resetPolicyField(GetNumber{NumberProperty::ResetPersistentStateSavedMode, session}, section, "Default reset policy");
+        }
+        if (session == Session::Next) {
+          constexpr auto property = NumberProperty::ResetPersistentStateSavedMode;
+          if (const auto saved = observe(GetNumber{property, session}, section, "Default reset policy", ReadRequirement::Optional))
+            section.fields.push_back({"Default reset policy", resetPolicyText(property, *saved)});
+        }
       }
     }
     if (session == Session::Current) {
@@ -297,11 +366,11 @@ class Execution {
 
   void volumeConfig(const Volume& entry, const Session session, ConsoleSection& section) {
     section.fields = {{"Volume GUID", volumePath(entry.id)},
-                      {"Drive letter", entry.driveLetter.empty() ? "(none reported)" : entry.driveLetter},
+                      {"Drive letter", !entry.driveLetter || entry.driveLetter->empty() ? "(none reported)" : *entry.driveLetter},
                       {"Protection", booleanText(entry.protectedVolume)},
                       {"Binding", entry.bindByDriveLetter ? "Drive letter" : "Volume identity"}};
     if (entry.commitPending) section.fields.push_back({"Commit pending", booleanText(*entry.commitPending)});
-    if (const auto marker = observe(GetSwapfileSize{entry.id, session}, section, "Swapfile host")) {
+    if (const auto marker = observe(GetSwapfileSize{entry.id, session}, section, "Swapfile host", ReadRequirement::Optional)) {
       const auto text = *marker == 0 ? "No" : *marker == 1 ? "Yes" : "Unknown (" + std::to_string(*marker) + ')';
       section.fields.push_back({"Swapfile host", text});
     }
@@ -312,8 +381,13 @@ class Execution {
   void volumeReports(const Session session, ConsoleSection& section, const VolumeReport report) {
     const auto inventory = observe(GetVolumes{session}, section, "Volumes");
     if (!inventory) return;
-    section.fields.push_back({"Count", std::to_string(inventory->size())});
-    for (const auto& entry : *inventory) {
+    if (inventory->complete) {
+      section.fields.push_back({"Count", std::to_string(inventory->volumes.size())});
+    } else {
+      section.fields.push_back({"Observed count", std::to_string(inventory->volumes.size())});
+      section.fields.push_back({"Inventory", "Partial (provider may omit configured volumes without a reported volume name)"});
+    }
+    for (const auto& entry : inventory->volumes) {
       auto& child = appendSection(section.children, volumeTitle(entry));
       if (report == VolumeReport::Configuration)
         volumeConfig(entry, session, child);
@@ -330,24 +404,34 @@ class Execution {
       auto& group = appendSection(result.sections, sessionText(session) + " session");
       auto& section = appendSection(group.children, volumePath(identity));
       section.fields.push_back({"Volume GUID", volumePath(identity)});
-      // The session's authoritative inventory owns metadata and absence.
-      const auto inventory = observe(GetVolumes{session}, section, "Configuration");
-      if (!inventory) {
-        allObserved = false;
-        continue;
-      }
-      const auto entry = std::ranges::find_if(*inventory, [&](const Volume& candidate) { return normalizeVolumeId(candidate.id) == identity; });
-      if (entry == inventory->end()) {
+      // Query the targeted volume directly so an unrelated broken volume entry
+      // never blocks single-volume reports.
+      const auto exact = invoke(GetVolume{identity, session});
+      if (exact.succeeded()) {
+        ++result.reads.succeeded;
+        const auto& resolved = std::get<Volume>(exact.value);
+        found = true;
+        section.title = volumeTitle(resolved);
+        section.fields.clear();
+        if (report == VolumeReport::Configuration)
+          volumeConfig(resolved, session, section);
+        else
+          fileExclusions(resolved.id, session, section, true);
+      } else if (isAuthoritativeVolumeAbsence(exact)) {
+        ++result.reads.succeeded;
         section.fields.push_back({"Status", "Not configured"});
-        continue;
+      } else {
+        ++result.reads.failed;
+        if (exact.failure) {
+          // A non-authoritative NotFound cannot prove the volume is unconfigured;
+          // surface it as Unavailable (1722) so callers distinguish it from absence (1168).
+          auto failure = *exact.failure;
+          if (failure.kind == ErrorKind::NotFound) failure.kind = ErrorKind::Unavailable;
+          section.fields.push_back({"Configuration", {}, failure});
+          fail(failure, operationName(GetVolume{identity, session}));
+        }
+        allObserved = false;
       }
-      found = true;
-      section.title = volumeTitle(*entry);
-      section.fields.clear();
-      if (report == VolumeReport::Configuration)
-        volumeConfig(*entry, session, section);
-      else
-        fileExclusions(entry->id, session, section, true);
     }
     if (allObserved && !found)
       fail({ErrorKind::NotFound, Effect::None, "No UWF configuration exists for this volume in the requested sessions", {}}, "FindVolumeConfiguration");
@@ -362,44 +446,31 @@ class Execution {
   void configurationSession(const Session session) {
     auto& group = appendSection(result.sections, sessionText(session) + " session");
     filterField(session, group, "UWF filter");
-    servicingConfig(session, group);
+    servicingConfig(session, group, ReadRequirement::Optional);
     overlayConfig(session, appendSection(group.children, "Overlay"), false);
     volumeReports(session, appendSection(group.children, "Volumes"), VolumeReport::Configuration);
     registryExclusions(session, appendSection(group.children, "Registry exclusions"));
   }
 
   void protectAll() {
-    canceled();
-    if (!allVolumes) throw Error({ErrorKind::Unavailable, Effect::None, "The all-volume protection service is unavailable", {}});
-    compat::AllVolumeProtectionResult receipt;
-    try {
-      receipt = allVolumes->execute(ProtectAll{}, context);
-    } catch (const Error& error) {
-      fail(error.failure(), "ProtectAllVolumes");
-      result.attempts.insert(result.attempts.end(), error.attempts().begin(), error.attempts().end());
-      return;
-    } catch (const std::exception& error) {
-      fail({ErrorKind::Failed, Effect::Uncertain, error.what(), {}}, "ProtectAllVolumes");
-      return;
-    } catch (...) {
-      fail({ErrorKind::Failed, Effect::Uncertain, "The all-volume protection port raised an unknown error", {}}, "ProtectAllVolumes");
+    const auto response = invoke(ProtectAll{});
+    const auto* receipt = std::get_if<AllVolumeProtectionResult>(&response.value);
+    if (!receipt) {
+      if (response.failure) fail(*response.failure, "ProtectAll");
       return;
     }
-    result.effect = combineEffects(result.effect, receipt.effect);
-    ConsoleSection section{"Volume protection - Next", {{"Targets", std::to_string(receipt.items.size())}}, {}};
-    for (const auto& item : receipt.items) {
+    ConsoleSection section{"Volume protection - Next", {{"Processed targets", std::to_string(receipt->items.size())}}, {}};
+    for (const auto& item : receipt->items) {
       result.attempts.insert(result.attempts.end(), item.attempts.begin(), item.attempts.end());
-      result.effect = combineEffects(result.effect, item.effect);
       section.items.push_back(volumePath(item.volume) + ": " +
-                              (item.failure               ? "Error: " + std::string(consoleFailureSummary(item.failure->kind))
-                               : item.completionConfirmed ? "Protected"
-                                                          : "Unconfirmed"));
+                              (item.failure                       ? "Error: " + std::string(consoleFailureSummary(item.failure->kind))
+                               : item.confirmedProtection == true ? "Protected"
+                                                                  : "Unconfirmed"));
       if (item.failure) fail(*item.failure, "ProtectAllVolumes " + volumePath(item.volume));
     }
-    if (receipt.failure) fail(*receipt.failure, "ProtectAllVolumes");
-    if (!receipt.succeeded() && !result.failure)
-      fail({ErrorKind::Failed, receipt.effect, "All-volume protection could not be confirmed", {}}, "ProtectAllVolumes");
-    if (receipt.succeeded()) section.fields.push_back({"Configuration", "Next session; restart Windows to load the saved configuration"});
+    if (receipt->batchFailure) fail(*receipt->batchFailure, "ProtectAllVolumes");
+    if (response.failure && (!result.failure || result.failure->details.empty())) fail(*response.failure, "ProtectAll");
+    if (response.succeeded()) section.fields.push_back({"Configuration", "Next session; restart Windows to load the saved configuration"});
     result.sections.push_back(std::move(section));
   }
 
@@ -407,11 +478,20 @@ class Execution {
     ConsoleSection section{"Overlay - Current", {}, {}};
     const auto enabled = filterField(Session::Current, section, "UWF filter");
     const std::string field = available ? "Available space (MB)" : "Consumption (MB)";
-    if (enabled && !*enabled)
+    if (enabled && !*enabled) {
       section.fields.push_back({field, "Not applicable (UWF is disabled)"});
-    else if (enabled)
-      if (const auto value = observe(GetOverlayUsage{}, section, "Overlay usage"))
-        section.fields.push_back({field, std::to_string(available ? value->availableMb : value->consumptionMb)});
+    } else if (enabled) {
+      auto response = invoke(GetOverlayUsage{});
+      if (response.failure) {
+        ++result.reads.failed;
+        section.fields.push_back({"Overlay usage", {}, response.failure});
+        fail(*response.failure, "GetOverlayUsage");
+      } else {
+        ++result.reads.succeeded;
+        const auto value = std::get<OverlayUsage>(response.value);
+        section.fields.push_back({field, std::to_string(available ? value.availableMb : value.consumptionMb)});
+      }
+    }
     result.sections.push_back(std::move(section));
   }
 
@@ -435,6 +515,7 @@ class Execution {
 
   void run(const UwfmgrCommand& command) {
     canceled();
+    if (isReadOnlyReport(command.kind)) readBatch.emplace(system);
     switch (command.kind) {
       case UwfmgrKind::FilterEnable:
       case UwfmgrKind::FilterDisable:
@@ -458,7 +539,7 @@ class Execution {
         return;
       case UwfmgrKind::OverlaySetType:
         mutate(SetNumber{NumberProperty::OverlayType,
-                         static_cast<std::uint32_t>(toLowerAscii(command.args.at(0)) == "ram" ? OverlayType::Ram : OverlayType::Disk)},
+                         static_cast<std::uint32_t>(toLowerAscii(command.args.at(0)) == "ram" ? core::OverlayType::RAM : core::OverlayType::Disk)},
                "Overlay type saved", true);
         return;
       case UwfmgrKind::OverlaySetPassthrough:
@@ -523,20 +604,32 @@ class Execution {
                "Registry deletion commit completed");
         return;
       case UwfmgrKind::ServicingEnable:
-      case UwfmgrKind::ServicingDisable:
-        mutate(SetBoolean{BooleanProperty::ServicingEnabled, command.kind == UwfmgrKind::ServicingEnable}, "Servicing transition completed", true);
+      case UwfmgrKind::ServicingDisable: {
+        const bool enabling = command.kind == UwfmgrKind::ServicingEnable;
+        mutate(SetBoolean{BooleanProperty::ServicingEnabled, enabling}, "Servicing transition completed", true);
+        if (!enabling && !result.failure && system.stateSnapshot()->runtime.servicingStatus == compat::servicingStatus::failed) {
+          result.failure = ConsoleFailureSummary{Failure{ErrorKind::Failed, Effect::Confirmed, "Servicing exit failed to restore the saved filter state", {}},
+                                                 {},
+                                                 "Servicing exit failed to restore the previous UWF filter state."};
+          result.exitCode = consoleFailureExitCode(ErrorKind::Failed);
+          result.sections.clear();
+        }
         return;
+      }
       case UwfmgrKind::ServicingUpdateWindows:
         update();
         return;
-      case UwfmgrKind::GetConfig:
+      case UwfmgrKind::GetConfig: {
         result.title = "UWF configuration";
-        runtimeConfig();
-        for (const auto session : selectedSessions(command.args)) {
+        const auto sessions = selectedSessions(command.args);
+        const bool includesCurrent = std::ranges::find(sessions, Session::Current) != sessions.end();
+        runtimeConfig(includesCurrent);
+        for (const auto session : sessions) {
           configurationSession(session);
           if (session == Session::Next) result.notes.emplace_back("Changes to next-session configuration take effect after restarting Windows.");
         }
         return;
+      }
       case UwfmgrKind::OverlayGetConfig:
         result.title = "Overlay configuration";
         for (const auto session : selectedSessions(command.args)) {
@@ -583,39 +676,44 @@ class Execution {
     }
   }
 
+  std::string pendingPublicReason;
+
  private:
   const Uwf& system;
   const ConsoleEnvironment& environment;
   const Context& context;
-  const AllVolumeProtection* allVolumes;
+  std::optional<UwfTransport::ReadBatch> readBatch;
   std::array<std::optional<Response>, 2> filterObservations;
+  std::optional<Response> resetObservation;
 };
 }  // namespace
 
+bool consoleCommandRequiresInitialRefresh(const UwfmgrKind kind) noexcept { return !isDirectReadOnlyCommand(kind); }
 int consoleFailureExitCode(const compat::ErrorKind kind) { return failurePresentation(kind).exitCode; }
 std::string_view consoleFailureSummary(const compat::ErrorKind kind) { return failurePresentation(kind).summary; }
 
 ConsoleCommandResult executeConsoleCommand(const UwfmgrCommand& command, const compat::Uwf& system, const ConsoleEnvironment& environment,
-                                           const compat::Context& context, const compat::AllVolumeProtection* allVolumes) {
-  Execution execution(system, environment, context, allVolumes);
+                                           const compat::Context& context) {
+  Execution execution(system, environment, context);
   bool commandValidated = false;
   try {
     const auto canonical = canonicalCommand(command);
     commandValidated = true;
     execution.run(canonical);
   } catch (const compat::Error& error) {
-    execution.result.interrupted = commandValidated;
-    if (!commandValidated && error.failure().kind == ErrorKind::InvalidArgument) execution.result.publicReason = error.failure().message;
-    execution.fail(error.failure(), commandValidated ? "Command" : "ValidateCommand");
+    execution.result.reads.interrupted = commandValidated;
+    std::string publicReason = std::move(execution.pendingPublicReason);
+    if (publicReason.empty() && !commandValidated && error.failure().kind == ErrorKind::InvalidArgument) publicReason = error.failure().message;
+    execution.fail(error.failure(), commandValidated ? "Command" : "ValidateCommand", std::move(publicReason));
     execution.result.attempts.insert(execution.result.attempts.end(), error.attempts().begin(), error.attempts().end());
   } catch (const std::out_of_range&) {
-    execution.result.interrupted = commandValidated;
+    execution.result.reads.interrupted = commandValidated;
     execution.fail({ErrorKind::InvalidArgument, Effect::None, "A required command argument is missing", {}});
   } catch (const std::exception& error) {
-    execution.result.interrupted = commandValidated;
+    execution.result.reads.interrupted = commandValidated;
     execution.fail({ErrorKind::Failed, Effect::None, error.what(), {}});
   } catch (...) {
-    execution.result.interrupted = commandValidated;
+    execution.result.reads.interrupted = commandValidated;
     execution.fail({ErrorKind::Failed, Effect::None, "The command could not be completed because of an unknown error", {}});
   }
   return std::move(execution.result);

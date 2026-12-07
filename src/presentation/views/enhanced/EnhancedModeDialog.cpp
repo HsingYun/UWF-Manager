@@ -3,13 +3,13 @@
 #include "presentation/views/enhanced/EnhancedModeDialog.h"
 
 #include <QColor>
-#include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QPushButton>
 #include <QSizePolicy>
@@ -19,7 +19,6 @@
 #include <utility>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/feedback/Notice.h"
 #include "presentation/controls/feedback/StatusBadge.h"
@@ -29,6 +28,7 @@
 #include "presentation/controls/navigation/Disclosure.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogAppearance.h"
 #include "presentation/dialogs/DialogLayout.h"
@@ -37,10 +37,25 @@ namespace uwf::ui {
 
 namespace {
 
-void renderIssueLabel(Notice& label, const QString& text, const Sem tone) {
-  label.setText(text);
-  label.setVisible(!text.isEmpty());
-  label.setTone(tone == Sem::Danger ? Notice::Tone::Error : tone == Sem::Warn ? Notice::Tone::Warning : Notice::Tone::Neutral);
+Notice::Tone noticeTone(const presentation::EnhancedModeViewModel::FeedbackTone tone) {
+  using Tone = presentation::EnhancedModeViewModel::FeedbackTone;
+  switch (tone) {
+    case Tone::Neutral:
+      return Notice::Tone::Neutral;
+    case Tone::Success:
+      return Notice::Tone::Success;
+    case Tone::Warning:
+      return Notice::Tone::Warning;
+    case Tone::Error:
+      return Notice::Tone::Error;
+  }
+  return Notice::Tone::Neutral;
+}
+
+void renderNotice(Notice& notice, const QString& text, const presentation::EnhancedModeViewModel::FeedbackTone tone) {
+  notice.setText(text);
+  notice.setVisible(!text.isEmpty());
+  notice.setTone(noticeTone(tone));
 }
 
 ContentHintBox* selectableValue(const QString& text, QWidget* parent, const qreal lineHeight = 19.2) {
@@ -73,7 +88,7 @@ EnhancedModeDialog::EnhancedModeDialog(std::shared_ptr<presentation::EnhancedMod
   shieldSurface->setBorder({}, 8);
   auto* shieldLayout = new QVBoxLayout(shieldSurface);
   shieldLayout->setContentsMargins(10, 10, 10, 10);
-  auto* heroIcon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/enhanced.svg")), 28, design::Color::Accent, shieldSurface);
+  auto* heroIcon = new IconView(QIcon(QStringLiteral(":/icons/enhanced.svg")), 28, design::Color::Accent, shieldSurface);
   heroIcon->setObjectName(QStringLiteral("enhancedModeHeroIcon"));
   shieldLayout->addWidget(heroIcon);
   auto* introduction = new QWidget(this);
@@ -94,9 +109,9 @@ EnhancedModeDialog::EnhancedModeDialog(std::shared_ptr<presentation::EnhancedMod
   introductionLayout->addWidget(tagline);
   hero->addWidget(new AlignedGraphic(shieldSurface, introduction, TextAnchor::VisibleBlock, this));
   hero->addWidget(introduction, 1);
-  m_statusLabel = new StatusBadge(this);
-  m_statusLabel->setObjectName(QStringLiteral("enhancedModeStatus"));
-  hero->addWidget(m_statusLabel, 0, Qt::AlignVCenter);
+  m_statusBadge = new StatusBadge(this);
+  m_statusBadge->setObjectName(QStringLiteral("enhancedModeStatus"));
+  hero->addWidget(m_statusBadge, 0, Qt::AlignVCenter);
   rootLayout->addLayout(hero);
 
   auto* settings = new Surface(design::Color::Surface, this);
@@ -114,7 +129,7 @@ EnhancedModeDialog::EnhancedModeDialog(std::shared_ptr<presentation::EnhancedMod
     auto* layout = new QHBoxLayout(row);
     layout->setContentsMargins(18, 15, 18, 15);
     layout->setSpacing(14);
-    auto* graphic = new IconView(ThemeManager::instance().icon(icon), 20, design::Color::Muted, row);
+    auto* graphic = new IconView(QIcon(icon), 20, design::Color::Muted, row);
     graphic->setObjectName(objectName + QStringLiteral("Icon"));
     auto* text = new QVBoxLayout();
     text->setSpacing(3);
@@ -161,7 +176,7 @@ EnhancedModeDialog::EnhancedModeDialog(std::shared_ptr<presentation::EnhancedMod
   auto* fallbackRow = new QHBoxLayout(m_fallbackHint);
   fallbackRow->setContentsMargins(0, 0, 0, 0);
   fallbackRow->setSpacing(9);
-  auto* fallbackIcon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/info.svg")), 17, design::Color::Muted, this);
+  auto* fallbackIcon = new IconView(QIcon(QStringLiteral(":/icons/info.svg")), 17, design::Color::Muted, this);
   fallbackIcon->setObjectName(QStringLiteral("enhancedModeFallbackIcon"));
   fallbackRow->addWidget(new AlignedGraphic(fallbackIcon, fallback, this));
   fallbackRow->addWidget(fallback, 1);
@@ -242,32 +257,32 @@ EnhancedModeDialog::EnhancedModeDialog(std::shared_ptr<presentation::EnhancedMod
   m_serviceDetails->hide();
   details->setContent(serviceContent);
   rootLayout->addWidget(details);
-  m_issueLabel = new Notice(this);
-  m_issueLabel->setObjectName(QStringLiteral("enhancedModeIssue"));
-  rootLayout->insertWidget(1, m_issueLabel);
+  m_issueNotice = new Notice(this);
+  m_issueNotice->setObjectName(QStringLiteral("enhancedModeIssue"));
+  rootLayout->insertWidget(1, m_issueNotice);
 
-  m_detailLabel = new Notice(this);
-  m_detailLabel->setObjectName(QStringLiteral("enhancedModeDetail"));
-  rootLayout->addWidget(m_detailLabel);
+  m_detailNotice = new Notice(this);
+  m_detailNotice->setObjectName(QStringLiteral("enhancedModeDetail"));
+  rootLayout->addWidget(m_detailNotice);
   rootLayout->addStretch();
-  for (auto* text : {m_issueLabel, m_detailLabel}) {
+  for (auto* text : {m_issueNotice, m_detailNotice}) {
     text->setFocusPolicy(Qt::ClickFocus);
   }
   auto* actions = new QDialogButtonBox(this);
   auto* auxiliary = new QDialogButtonBox(this);
   m_removeButton = new QPushButton(I18n::tr("Delete service") + QChar(0x2026), this);
-  m_removeButton->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/trash.svg")));
-  m_removeButton->setProperty("designRole", "dangerQuiet");
+  m_removeButton->setIcon(QIcon(QStringLiteral(":/icons/trash.svg")));
+  setButtonRole(m_removeButton, ButtonRole::DangerQuiet);
   m_removeButton->setObjectName(QStringLiteral("enhancedModeRemoveButton"));
   m_removeButton->setToolTip(I18n::tr("Stop and delete the enhanced mode service, including any remaining service registry data."));
   m_removeButton->setAutoDefault(false);
-  setDialogAction(m_removeButton, DialogAction::DestructiveSecondary);
   auxiliary->addButton(m_removeButton, QDialogButtonBox::DestructiveRole);
 
   auto* close = new QPushButton(I18n::tr("Close"), this);
   close->setObjectName(QStringLiteral("enhancedModeCloseButton"));
   close->setDefault(true);
   actions->addButton(close, QDialogButtonBox::RejectRole);
+  bindRejectionButton(close);
 
   m_changeButton = new QPushButton(this);
   m_changeButton->setObjectName(QStringLiteral("enhancedModeChangeButton"));
@@ -276,10 +291,8 @@ EnhancedModeDialog::EnhancedModeDialog(std::shared_ptr<presentation::EnhancedMod
   connect(close, &QPushButton::clicked, this, &QDialog::reject);
   connect(m_changeButton, &QPushButton::clicked, m_viewModel.get(), &presentation::EnhancedModeViewModel::applyRequestedState);
   connect(m_removeButton, &QPushButton::clicked, m_viewModel.get(), &presentation::EnhancedModeViewModel::removeService);
-  connect(m_viewModel.get(), &presentation::EnhancedModeViewModel::statusChanged, this, &EnhancedModeDialog::render);
-  connect(m_viewModel.get(), &presentation::EnhancedModeViewModel::statusUnavailable, this, &EnhancedModeDialog::render);
+  // feedbackChanged is emitted for every status, unavailability, and operation-start update.
   connect(m_viewModel.get(), &presentation::EnhancedModeViewModel::feedbackChanged, this, &EnhancedModeDialog::render);
-  connect(m_viewModel.get(), &presentation::EnhancedModeViewModel::operationStarted, this, &EnhancedModeDialog::render);
   frame->setActions(actions, auxiliary);
 
   m_viewModel->refreshStatus();
@@ -288,67 +301,49 @@ EnhancedModeDialog::EnhancedModeDialog(std::shared_ptr<presentation::EnhancedMod
 void EnhancedModeDialog::render() {
   const auto view = m_viewModel->statusText();
   using Tone = presentation::EnhancedModeViewModel::FeedbackTone;
-  auto* badge = static_cast<StatusBadge*>(m_statusLabel);
-  badge->setText(view.label);
+  m_statusBadge->setText(view.label);
   const bool enabled = view.statusTone == Tone::Success;
-  badge->setTone(enabled                            ? design::Color::Success
-                 : view.statusTone == Tone::Warning ? design::Color::Warning
-                 : view.statusTone == Tone::Error   ? design::Color::Danger
-                                                    : design::Color::Muted,
-                 enabled                            ? design::Color::SuccessBg
-                 : view.statusTone == Tone::Warning ? design::Color::WarningBg
-                 : view.statusTone == Tone::Error   ? design::Color::DangerBg
-                                                    : design::Color::SurfaceSoft);
-  badge->setIcon(view.icon.isEmpty() ? QIcon{} : ThemeManager::instance().icon(view.icon));
+  m_statusBadge->setTone(enabled                            ? design::Color::Success
+                         : view.statusTone == Tone::Warning ? design::Color::Warning
+                         : view.statusTone == Tone::Error   ? design::Color::Danger
+                                                            : design::Color::Muted,
+                         enabled                            ? design::Color::SuccessBg
+                         : view.statusTone == Tone::Warning ? design::Color::WarningBg
+                         : view.statusTone == Tone::Error   ? design::Color::DangerBg
+                                                            : design::Color::SurfaceSoft);
+  m_statusBadge->setIcon(view.icon.isEmpty() ? QIcon{} : QIcon(view.icon));
   m_serviceValue->setText(view.service);
-  static_cast<TextLabel*>(m_serviceValue)->setColorRole(enabled ? design::Color::Success : design::Color::Muted);
+  m_serviceValue->setColorRole(enabled ? design::Color::Success : design::Color::Muted);
   m_stagingValue->setText(view.staging);
   m_stagingDescription->setText(view.stagingDescription);
   m_fallbackHint->setVisible(view.showFallbackCommitHint);
   m_serviceFacts->setVisible(view.showFacts);
   m_serviceDetails->setVisible(!view.showFacts && !view.details.isEmpty());
-  m_serviceDetails->setPlainText(view.details);
-  const std::array values{QStringLiteral("UWFManagerEnhanced"), view.account, view.startup, QDir::toNativeSeparators(QCoreApplication::applicationFilePath()),
-                          view.agent};
+  if (m_serviceDetails->toPlainText() != view.details) m_serviceDetails->setPlainText(view.details);
+  const std::array values{view.serviceName, view.account, view.startup, view.executablePath, view.agent};
   for (std::size_t index = 0; index < values.size(); ++index)
     if (m_serviceValues[index]->toPlainText() != values[index]) m_serviceValues[index]->setPlainText(values[index]);
   m_changeButton->setText(view.action);
-  m_changeButton->setIcon(view.actionIcon.isEmpty() ? QIcon{} : ThemeManager::instance().icon(view.actionIcon));
+  m_changeButton->setIcon(view.actionIcon.isEmpty() ? QIcon{} : QIcon(view.actionIcon));
   setDialogAction(m_changeButton, view.primaryAction ? DialogAction::Primary : DialogAction::Secondary);
   m_changeButton->setEnabled(view.canApply);
   m_removeButton->setEnabled(view.canRemove);
-  renderIssueLabel(*m_issueLabel, view.issues, view.issueTone == Tone::Error ? Sem::Danger : view.issueTone == Tone::Warning ? Sem::Warn : Sem::FgMuted);
-  m_issueLabel->setHeading(view.issueHeading);
+  setRejectionEnabled(!m_viewModel->operationInProgress());
+  renderNotice(*m_issueNotice, view.issues, view.issueTone);
+  m_issueNotice->setHeading(view.issueHeading);
   renderOperationFeedback();
 }
 
 void EnhancedModeDialog::renderOperationFeedback() {
   if (!m_viewModel->operationFeedback()) {
-    m_detailLabel->setText({});
-    m_detailLabel->hide();
+    m_detailNotice->setText({});
+    m_detailNotice->hide();
     return;
   }
 
-  Sem detailSem = Sem::FgMuted;
-  switch (m_viewModel->operationFeedback()->tone) {
-    case presentation::EnhancedModeViewModel::FeedbackTone::Neutral:
-      break;
-    case presentation::EnhancedModeViewModel::FeedbackTone::Success:
-      detailSem = Sem::AddOk;
-      break;
-    case presentation::EnhancedModeViewModel::FeedbackTone::Warning:
-      detailSem = Sem::Warn;
-      break;
-    case presentation::EnhancedModeViewModel::FeedbackTone::Error:
-      detailSem = Sem::Danger;
-      break;
-  }
-  m_detailLabel->setText(m_viewModel->operationFeedback()->detail);
-  m_detailLabel->show();
-  m_detailLabel->setTone(detailSem == Sem::Danger  ? Notice::Tone::Error
-                         : detailSem == Sem::Warn  ? Notice::Tone::Warning
-                         : detailSem == Sem::AddOk ? Notice::Tone::Success
-                                                   : Notice::Tone::Neutral);
+  m_detailNotice->setText(m_viewModel->operationFeedback()->detail);
+  m_detailNotice->show();
+  m_detailNotice->setTone(noticeTone(m_viewModel->operationFeedback()->tone));
 }
 
 }  // namespace uwf::ui

@@ -26,7 +26,7 @@ uwf_add_test(UwfSharedValueTests
 uwf_add_test(UwfDomainPolicyTests
         LAYER domain FEATURE configuration RUNTIME appless
         SOURCES domain/uwf/DomainPolicyTests.cpp
-        LIBRARIES UwfDomain UwfObjectNameComparison Qt6::Test
+        LIBRARIES UwfDomain Qt6::Test
 )
 
 uwf_add_test(UwfCollectionContractTests
@@ -43,22 +43,16 @@ uwf_add_test(UwfFailureSolverTests
         LIBRARIES UwfContractSolvers Qt6::Test
 )
 
-uwf_add_test(UwfAllVolumeProtectionSolverTests
-        LAYER domain FEATURE all-volume-protection RUNTIME appless
-        SOURCES domain/uwf/AllVolumeProtectionSolverTests.cpp
-        LIBRARIES UwfAllVolumeProtectionSolvers Qt6::Test
-)
-
-uwf_add_test(UwfCompositeAllVolumeProtectionTests
+uwf_add_test(UwfAllVolumeProtectionTests
         LAYER application FEATURE all-volume-protection RUNTIME appless
-        SOURCES application/uwf/CompositeAllVolumeProtectionTests.cpp
-        LIBRARIES UwfAllVolumeProtection Qt6::Test
+        SOURCES application/uwf/AllVolumeProtectionTests.cpp
+        LIBRARIES UwfRequestPrecheck UwfContractSolvers UwfApplication Qt6::Test
 )
 
 uwf_add_test(UwfPrecheckDifferentialTests
         LAYER infrastructure FEATURE uwf-compatibility RUNTIME appless
         SOURCES infrastructure/uwf/simulation/UwfPrecheckDifferentialTests.cpp
-        LIBRARIES UwfRequestPrecheck UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfRequestPrecheck UwfContractSolvers UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_application_case(ConfigurationDraftTests configuration application/configuration/ConfigurationDraftTests.cpp)
@@ -66,31 +60,31 @@ uwf_add_application_case(ConfigurationDraftTests configuration application/confi
 uwf_add_test(UwfStateExecutionTests
         LAYER application FEATURE uwf-state RUNTIME appless
         SOURCES application/uwf/UwfStateExecutionTests.cpp
-        LIBRARIES UwfRequestPrecheck UwfCompatibilityRuntime Qt6::Test
+        LIBRARIES UwfRequestPrecheck UwfContractSolvers UwfCompatibilityRuntime Qt6::Test
 )
 
 uwf_add_test(UwfStateConsistencyTests
         LAYER application FEATURE uwf-state RUNTIME appless
         SOURCES application/uwf/UwfStateConsistencyTests.cpp
-        LIBRARIES UwfApplication UwfRequestPrecheck UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfApplication UwfRequestPrecheck UwfContractSolvers UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfStateMutationMatrixTests
         LAYER application FEATURE uwf-state RUNTIME appless
         SOURCES application/uwf/UwfStateMutationMatrixTests.cpp
-        LIBRARIES UwfApplication UwfRequestPrecheck UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfApplication UwfRequestPrecheck UwfContractSolvers UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfApplicationStateSourceTests
         LAYER application FEATURE uwf-state RUNTIME appless
         SOURCES application/uwf/UwfApplicationStateSourceTests.cpp
-        LIBRARIES UwfApplication UwfRequestPrecheck UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfApplication UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfReadStateTests
         LAYER application FEATURE uwf-state RUNTIME appless
         SOURCES application/uwf/UwfReadStateTests.cpp
-        LIBRARIES UwfApplication UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfApplication UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfFallbackTests
@@ -102,18 +96,18 @@ uwf_add_test(UwfFallbackTests
 uwf_add_test(UwfFakeIntegrationTests
         LAYER infrastructure FEATURE uwf-compatibility RUNTIME appless
         SOURCES infrastructure/uwf/simulation/UwfFakeIntegrationTests.cpp
-        LIBRARIES UwfApplication UwfRequestPrecheck UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfApplication UwfSessionComposition UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfFakeStageContractTests
         LAYER infrastructure FEATURE uwf-compatibility RUNTIME appless
         SOURCES infrastructure/uwf/simulation/UwfFakeStageContractTests.cpp
-        LIBRARIES UwfApplication UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfApplication UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_application_case(ConfigurationImportTests configuration application/configuration/ConfigurationImportTests.cpp)
 
-uwf_add_application_case(ConfigurationExecutionTests configuration application/configuration/ConfigurationExecutionTests.cpp UwfTestApplicationSupport UwfTestCompatibilitySupport UwfAllVolumeProtection)
+uwf_add_application_case(ConfigurationExecutionTests configuration application/configuration/ConfigurationExecutionTests.cpp UwfTestApplicationSupport UwfTestCompatibilitySupport)
 
 uwf_add_test(UwfConfigurationLifecycleTests
         LAYER presentation FEATURE configuration-lifecycle RUNTIME eventloop
@@ -141,13 +135,13 @@ uwf_add_application_case(OverlayCatalogTests overlay application/overlay/Overlay
 
 uwf_add_application_case(UwfmgrCommandCodecTests commands application/configuration/commands/UwfmgrCommandCodecTests.cpp)
 
-uwf_add_application_case(ConsoleCommandExecutorTests console application/console/ConsoleCommandExecutorTests.cpp UwfTestCompatibilitySupport UwfAllVolumeProtection)
+uwf_add_application_case(ConsoleCommandExecutorTests console application/console/ConsoleCommandExecutorTests.cpp UwfTestCompatibilitySupport UwfSimulationApplication)
 
-uwf_add_application_case(ConfigurationScriptTests configuration application/configuration/planning/ConfigurationScriptTests.cpp UwfTestCompatibilitySupport UwfAllVolumeProtection)
+uwf_add_application_case(ConfigurationScriptTests configuration application/configuration/planning/ConfigurationScriptTests.cpp UwfTestCompatibilitySupport UwfSimulationApplication)
 
 uwf_add_application_case(OverlayPlanningTests configuration application/configuration/OverlayPlanningTests.cpp)
 
-uwf_add_application_case(OverlayStoragePlanningTests configuration application/configuration/OverlayStoragePlanningTests.cpp UwfTestCompatibilitySupport UwfRequestPrecheck)
+uwf_add_application_case(OverlayStoragePlanningTests configuration application/configuration/OverlayStoragePlanningTests.cpp UwfTestCompatibilitySupport UwfRequestPrecheck UwfSimulationApplication)
 
 uwf_add_test(UwfMainWindowViewModelTests
         LAYER presentation FEATURE shell RUNTIME eventloop
@@ -179,15 +173,13 @@ uwf_add_test(UwfOverlayFilesQueryManagerTests
 
 uwf_add_application_case(OverlayPolicyTests overlay-policy application/overlay/OverlayPolicyTests.cpp)
 
-uwf_add_application_case(OverlayMaintenanceTests overlay-maintenance application/overlay/OverlayMaintenanceTests.cpp UwfTestCompatibilitySupport)
+uwf_add_application_case(OverlayMaintenanceTests overlay-maintenance application/overlay/OverlayMaintenanceTests.cpp UwfTestCompatibilitySupport UwfRequestPrecheck UwfContractSolvers)
 
 uwf_add_application_case(OverlayMaintenanceExecutionTests configuration application/configuration/OverlayMaintenanceExecutionTests.cpp)
 
 uwf_add_application_case(OverlayPolicyEditorTests overlay-policy application/configuration/OverlayPolicyEditorTests.cpp UwfSimulationApplication)
-target_include_directories(UwfOverlayPolicyEditorTests PRIVATE "${PROJECT_SOURCE_DIR}/support/tests")
 
 uwf_add_application_case(OverlaySettingsEditSessionTests overlay-maintenance application/configuration/OverlaySettingsEditSessionTests.cpp UwfSimulationApplication)
-target_include_directories(UwfOverlaySettingsEditSessionTests PRIVATE "${PROJECT_SOURCE_DIR}/support/tests")
 
 uwf_add_application_case(MixedConfigurationTests configuration application/configuration/MixedConfigurationTests.cpp UwfTestApplicationSupport)
 
@@ -205,7 +197,7 @@ uwf_add_application_case(EditorPublicationTests configuration application/config
 
 uwf_add_application_case(RegistryBatchCommitterTests registry application/registry/RegistryBatchCommitterTests.cpp UwfTestApplicationSupport UwfTestCompatibilitySupport UwfRequestPrecheck)
 
-uwf_add_application_case(MaintenanceRepositoryTests uwf-maintenance application/uwf/MaintenanceRepositoryTests.cpp UwfTestCompatibilitySupport UwfRequestPrecheck)
+uwf_add_application_case(MaintenanceRepositoryTests uwf-maintenance application/uwf/MaintenanceRepositoryTests.cpp UwfTestCompatibilitySupport UwfRequestPrecheck UwfContractSolvers UwfSimulationApplication)
 
 uwf_add_test(UwfEnhancedModeSessionTests
         LAYER application FEATURE enhanced-mode RUNTIME eventloop
@@ -225,6 +217,12 @@ uwf_add_test(UwfEnhancedModeOperationsTests
         LIBRARIES UwfApplication UwfTestApplicationSupport UwfTestCompatibilitySupport Qt6::Test
 )
 
+uwf_add_test(UwfPreshutdownCommitGateTests
+        LAYER infrastructure FEATURE enhanced-mode RUNTIME appless
+        SOURCES infrastructure/windows/service/PreshutdownCommitGateTests.cpp
+        LIBRARIES Qt6::Test
+)
+
 uwf_add_test(UwfPagerTests
         LAYER presentation FEATURE pagination RUNTIME appless
         SOURCES presentation/models/PagerTests.cpp
@@ -232,7 +230,7 @@ uwf_add_test(UwfPagerTests
 )
 
 uwf_add_test(UwfTextFilePresentationTests
-        LAYER presentation FEATURE text-files RUNTIME appless
+        LAYER presentation FEATURE text-files RUNTIME eventloop
         SOURCES presentation/viewmodels/common/TextFilePresentationTests.cpp
         LIBRARIES UwfViewModels Qt6::Test
 )
@@ -241,11 +239,11 @@ uwf_add_test(UwfOverlayTextTests
         LAYER presentation FEATURE localization RUNTIME eventloop
         TRANSLATIONS
         SOURCES presentation/viewmodels/integration/OverlayTextTests.cpp
-        LIBRARIES UwfViewModels UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfViewModels UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfUserConfigExportViewModelTests
-        LAYER presentation FEATURE startup RUNTIME appless
+        LAYER presentation FEATURE startup RUNTIME eventloop
         SOURCES presentation/viewmodels/settings/UserConfigExportViewModelTests.cpp
         LIBRARIES UwfViewModels Qt6::Test
 )
@@ -308,7 +306,7 @@ uwf_add_test(UwfCommitOperationViewModelTests
 uwf_add_test(UwfFileStagingFailureLoggingTests
         LAYER presentation FEATURE staging RUNTIME eventloop
         SOURCES presentation/viewmodels/staging/FileStagingFailureLoggingTests.cpp
-        LIBRARIES UwfViewModels UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfViewModels UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfSystemInformationViewModelTests
@@ -334,7 +332,7 @@ uwf_add_test(UwfExclusionRemovalHintTests
         LAYER views FEATURE exclusions RUNTIME offscreen
         RESOURCES TRANSLATIONS
         SOURCES presentation/views/ExclusionRemovalHintTests.cpp
-        LIBRARIES UwfSimulationUi Qt6::Test
+        LIBRARIES UwfViews UwfSimulationUi Qt6::Test
 )
 
 uwf_add_test(UwfCommandOutputDialogTests
@@ -361,7 +359,7 @@ uwf_add_test(UwfUiComponentLinkTests
         LAYER composition FEATURE ui RUNTIME offscreen
         RESOURCES
         SOURCES composition/UiComponentLinkTests.cpp
-        LIBRARIES UwfSimulationUi Qt6::Test
+        LIBRARIES UwfViews UwfSimulationUi Qt6::Test
 )
 
 uwf_add_test(UwfPointerPressHistoryTests
@@ -389,6 +387,13 @@ uwf_add_test(UwfVisualGeometryTests
 )
 
 if (TARGET UwfApplicationPreview)
+    uwf_add_test(UwfPreviewRegistryTests
+            LAYER tools FEATURE preview RUNTIME appless
+            SOURCES tools/PreviewRegistryTests.cpp
+                    ../../tools/preview/PreviewRegistry.cpp
+                    ../../tools/preview/PreviewFileSystem.cpp
+            LIBRARIES UwfSimulationBackend UwfApplication Qt6::Test
+    )
     function(uwf_add_preview_smoke name mode page scenario modal title)
         cmake_parse_arguments(PARSE_ARGV 6 arg "" "" "ARGS;EXPECT")
         add_test(NAME "${name}"
@@ -414,4 +419,13 @@ if (TARGET UwfApplicationPreview)
     uwf_add_preview_smoke(UwfPreviewReviewSceneSmoke interactive review normal false "Review and apply changes"
             ARGS --command-preview --expand all
             EXPECT "\"reviewTabs\":1" "\"changeCommandsDisclosure\":true")
+    uwf_add_preview_smoke(UwfPreviewImportReportSmoke capture import report false ""
+            EXPECT "Imported: 2" "Duplicates: 1" "Unsupported: 1" "Failed: 1")
+    uwf_add_preview_smoke(UwfPreviewApplyFailureSmoke capture review apply-failure false ""
+            ARGS --progress-age 1500
+            EXPECT "Some changes could not be applied")
+    uwf_add_preview_smoke(UwfPreviewOverlayInventorySmoke capture overlay normal false ""
+            EXPECT "settings.json" "session.log")
+    uwf_add_preview_smoke(UwfPreviewPickerInventorySmoke capture picker normal false ""
+            EXPECT "uwf-exclusions.cmd" "uwf-settings.txt")
 endif ()

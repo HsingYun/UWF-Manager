@@ -9,7 +9,7 @@
 
 #include "application/configuration/contracts/ConfigurationActions.h"
 #include "application/configuration/planning/ConfigurationScript.h"
-#include "application/files/contracts/TextFileWriter.h"
+#include "application/files/contracts/TextFileIo.h"
 #include "application/staging/contracts/FileStagingTypes.h"
 #include "presentation/viewmodels/common/AsyncTask.h"
 
@@ -42,17 +42,15 @@ class ApplyPlanViewModel final : public QAbstractListModel {
     QList<Change> items;
   };
 
-  ApplyPlanViewModel(core::PendingChanges changes, core::UwfSnapshot snapshot, std::shared_ptr<app::ConfigurationActions> actions,
-                     std::optional<app::FileStagingChanges> stagingChanges = {}, app::TextFileWriter textFileWriter = {});
   ApplyPlanViewModel(app::ConfigurationPlan plan, std::shared_ptr<app::ConfigurationActions> actions, app::TextFileWriter textFileWriter = {});
   int rowCount(const QModelIndex& parent = {}) const override;
   QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
   Qt::ItemFlags flags(const QModelIndex& index) const override;
   [[nodiscard]] const core::PendingChanges& changes() const { return m_plan.changes; }
-  [[nodiscard]] app::ConfigurationChanges configurationChanges() const { return {m_plan.changes, m_plan.overlayPolicy, m_plan.maintenance}; }
+  [[nodiscard]] app::ConfigurationChanges configurationChanges() const { return m_plan.userConfigurationChanges(); }
   [[nodiscard]] const core::UwfSnapshot& snapshot() const { return m_plan.snapshot; }
-  [[nodiscard]] std::size_t changeCommandCount() const { return m_changeCommandCount; }
-  [[nodiscard]] const std::vector<app::UwfmgrCommand>& exportCommands(ScriptScope scope = ScriptScope::PendingChanges) const { return script(scope).commands; }
+  [[nodiscard]] std::size_t changeCommandCount() const { return m_changeScript->commands.size(); }
+  [[nodiscard]] const std::vector<app::UwfmgrCommand>& exportCommands(ScriptScope scope = ScriptScope::PendingChanges) const { return script(scope)->commands; }
   [[nodiscard]] const app::ConfigurationApplyResult& result() const { return m_result; }
   [[nodiscard]] bool canApply() const { return m_canApply && m_interaction.apply && !m_applying; }
   [[nodiscard]] bool applyActionVisible() const { return m_canApply || m_applying || m_result.steps.empty(); }
@@ -62,8 +60,7 @@ class ApplyPlanViewModel final : public QAbstractListModel {
   [[nodiscard]] bool hasMaintenanceChanges() const { return !m_plan.maintenance.empty(); }
   [[nodiscard]] const app::OverlayMaintenanceChanges& maintenanceChanges() const { return m_plan.maintenance; }
   [[nodiscard]] bool onlyDisablesHorm() const {
-    return m_plan.changes.empty() && m_plan.overlayPolicy.empty() && !hasStagingChanges() && m_plan.maintenance.hormEnabled == false &&
-           !m_plan.maintenance.storageVolume && !m_plan.maintenance.fullCommit && !m_plan.maintenance.allVolumesProtected;
+    return m_plan.changes.empty() && m_plan.overlayPolicy.empty() && !hasStagingChanges() && m_plan.maintenance.onlyDisablesHorm();
   }
   [[nodiscard]] std::size_t changeCount() const { return m_plan.count(); }
   [[nodiscard]] const QList<ChangeGroup>& groups() const { return m_groups; }
@@ -83,30 +80,33 @@ class ApplyPlanViewModel final : public QAbstractListModel {
   [[nodiscard]] QString warning() const { return m_warning; }
   void apply();
   [[nodiscard]] bool canExport(ScriptScope scope = ScriptScope::PendingChanges) const {
-    return m_validPlan && m_textFileWriter && !hasStagingChanges() && script(scope).exportSupported && !script(scope).commands.empty();
+    return !m_export.isRunning() && m_validPlan && m_textFileWriter && !hasStagingChanges() && script(scope)->exportSupported &&
+           !script(scope)->commands.empty();
   }
-  [[nodiscard]] QString exportFile(const QString& path, ScriptScope scope = ScriptScope::PendingChanges) const;
+  void exportFile(const QString& path, ScriptScope scope = ScriptScope::PendingChanges);
 
  signals:
   void resultChanged();
   void reconciliationRequired();
   void applyingChanged();
   void availabilityChanged();
+  void exportStarted();
+  void exportFinished(const QString& path, qsizetype count, const QString& error);
 
  private:
-  [[nodiscard]] const app::ConfigurationScript& script(ScriptScope scope) const {
+  [[nodiscard]] const std::shared_ptr<const app::ConfigurationScript>& script(ScriptScope scope) const {
     return scope == ScriptScope::PendingChanges ? m_changeScript : m_targetScript;
   }
   app::ConfigurationPlan m_plan;
   std::shared_ptr<app::ConfigurationActions> m_actions;
-  std::size_t m_changeCommandCount = 0;
-  app::ConfigurationScript m_changeScript;
-  app::ConfigurationScript m_targetScript;
+  std::shared_ptr<const app::ConfigurationScript> m_changeScript;
+  std::shared_ptr<const app::ConfigurationScript> m_targetScript;
   app::ConfigurationApplyResult m_result;
   bool m_canApply = false;
   bool m_validPlan = true;
   InteractionAvailability m_interaction;
   bool m_applying = false;
+  bool m_availabilityNotificationPending = false;
   app::TextFileWriter m_textFileWriter;
   QList<ChangeGroup> m_groups;
   struct Row {
@@ -116,6 +116,10 @@ class ApplyPlanViewModel final : public QAbstractListModel {
   QList<Row> m_rows;
   QString m_warning;
   AsyncTask m_apply;
+  AsyncTask m_export;
+  void validateAndPrepareScripts();
+  void buildChangeGroups();
+  void publishApplyingChanged();
   void publishResult(app::ConfigurationApplyResult result);
 };
 

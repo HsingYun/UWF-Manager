@@ -9,8 +9,8 @@
 #include "foundation/logging/Log.h"
 
 namespace uwf::console {
-namespace {
-std::string_view effectName(const compat::Effect effect) noexcept {
+
+std::string_view consoleEffectName(const compat::Effect effect) noexcept {
   switch (effect) {
     case compat::Effect::None:
       return "None";
@@ -22,6 +22,14 @@ std::string_view effectName(const compat::Effect effect) noexcept {
   return "Unknown";
 }
 
+std::string formatConsoleDiagnosticCode(const std::int64_t code) {
+  // HRESULTs may be sign-extended or unsigned; wider native codes retain their full value.
+  if (code >= std::numeric_limits<std::int32_t>::min() && code <= std::numeric_limits<std::uint32_t>::max())
+    return std::format("0x{:08X}", static_cast<std::uint32_t>(code));
+  return std::format("0x{:X}", static_cast<std::uint64_t>(code));
+}
+
+namespace {
 #if defined(UWF_DEBUG_LOGGING)
 void logFailure(const std::string_view operation, const compat::Failure& failure) {
   LogStream log('D', "command");
@@ -30,7 +38,7 @@ void logFailure(const std::string_view operation, const compat::Failure& failure
     log << " operation=";
     logQuoted(log, operation);
   }
-  log << " effect=" << effectName(failure.effect) << " reason=";
+  log << " effect=" << consoleEffectName(failure.effect) << " reason=";
   logQuoted(log, failure.message);
   for (const auto& diagnostic : failure.diagnostics) {
     if (!diagnostic.backend.empty()) {
@@ -41,12 +49,7 @@ void logFailure(const std::string_view operation, const compat::Failure& failure
       log << " diagnostic_operation=";
       logQuoted(log, diagnostic.operation);
     }
-    if (diagnostic.code) {
-      if (diagnostic.code >= std::numeric_limits<std::int32_t>::min() && diagnostic.code <= std::numeric_limits<std::uint32_t>::max())
-        log << " code=" << std::format("0x{:08X}", static_cast<std::uint32_t>(diagnostic.code));
-      else
-        log << " code=" << std::format("0x{:X}", static_cast<std::uint64_t>(diagnostic.code));
-    }
+    if (diagnostic.code) log << " code=" << formatConsoleDiagnosticCode(diagnostic.code);
     log << " detail=";
     logQuoted(log, diagnostic.detail);
   }
@@ -59,15 +62,15 @@ void logConsoleResult(const app::ConsoleCommandResult& result) noexcept {
     if (result.failure) {
       {
         LogStream log('E', "command");
-        log << "event=failed exit_code=" << result.exitCode << " effect=" << effectName(result.effect) << " failed_reads=" << result.failedReads
-            << " failures=" << (result.failures.empty() ? std::size_t{1} : result.failures.size()) << " reason=";
-        logQuoted(log, app::consoleFailureSummary(result.failure->kind));
+        log << "event=failed exit_code=" << result.exitCode << " effect=" << consoleEffectName(result.effect) << " failed_reads=" << result.reads.failed
+            << " failures=" << (result.failure->details.empty() ? std::size_t{1} : result.failure->details.size()) << " reason=";
+        logQuoted(log, app::consoleFailureSummary(result.failure->primary.kind));
       }
 #if defined(UWF_DEBUG_LOGGING)
-      if (result.failures.empty())
-        logFailure({}, *result.failure);
+      if (result.failure->details.empty())
+        logFailure({}, result.failure->primary);
       else
-        for (const auto& failure : result.failures) logFailure(failure.operation, failure.failure);
+        for (const auto& failure : result.failure->details) logFailure(failure.operation, failure.failure);
 #endif
     }
     for (const auto& warning : result.warnings) {

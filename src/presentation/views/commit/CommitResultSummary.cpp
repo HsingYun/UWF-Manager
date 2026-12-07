@@ -3,12 +3,12 @@
 #include "presentation/views/commit/CommitResultSummary.h"
 
 #include <QHBoxLayout>
+#include <QIcon>
 #include <array>
 
+#include "presentation/appearance/I18n.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 
 namespace uwf::ui {
 CommitResultSummary::CommitResultSummary(const int succeeded, const int failed, QWidget* parent) : QWidget(parent) {
@@ -27,7 +27,7 @@ CommitResultSummary::CommitResultSummary(const int succeeded, const int failed, 
   for (const auto& metric : metrics) {
     auto* group = new QHBoxLayout();
     group->setSpacing(9);
-    group->addWidget(new IconView(ThemeManager::instance().icon(metric.icon), 19, metric.color, this));
+    group->addWidget(new IconView(QIcon(metric.icon), 19, metric.color, this));
     auto* number = new TextLabel(QString::number(metric.count), TextStyle::Metric, this);
     auto font = number->font();
     font.setPixelSize(25);

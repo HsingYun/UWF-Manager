@@ -23,6 +23,7 @@ class PageProxyModel final : public QSortFilterProxyModel {
   void goPrevious();
   void goNext();
   void goLast();
+  void goToPage(int page);
  signals:
   void pageChanged();
   void pageNavigationRequested(int firstRow);

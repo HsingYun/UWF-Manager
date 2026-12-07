@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFocusFrame>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QImage>
 #include <QItemSelectionModel>
@@ -18,8 +19,10 @@
 #include <QLayout>
 #include <QLineEdit>
 #include <QListView>
+#include <QLocale>
 #include <QMenu>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProgressBar>
 #include <QProgressDialog>
 #include <QPushButton>
@@ -29,6 +32,8 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QStandardItem>
+#include <QStandardItemModel>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -38,6 +43,7 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <QTreeView>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -51,8 +57,8 @@
 #include <vector>
 
 #include "application/operations/contracts/OperationError.h"
-#include "application/overlay/contracts/OverlayFileLoader.h"
-#include "infrastructure/windows/filesystem/text/AtomicTextFileWriter.h"
+#include "application/overlay/contracts/OverlayFilesTypes.h"
+#include "infrastructure/windows/filesystem/WindowsTextFileIo.h"
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
@@ -63,7 +69,11 @@
 #include "presentation/controls/pagination/PagedWindowLayout.h"
 #include "presentation/controls/tables/PagedViewController.h"
 #include "presentation/controls/tables/RecordInspector.h"
+#include "presentation/controls/tables/RecyclingListView.h"
+#include "presentation/controls/tables/ResponsiveTableView.h"
+#include "presentation/controls/tables/TablePresentation.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/Dialogs.h"
@@ -101,8 +111,12 @@ class MemoryRegistryBrowser final : public uwf::app::RegistryBrowser {
   std::map<std::string, std::vector<uwf::app::RegistryValueInfo>, std::less<>> keyValues;
   bool failSubkeyEnumeration = false;
   bool failValues = false;
+  std::shared_ptr<std::atomic_int> rootReads = std::make_shared<std::atomic_int>(0);
 
-  [[nodiscard]] std::vector<std::string> rootHiveLongNames(std::stop_token = {}) const override { return roots; }
+  [[nodiscard]] std::vector<std::string> rootHiveLongNames(std::stop_token = {}) const override {
+    ++(*rootReads);
+    return roots;
+  }
 
   [[nodiscard]] std::vector<std::string> subkeyNames(const std::string_view key, std::stop_token = {}) const override {
     if (failSubkeyEnumeration) throw std::runtime_error("mock registry enumeration failure");
@@ -425,6 +439,9 @@ class DialogBehaviorTests final : public QObject {
   void registryPickerCancellationClearsSharedSelection_data();
   void registryPickerCancellationClearsSharedSelection();
   void registryAddressBarNavigatesShorthandAndClearResetsSelection();
+  void registryPickerNavigationToPrunedKeyClearsPreviousSelection();
+  void registryPickerClearAddressAndRefreshPreservesOrClearsValueSafely();
+  void englishPluralsResolveThroughEnCatalog();
   void pastingARegistryAddressDoesNotEnableTheNavigationFocusRing_data();
   void pastingARegistryAddressDoesNotEnableTheNavigationFocusRing();
   void registryAddressKeyboardFocusOutlineIsFullyVisible_data();
@@ -435,6 +452,10 @@ class DialogBehaviorTests final : public QObject {
   void commitReportDetailsGrowForWrappedTextAndPreserveCopying();
   void dataDialogsKeepCompactGeometryAndReadableColumns_data();
   void dataDialogsKeepCompactGeometryAndReadableColumns();
+  void responsiveTableViewRecomputesColumnsOnScrollbarAndSwallowsEnter();
+  void recyclingListViewHidesSlotsOnModelDestructionAndSkipsPaintCreation();
+  void pagedWindowLayoutDoesNotAttachToQAppOrNonPagedDialogs();
+  void clippedDialogTablesKeepOpaqueCornersReadableRowsAndHeaderPadding();
 };
 
 void DialogBehaviorTests::dialogHeaderContextRoutingSurvivesRenaming_data() {
@@ -665,6 +686,9 @@ void DialogBehaviorTests::rejectionPolicyAppliesWhenActionsAreRegistered() {
 }
 
 void DialogBehaviorTests::overlayFilesNormalizesMergesAndClassifiesMockRows() {
+  const QLocale previous;
+  const auto restore = qScopeGuard([&] { QLocale::setDefault(previous); });
+  QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
   std::atomic<int> loads{0};
   QString observedVolumeGuid;
   uwf::ui::OverlayFilesDialog dialog(std::make_shared<uwf::presentation::OverlayFilesViewModel>(
@@ -689,7 +713,7 @@ void DialogBehaviorTests::overlayFilesNormalizesMergesAndClassifiesMockRows() {
   QTRY_COMPARE_WITH_TIMEOUT(loads.load(), 1, 2500);
   QCOMPARE(observedVolumeGuid, uwf::test::overlayFilesVolumeGuid(QStringLiteral("C:")));
   QTRY_COMPARE_WITH_TIMEOUT(list->model()->rowCount(), 3, 2500);
-  QTRY_VERIFY_WITH_TIMEOUT(labelContaining(&dialog, QStringLiteral("3 items")).size() > 0, 2500);
+  QTRY_VERIFY_WITH_TIMEOUT(!labelContaining(&dialog, QStringLiteral("3 items · 4,2 KB")).isEmpty(), 2500);
 
   QMap<QString, QModelIndex> byPath;
   for (int row = 0; row < list->model()->rowCount(); ++row)
@@ -979,12 +1003,19 @@ void DialogBehaviorTests::overlayFilesPaginatesWithoutReloadingTheSource() {
 
 void DialogBehaviorTests::overlayFilesExportWritesTheCompleteSnapshotAndHonorsCancellation() {
   uwf::simulation::FileDialogStub files;
+  const auto writeGate = std::make_shared<uwf::test::WorkerGate>();
+  std::atomic_int loads{0};
   auto model = std::make_shared<uwf::presentation::OverlayFilesViewModel>(
-      QStringLiteral("C:"), uwf::test::overlayFilesVolumeGuid(QStringLiteral("C:")), uwf::test::overlayFilesQueryManager([](const QString&, std::stop_token) {
+      QStringLiteral("C:"), uwf::test::overlayFilesVolumeGuid(QStringLiteral("C:")),
+      uwf::test::overlayFilesQueryManager([&loads](const QString&, std::stop_token) {
+        if (++loads > 1) return QVector<uwf::app::OverlayFileEntry>{{QStringLiteral("\\New.txt"), {}, false, false, 1}};
         return QVector<uwf::app::OverlayFileEntry>{{QStringLiteral("\\Data\\note.txt:$DATA"), {}, false, false, 12},
                                                    {QStringLiteral("\\Cache:$INDEX_ALLOCATION"), {}, false, false, 4096}};
       }),
-      uwf::windows::writeUtf8TextFile);
+      [writeGate](const QString& path, const QString& text) {
+        writeGate->wait();
+        return uwf::windows::writeUtf8TextFile(path, text);
+      });
   uwf::ui::OverlayFilesDialog dialog(model, files);
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
@@ -1006,9 +1037,18 @@ void DialogBehaviorTests::overlayFilesExportWritesTheCompleteSnapshotAndHonorsCa
   }
   bool exportSucceeded = false;
   QVERIFY(uwf::test::driveModalDialog(
-      *this, [&] { QTest::mouseClick(exportButton, Qt::LeftButton); },
+      *this,
+      [&] {
+        const auto release = qScopeGuard([&] { writeGate->release(); });
+        QTest::mouseClick(exportButton, Qt::LeftButton);
+        QTRY_COMPARE(writeGate->started.load(), 1);
+        model->startLoading();
+        QTRY_COMPARE(model->rowCount(), 1);
+        QCOMPARE(writeGate->finished.load(), 0);
+      },
       [&](QDialog& information) {
-        exportSucceeded = information.windowTitle() == QStringLiteral("Export finished");
+        exportSucceeded =
+            information.windowTitle() == QStringLiteral("Export finished") && !labelContaining(&information, QStringLiteral("Saved 2 entries")).isEmpty();
         information.accept();
       }));
   QVERIFY(exportSucceeded);
@@ -1212,6 +1252,7 @@ void DialogBehaviorTests::overlayFilesContextMenuCommitsOnlyOrdinaryEntries() {
   QVERIFY(list);
   QTRY_COMPARE_WITH_TIMEOUT(list->model()->rowCount(), 2, 2500);
   QSignalSpy commitSpy(&dialog, &uwf::ui::OverlayFilesDialog::commitFileRequested);
+  QSignalSpy revealSpy(&dialog, &uwf::ui::OverlayFilesDialog::revealFileRequested);
 
   auto openContextMenu = [list](const int row, const std::function<void(QMenu*)>& inspect) {
     list->scrollTo(list->model()->index(row, 0));
@@ -1250,8 +1291,11 @@ void DialogBehaviorTests::overlayFilesContextMenuCommitsOnlyOrdinaryEntries() {
     QVERIFY(!action->isEnabled());
     QCOMPARE(action->toolTip(), QStringLiteral("Read-only media restriction"));
     action->trigger();
+    menu->actions().constFirst()->trigger();
     menu->close();
   });
+  QCOMPARE(revealSpy.size(), 1);
+  QCOMPARE(revealSpy.front().front().toString(), QStringLiteral("C:\\Users\\Alice\\note.txt"));
   model->requestCommit(ordinaryPath);
   QCOMPARE(commitSpy.count(), 0);
   model->setCommitAvailability(true);
@@ -1263,7 +1307,9 @@ void DialogBehaviorTests::overlayFilesContextMenuCommitsOnlyOrdinaryEntries() {
     menu->actions().at(3)->trigger();
   });
   QCOMPARE(commitSpy.count(), 1);
-  QCOMPARE(commitSpy.at(0).at(0).toString(), QStringLiteral("\\\\?\\Volume{11111111-2222-3333-4444-000000000043}\\Users\\Alice\\note.txt"));
+  QCOMPARE(commitSpy.at(0).at(0).toString(), QStringLiteral("C:\\Users\\Alice\\note.txt"));
+  QCOMPARE(commitSpy.at(0).at(1).value<std::optional<uwf::app::FileCommitTarget>>(),
+           (std::optional<uwf::app::FileCommitTarget>{{"11111111-2222-3333-4444-000000000043", QStringLiteral("\\Users\\Alice\\note.txt")}}));
 
   openContextMenu(metadataRow, [](QMenu* menu) {
     QCOMPARE(menu->actions().size(), 2);
@@ -1468,6 +1514,7 @@ void DialogBehaviorTests::registryValuePreviewCoversNumericStringMultiStringAndB
       {"Expand", 2u, utf16Le(u"%SystemRoot%")},
       {"BigEndian", 5u, std::vector<uint8_t>{0, 0, 0, 2}},
       {"Multi", 7u, utf16Le(std::u16string_view(u"one\0two\0", 8))},
+      {"MultiUnterminated", 7u, utf16Le(std::u16string_view(u"alpha\0beta", 10))},
       {"Qword", 11u, std::vector<uint8_t>{1, 0, 0, 0, 0, 0, 0, 0}},
       {"ShortDword", 4u, std::vector<uint8_t>{1, 2, 3}},
       {"OddUtf16", 1u, std::vector<uint8_t>{'A', 0, 'B'}},
@@ -1486,7 +1533,11 @@ void DialogBehaviorTests::registryValuePreviewCoversNumericStringMultiStringAndB
   auto* values = dialog.findChild<QTableView*>();
   QVERIFY(values);
   QTRY_COMPARE(navigated.count(), 1);
-  QCOMPARE(navigated.constFirst().constFirst().value<QModelIndex>().data(uwf::presentation::PathRole).toString(),
+  QCOMPARE(navigated.constFirst()
+               .constFirst()
+               .value<uwf::presentation::RegistryPickerViewModel::NavigationResult>()
+               .index.data(uwf::presentation::PathRole)
+               .toString(),
            QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor\\Product"));
   QTRY_VERIFY(!model->valuesLoading());
   QVERIFY(!model->accessError());
@@ -1502,6 +1553,7 @@ void DialogBehaviorTests::registryValuePreviewCoversNumericStringMultiStringAndB
   QCOMPARE(preview(QStringLiteral("Expand")), QStringLiteral("%SystemRoot%"));
   QCOMPARE(preview(QStringLiteral("BigEndian")), QStringLiteral("0x00000002 (2)"));
   QCOMPARE(preview(QStringLiteral("Multi")), QStringLiteral("one · two"));
+  QCOMPARE(preview(QStringLiteral("MultiUnterminated")), QStringLiteral("alpha · beta"));
   QCOMPARE(preview(QStringLiteral("Qword")), QStringLiteral("0x0000000000000001 (1)"));
   QCOMPARE(preview(QStringLiteral("ShortDword")), QStringLiteral("(empty)"));
   QCOMPARE(preview(QStringLiteral("OddUtf16")), QString::fromUtf8("A\xEF\xBF\xBD"));
@@ -1976,7 +2028,7 @@ void DialogBehaviorTests::dataDialogsKeepCompactGeometryAndReadableColumns() {
           QTRY_VERIFY(pagedViewportShowsWholeRows(*view, rowHeight));
           QCOMPARE(area->verticalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
         } else {
-          if (area->property("dialogScrollHost").toBool() && area->verticalScrollBar()->maximum() > 0) {
+          if (uwf::ui::isDialogScrollHost(area) && area->verticalScrollBar()->maximum() > 0) {
             const auto* scroll = qobject_cast<const QScrollArea*>(area);
             qWarning() << name << "overflow" << dialog.size() << area->viewport()->size() << scroll->widget()->size() << scroll->widget()->minimumSizeHint()
                        << scroll->widget()->heightForWidth(area->viewport()->width());
@@ -2096,6 +2148,546 @@ void DialogBehaviorTests::dataDialogsKeepCompactGeometryAndReadableColumns() {
           dialog.reject();
         }));
     QVERIFY(inspected);
+  }
+}
+
+void DialogBehaviorTests::registryPickerNavigationToPrunedKeyClearsPreviousSelection() {
+  const auto browserOwner = std::make_shared<MemoryRegistryBrowser>(registrySnapshot());
+  const auto model = std::make_shared<uwf::presentation::RegistryPickerViewModel>(RegistryPickerDialog::Mode::Exclusion, browserOwner);
+  RegistryPickerDialog dialog(model, QStringLiteral("Registry pruned key"));
+  dialog.setAvailabilityChecker([](const QString& key) {
+    if (key.endsWith(QStringLiteral("Product"))) return RegistryPickerDialog::KeyAvailability::Pruned;
+    return RegistryPickerDialog::KeyAvailability::Selectable;
+  });
+  QSignalSpy navigated(model.get(), &uwf::presentation::RegistryPickerViewModel::navigationFinished);
+  dialog.preselectKey(QStringLiteral("HKLM\\SOFTWARE\\Vendor"));
+  dialog.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+  QTRY_COMPARE(navigated.count(), 1);
+  auto* ok = buttonByRole(&dialog, QDialogButtonBox::AcceptRole);
+  auto* address = dialog.findChild<QLineEdit*>();
+  QVERIFY(ok && address);
+  QVERIFY(ok->isEnabled());
+
+  address->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor\\Product"));
+  QTest::keyClick(address, Qt::Key_Return);
+  QTRY_COMPARE(navigated.count(), 2);
+  QVERIFY(!ok->isEnabled());
+  QVERIFY(!dialog.selection().has_value());
+}
+
+void DialogBehaviorTests::registryPickerClearAddressAndRefreshPreservesOrClearsValueSafely() {
+  const auto browser = std::make_shared<MemoryRegistryBrowser>(registrySnapshot());
+  const auto model = std::make_shared<uwf::presentation::RegistryPickerViewModel>(RegistryPickerDialog::Mode::DeleteValue, browser);
+  RegistryPickerDialog dialog(model, QStringLiteral("Registry delete value"));
+  dialog.setAvailabilityChecker([](const QString&) { return RegistryPickerDialog::KeyAvailability::Selectable; });
+  dialog.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+  auto* address = dialog.findChild<QLineEdit*>(QStringLiteral("registryAddress"));
+  auto* refresh = dialog.findChild<QPushButton*>(QStringLiteral("registryRefreshButton"));
+  auto* tree = dialog.findChild<QTreeView*>(QStringLiteral("registryTree"));
+  auto* values = dialog.findChild<QTableView*>(QStringLiteral("registryValues"));
+  auto* scope = dialog.findChild<QLabel*>(QStringLiteral("registrySelectionScope"));
+  auto* ok = buttonByRole(&dialog, QDialogButtonBox::AcceptRole);
+  QVERIFY(address && refresh && tree && values && scope && ok);
+  QTRY_COMPARE(tree->model()->rowCount(), 5);
+
+  // 1. Navigate to Product and select named value "Name".
+  address->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor\\Product"));
+  QTest::keyClick(address, Qt::Key_Return);
+  QTRY_COMPARE(values->model()->rowCount(), 4);
+  QTRY_VERIFY(!model->valuesLoading());
+  values->selectRow(1);
+  QVERIFY(ok->isEnabled());
+
+  // 2. Clearing the address bar clears selection without re-reading root hives.
+  const int rootReadsBeforeClear = browser->rootReads->load();
+  address->clear();
+  QCOMPARE(tree->selectionModel()->selectedRows().size(), 0);
+  QCOMPARE(values->selectionModel()->selectedRows().size(), 0);
+  QVERIFY(!ok->isEnabled());
+  QCOMPARE(browser->rootReads->load(), rootReadsBeforeClear);
+
+  // 3. Re-select Product + "Name"; Refresh preserves both when the value still exists.
+  address->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor\\Product"));
+  QTest::keyClick(address, Qt::Key_Return);
+  QTRY_COMPARE(values->model()->rowCount(), 4);
+  QTRY_VERIFY(!model->valuesLoading());
+  values->selectRow(1);
+  QCOMPARE(values->selectionModel()->selectedRows().front().data(uwf::presentation::RegistryValueModel::NameRole).toString(), QStringLiteral("Name"));
+  QTest::mouseClick(refresh, Qt::LeftButton);
+  QTRY_VERIFY(!model->navigating() && !model->valuesLoading());
+  QTRY_COMPARE(values->selectionModel()->selectedRows().size(), 1);
+  QCOMPARE(values->selectionModel()->selectedRows().front().data(uwf::presentation::RegistryValueModel::NameRole).toString(), QStringLiteral("Name"));
+  QVERIFY(ok->isEnabled());
+
+  // 4. Delete "Name" before Refresh: selection must clear (never broaden to whole key).
+  browser->keyValues["HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor\\Product"] = {
+      {"", 1u, utf16Le(u"Default text")},
+      {"Enabled", 4u, std::vector<uint8_t>{1, 0, 0, 0}},
+  };
+  QTest::mouseClick(refresh, Qt::LeftButton);
+  QTRY_VERIFY(!model->navigating() && !model->valuesLoading());
+  QTRY_COMPARE(tree->selectionModel()->selectedRows().size(), 0);
+  QCOMPARE(values->selectionModel()->selectedRows().size(), 0);
+  QVERIFY(!ok->isEnabled());
+  QVERIFY(scope->text().contains(QStringLiteral("no longer available")));
+
+  // 5. Select whole key Product, then delete Product before Refresh: must clear (never select parent Vendor).
+  address->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor\\Product"));
+  QTest::keyClick(address, Qt::Key_Return);
+  QTRY_COMPARE(tree->selectionModel()->selectedRows().size(), 1);
+  QVERIFY(ok->isEnabled());
+  browser->children["HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor"].clear();
+  QTest::mouseClick(refresh, Qt::LeftButton);
+  QTRY_VERIFY(!model->navigating());
+  QTRY_COMPARE(tree->selectionModel()->selectedRows().size(), 0);
+  QVERIFY(!ok->isEnabled());
+  QVERIFY(scope->text().contains(QStringLiteral("no longer available")));
+
+  // 6. Missing exact address lookup surfaces an inline notice.
+  address->setText(QStringLiteral("HKLM\\SOFTWARE\\DoesNotExist"));
+  QTest::keyClick(address, Qt::Key_Return);
+  QTRY_VERIFY(!model->navigating());
+  QVERIFY(!ok->isEnabled());
+  QVERIFY(scope->text().contains(QStringLiteral("not found")));
+
+  // 7. Exact address lookup under an access-denied parent reports the access error instead of "not found".
+  browser->failSubkeyEnumeration = true;
+  QTest::mouseClick(refresh, Qt::LeftButton);
+  QTRY_COMPARE(tree->model()->rowCount(), 5);
+  address->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor"));
+  QTest::keyClick(address, Qt::Key_Return);
+  QTRY_VERIFY(!model->navigating());
+  QVERIFY(!ok->isEnabled());
+  QVERIFY2(scope->text().contains(QStringLiteral("Unable to access registry key")), qUtf8Printable(scope->text()));
+  QVERIFY2(scope->text().contains(QStringLiteral("mock registry enumeration failure")), qUtf8Printable(scope->text()));
+  QVERIFY2(!scope->text().contains(QStringLiteral("not found")), qUtf8Printable(scope->text()));
+
+  // 8. Refresh in Exclusion mode when a parent falls back to a ContainerOnly node:
+  // both key deletion (NotFound) and enumeration failure (AccessFailed) must surface notices.
+  {
+    const auto exclBrowser = std::make_shared<MemoryRegistryBrowser>(registrySnapshot());
+    const auto exclModel = std::make_shared<uwf::presentation::RegistryPickerViewModel>(RegistryPickerDialog::Mode::Exclusion, exclBrowser);
+    RegistryPickerDialog exclDialog(exclModel, QStringLiteral("Registry exclusion"));
+    exclDialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&exclDialog));
+    auto* exclAddress = exclDialog.findChild<QLineEdit*>(QStringLiteral("registryAddress"));
+    auto* exclRefresh = exclDialog.findChild<QPushButton*>(QStringLiteral("registryRefreshButton"));
+    auto* exclScope = exclDialog.findChild<QLabel*>(QStringLiteral("registrySelectionScope"));
+    auto* exclOk = buttonByRole(&exclDialog, QDialogButtonBox::AcceptRole);
+    QVERIFY(exclAddress && exclRefresh && exclScope && exclOk);
+    QTRY_VERIFY(exclModel->rootsReady());
+
+    exclAddress->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor"));
+    QTest::keyClick(exclAddress, Qt::Key_Return);
+    QTRY_VERIFY(!exclModel->navigating());
+    QVERIFY(exclOk->isEnabled());
+
+    // Delete Vendor so FallbackToAncestor lands on ContainerOnly HKLM\SOFTWARE.
+    exclBrowser->children["HKEY_LOCAL_MACHINE\\SOFTWARE"].clear();
+    QTest::mouseClick(exclRefresh, Qt::LeftButton);
+    QTRY_VERIFY(!exclModel->navigating());
+    QVERIFY(!exclOk->isEnabled());
+    QVERIFY2(exclScope->text().contains(QStringLiteral("no longer available")), qUtf8Printable(exclScope->text()));
+
+    // Restore Vendor, select it, then fail enumeration on Refresh.
+    exclBrowser->children["HKEY_LOCAL_MACHINE\\SOFTWARE"] = {"Vendor"};
+    QTest::mouseClick(exclRefresh, Qt::LeftButton);
+    QTRY_VERIFY(exclModel->rootsReady() && !exclModel->navigating());
+    exclAddress->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor"));
+    QTest::keyClick(exclAddress, Qt::Key_Return);
+    QTRY_VERIFY(!exclModel->navigating());
+    QVERIFY(exclOk->isEnabled());
+
+    exclBrowser->failSubkeyEnumeration = true;
+    QTest::mouseClick(exclRefresh, Qt::LeftButton);
+    QTRY_VERIFY(!exclModel->navigating());
+    QVERIFY(!exclOk->isEnabled());
+    QVERIFY2(exclScope->text().contains(QStringLiteral("Unable to access registry key")), qUtf8Printable(exclScope->text()));
+  }
+
+  // 9. Refresh in CommitValue whole-key mode when a Selectable parent fails enumeration
+  // must clear selection and show the access error instead of silently selecting the parent.
+  {
+    const auto commitBrowser = std::make_shared<MemoryRegistryBrowser>(registrySnapshot());
+    const auto commitModel = std::make_shared<uwf::presentation::RegistryPickerViewModel>(RegistryPickerDialog::Mode::CommitValue, commitBrowser);
+    RegistryPickerDialog commitDialog(commitModel, QStringLiteral("Registry commit"));
+    commitDialog.setAvailabilityChecker([](const QString&) { return RegistryPickerDialog::KeyAvailability::Selectable; });
+    commitDialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&commitDialog));
+    auto* commitAddress = commitDialog.findChild<QLineEdit*>(QStringLiteral("registryAddress"));
+    auto* commitRefresh = commitDialog.findChild<QPushButton*>(QStringLiteral("registryRefreshButton"));
+    auto* commitTree = commitDialog.findChild<QTreeView*>(QStringLiteral("registryTree"));
+    auto* commitScope = commitDialog.findChild<QLabel*>(QStringLiteral("registrySelectionScope"));
+    auto* commitOk = buttonByRole(&commitDialog, QDialogButtonBox::AcceptRole);
+    QVERIFY(commitAddress && commitRefresh && commitTree && commitScope && commitOk);
+    QTRY_VERIFY(commitModel->rootsReady());
+
+    commitAddress->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor\\Product"));
+    QTest::keyClick(commitAddress, Qt::Key_Return);
+    QTRY_VERIFY(!commitModel->navigating() && !commitModel->valuesLoading());
+    QVERIFY(commitOk->isEnabled());
+
+    commitBrowser->failSubkeyEnumeration = true;
+    QTest::mouseClick(commitRefresh, Qt::LeftButton);
+    QTRY_VERIFY(!commitModel->navigating());
+    QCOMPARE(commitTree->selectionModel()->selectedRows().size(), 0);
+    QVERIFY(!commitOk->isEnabled());
+    QVERIFY2(commitScope->text().contains(QStringLiteral("Unable to access registry key")), qUtf8Printable(commitScope->text()));
+  }
+
+  // 10. Refreshing a selected value when value enumeration fails must keep the
+  // error pane and Retry action visible, disable OK without broadening to the
+  // whole key, show the real access error, and restore the value after Retry.
+  {
+    const auto valueBrowser = std::make_shared<MemoryRegistryBrowser>(registrySnapshot());
+    const auto valueModel = std::make_shared<uwf::presentation::RegistryPickerViewModel>(RegistryPickerDialog::Mode::CommitValue, valueBrowser);
+    RegistryPickerDialog valueDialog(valueModel, QStringLiteral("Registry value refresh error"));
+    valueDialog.setAvailabilityChecker([](const QString&) { return RegistryPickerDialog::KeyAvailability::Selectable; });
+    valueDialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&valueDialog));
+    auto* valAddress = valueDialog.findChild<QLineEdit*>(QStringLiteral("registryAddress"));
+    auto* valRefresh = valueDialog.findChild<QPushButton*>(QStringLiteral("registryRefreshButton"));
+    auto* valTree = valueDialog.findChild<QTreeView*>(QStringLiteral("registryTree"));
+    auto* valTable = valueDialog.findChild<QTableView*>(QStringLiteral("registryValues"));
+    auto* valError = valueDialog.findChild<uwf::ui::ContentState*>(QStringLiteral("registryAccessError"));
+    auto* valScope = valueDialog.findChild<QLabel*>(QStringLiteral("registrySelectionScope"));
+    auto* valOk = buttonByRole(&valueDialog, QDialogButtonBox::AcceptRole);
+    QVERIFY(valAddress && valRefresh && valTree && valTable && valError && valScope && valOk);
+    QTRY_VERIFY(valueModel->rootsReady());
+
+    valAddress->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor\\Product"));
+    QTest::keyClick(valAddress, Qt::Key_Return);
+    QTRY_VERIFY(!valueModel->navigating() && !valueModel->valuesLoading());
+    QTRY_COMPARE(valTable->model()->rowCount(), 4);
+    valTable->selectRow(1);
+    QCOMPARE(valTable->selectionModel()->selectedRows().front().data(uwf::presentation::RegistryValueModel::NameRole).toString(), QStringLiteral("Name"));
+    QVERIFY(valOk->isEnabled());
+
+    // Fail value enumeration during Refresh.
+    valueBrowser->failValues = true;
+    QTest::mouseClick(valRefresh, Qt::LeftButton);
+    QTRY_VERIFY(!valueModel->navigating() && !valueModel->valuesLoading());
+    QTRY_VERIFY(valError->isVisible());
+    QVERIFY(!valTable->isVisible());
+    QCOMPARE(valTree->selectionModel()->selectedRows().size(), 1);
+    QVERIFY(!valOk->isEnabled());
+    QVERIFY2(valScope->text().contains(QStringLiteral("Unable to access registry key")), qUtf8Printable(valScope->text()));
+    QVERIFY2(valScope->text().contains(QStringLiteral("拒绝访问")), qUtf8Printable(valScope->text()));
+    QVERIFY2(!valScope->text().contains(QStringLiteral("no longer available")), qUtf8Printable(valScope->text()));
+
+    // Recover access and trigger Retry from the error pane; exact value must restore.
+    valueBrowser->failValues = false;
+    auto* retryButton = valError->findChild<QPushButton*>();
+    QVERIFY(retryButton);
+    QTest::mouseClick(retryButton, Qt::LeftButton);
+    QTRY_VERIFY(!valueModel->navigating() && !valueModel->valuesLoading());
+    QTRY_VERIFY(!valError->isVisible());
+    QVERIFY(valTable->isVisible());
+    QTRY_COMPARE(valTable->selectionModel()->selectedRows().size(), 1);
+    QCOMPARE(valTable->selectionModel()->selectedRows().front().data(uwf::presentation::RegistryValueModel::NameRole).toString(), QStringLiteral("Name"));
+    QVERIFY(valOk->isEnabled());
+    QTest::mouseClick(valOk, Qt::LeftButton);
+    const auto accepted = valueDialog.selection();
+    QVERIFY(accepted.has_value());
+    QCOMPARE(accepted->key, QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor\\Product"));
+    QCOMPARE(accepted->valueName, std::optional<QString>{QStringLiteral("Name")});
+  }
+}
+
+void DialogBehaviorTests::englishPluralsResolveThroughEnCatalog() {
+  const auto previous = uwf::ui::I18n::instance().lang();
+  const auto restore = qScopeGuard([&] { uwf::ui::I18n::instance().setLang(previous); });
+  uwf::ui::I18n::instance().setLang(uwf::ui::I18n::Lang::En);
+  QCOMPARE(uwf::ui::I18n::tr("%n change(s)", nullptr, 1), QStringLiteral("1 change"));
+  QCOMPARE(uwf::ui::I18n::tr("%n change(s)", nullptr, 2), QStringLiteral("2 changes"));
+  QCOMPARE(uwf::ui::I18n::tr("%n command(s)", nullptr, 1), QStringLiteral("1 command"));
+  QCOMPARE(uwf::ui::I18n::tr("%n command(s)", nullptr, 2), QStringLiteral("2 commands"));
+  QCOMPARE(uwf::ui::I18n::tr("%n item(s) were not processed.", nullptr, 1), QStringLiteral("1 item was not processed."));
+  QCOMPARE(uwf::ui::I18n::tr("%n item(s) were not processed.", nullptr, 2), QStringLiteral("2 items were not processed."));
+  QCOMPARE(uwf::ui::I18n::tr(" · %n branch(es) could not be read", nullptr, 1), QStringLiteral(" · 1 branch could not be read"));
+  QCOMPARE(uwf::ui::I18n::tr(" · %n branch(es) could not be read", nullptr, 2), QStringLiteral(" · 2 branches could not be read"));
+  QCOMPARE(uwf::ui::I18n::tr("%n change(s) have not been applied.\n\nDiscard them and continue?", nullptr, 1),
+           QStringLiteral("1 change has not been applied.\n\nDiscard it and continue?"));
+  QCOMPARE(uwf::ui::I18n::tr("%n change(s) have not been applied.\n\nDiscard them and continue?", nullptr, 2),
+           QStringLiteral("2 changes have not been applied.\n\nDiscard them and continue?"));
+}
+
+void DialogBehaviorTests::responsiveTableViewRecomputesColumnsOnScrollbarAndSwallowsEnter() {
+  QDialog dialog;
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* table = new uwf::ui::ResponsiveTableView({{80, 0.0}, {100, 0.5}, {80, 0.5}}, &dialog);
+  auto* defaultBtn = new QPushButton(QStringLiteral("Accept"), &dialog);
+  defaultBtn->setDefault(true);
+  QSignalSpy defaultClicks(defaultBtn, &QPushButton::clicked);
+  layout->addWidget(table);
+  layout->addWidget(defaultBtn);
+  dialog.resize(460, 220);
+
+  auto* model = new QStandardItemModel(2, 3, table);
+  for (int r = 0; r < 2; ++r)
+    for (int c = 0; c < 3; ++c) model->setItem(r, c, new QStandardItem(QStringLiteral("r%1c%2").arg(r).arg(c)));
+  table->setModel(model);
+  dialog.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+  const auto totalColumnWidth = [table] { return table->columnWidth(0) + table->columnWidth(1) + table->columnWidth(2); };
+  QTRY_COMPARE(totalColumnWidth(), table->viewport()->width());
+  const int widthWithoutScrollbar = table->viewport()->width();
+
+  for (int r = 2; r < 45; ++r) {
+    QList<QStandardItem*> row;
+    for (int c = 0; c < 3; ++c) row.append(new QStandardItem(QStringLiteral("row%1-col%2").arg(r).arg(c)));
+    model->appendRow(row);
+  }
+  QTRY_VERIFY(table->verticalScrollBar()->isVisible());
+  QTRY_VERIFY(table->viewport()->width() < widthWithoutScrollbar);
+  QTRY_COMPARE(totalColumnWidth(), table->viewport()->width());
+
+  table->setFocus();
+  table->setCurrentIndex(model->index(0, 0));
+  QTest::keyClick(table, Qt::Key_Return);
+  QTest::keyClick(table, Qt::Key_Enter);
+  QCoreApplication::processEvents();
+  QCOMPARE(defaultClicks.count(), 0);
+  QVERIFY(dialog.isVisible());
+}
+
+void DialogBehaviorTests::recyclingListViewHidesSlotsOnModelDestructionAndSkipsPaintCreation() {
+  int factoryCalls = 0;
+  QList<QPointer<QWidget>> createdSlots;
+  auto* model = new QStandardItemModel();
+  for (int i = 0; i < 20; ++i) {
+    auto* item = new QStandardItem(QStringLiteral("Row %1").arg(i));
+    item->setData(0, Qt::UserRole);
+    model->appendRow(item);
+  }
+
+  uwf::ui::RecyclingListView view(
+      Qt::UserRole,
+      [&](int, QWidget* viewport) -> QWidget* {
+        ++factoryCalls;
+        auto* w = new QLabel(viewport);
+        createdSlots.append(w);
+        return w;
+      },
+      [](QWidget* widget, const QModelIndex& index) { static_cast<QLabel*>(widget)->setText(index.data().toString()); },
+      [](const QModelIndex&, int width) { return QSize(width, 32); });
+  view.setModel(model);
+  view.resize(300, 140);
+  view.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&view));
+  QTRY_VERIFY(factoryCalls > 0);
+
+  const int beforePaintFactoryCalls = factoryCalls;
+  QImage paintSurface(view.viewport()->size(), QImage::Format_ARGB32_Premultiplied);
+  paintSurface.fill(Qt::transparent);
+  view.viewport()->render(&paintSurface);
+  QCOMPARE(factoryCalls, beforePaintFactoryCalls);
+
+  bool anyVisibleBeforeDelete = false;
+  for (const auto& slot : std::as_const(createdSlots))
+    if (slot && slot->isVisible()) anyVisibleBeforeDelete = true;
+  QVERIFY(anyVisibleBeforeDelete);
+
+  delete model;
+  QCoreApplication::processEvents();
+  for (const auto& slot : std::as_const(createdSlots)) {
+    if (slot) QVERIFY2(!slot->isVisible(), "Recycled slot remained visible after external model destruction");
+  }
+  view.resize(320, 160);
+  view.viewport()->render(&paintSurface);
+}
+
+void DialogBehaviorTests::pagedWindowLayoutDoesNotAttachToQAppOrNonPagedDialogs() {
+  {
+    uwf::ui::PanelDialog dialog;
+    dialog.setWindowTitle(QStringLiteral("Plain dialog"));
+    auto* frame = new uwf::ui::DialogLayout(&dialog, uwf::ui::DialogContent::Form, QSize(360, 0));
+    frame->body()->addWidget(new QLabel(QStringLiteral("No paged view here"), &dialog));
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QCOMPARE(uwf::ui::PagedWindowLayout::findForWindow(&dialog), nullptr);
+  }
+
+  {
+    QWidget pagedWindow;
+    pagedWindow.resize(500, 360);
+    pagedWindow.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&pagedWindow));
+    auto& layout = uwf::ui::PagedWindowLayout::forWindow(&pagedWindow);
+    QCOMPARE(uwf::ui::PagedWindowLayout::findForWindow(&pagedWindow), &layout);
+    const QSize before = layout.requestedSize();
+
+    QWidget unrelated;
+    unrelated.resize(220, 180);
+    unrelated.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&unrelated));
+    unrelated.resize(640, 480);
+    QCoreApplication::processEvents();
+    QCOMPARE(layout.requestedSize(), before);
+  }
+}
+
+void DialogBehaviorTests::clippedDialogTablesKeepOpaqueCornersReadableRowsAndHeaderPadding() {
+  const auto previousTheme = uwf::ui::ThemeManager::instance().current();
+  const auto restoreTheme = qScopeGuard([&] { uwf::ui::ThemeManager::instance().apply(previousTheme); });
+  uwf::ui::ThemeManager::instance().apply(uwf::app::Theme::Light);
+
+  uwf::ui::PanelDialog dialog;
+  uwf::ui::setSystemBackdropForceSolid(&dialog, true);
+  auto* frame = new uwf::ui::DialogLayout(&dialog, uwf::ui::DialogContent::Form, QSize(460, 260));
+  auto* card = new uwf::ui::Surface(uwf::ui::design::Color::Surface, &dialog);
+  card->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 6);
+  card->setClipContent(true);
+  auto* cardLayout = new QHBoxLayout(card);
+  cardLayout->setContentsMargins(1, 1, 1, 1);
+  cardLayout->setSpacing(0);
+
+  auto* tree = new QTreeView(card);
+  uwf::ui::setSoftSurface(tree, true);
+  auto* treeModel = new QStandardItemModel(tree);
+  treeModel->appendRow(new QStandardItem(QStringLiteral("HKEY_LOCAL_MACHINE")));
+  tree->setModel(treeModel);
+  tree->setHeaderHidden(true);
+  tree->setFixedWidth(140);
+  cardLayout->addWidget(tree);
+
+  auto* table = new QTableView(card);
+  auto* model = new QStandardItemModel(3, 2, table);
+  model->setHorizontalHeaderLabels({QStringLiteral("HeaderOne"), QStringLiteral("HeaderTwo")});
+  model->setItem(0, 0, new QStandardItem(QStringLiteral("Cell A")));
+  model->setItem(0, 1, new QStandardItem(QStringLiteral("Cell B")));
+  auto* nonSelectableItem = new QStandardItem(QStringLiteral("Cell A"));
+  nonSelectableItem->setFlags(Qt::ItemIsEnabled);
+  model->setItem(1, 0, nonSelectableItem);
+  auto* disabledItem = new QStandardItem(QStringLiteral("Cell A"));
+  disabledItem->setFlags(Qt::NoItemFlags);
+  model->setItem(2, 0, disabledItem);
+  table->setModel(model);
+  table->setWordWrap(false);
+  table->verticalHeader()->hide();
+  table->horizontalHeader()->setStretchLastSection(true);
+  cardLayout->addWidget(table, 1);
+  frame->body()->addWidget(card, 1);
+  dialog.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+  // Every pixel in all 4 rounded card corner zones must remain opaque (alpha == 255).
+  QImage rendered(dialog.size(), QImage::Format_ARGB32_Premultiplied);
+  rendered.fill(Qt::transparent);
+  dialog.render(&rendered);
+  const QRect cardRect(card->mapTo(&dialog, QPoint()), card->size());
+  const QRect cornerZones[] = {
+      QRect(cardRect.left(), cardRect.top(), 8, 8),
+      QRect(cardRect.right() - 7, cardRect.top(), 8, 8),
+      QRect(cardRect.left(), cardRect.bottom() - 7, 8, 8),
+      QRect(cardRect.right() - 7, cardRect.bottom() - 7, 8, 8),
+  };
+  for (const QRect& zone : cornerZones) {
+    for (int y = zone.top(); y <= zone.bottom(); ++y) {
+      for (int x = zone.left(); x <= zone.right(); ++x) QCOMPARE(rendered.pixelColor(x, y).alpha(), 255);
+    }
+  }
+
+  // Isolated viewport grab paints Base (#FFFFFF); enabled non-selectable rows stay dark while disabled rows dim.
+  const QImage vpGrab = table->viewport()->grab().toImage();
+  QVERIFY(!vpGrab.isNull());
+  QCOMPARE(vpGrab.pixelColor(vpGrab.width() - 4, vpGrab.height() - 4), table->viewport()->palette().color(QPalette::Base));
+  const qreal vpDpr = vpGrab.devicePixelRatio() > 0.0 ? vpGrab.devicePixelRatio() : 1.0;
+  const auto darkestLuminanceIn = [&](const QRect& logicalRect) {
+    const QRect r = QRectF(logicalRect.x() * vpDpr, logicalRect.y() * vpDpr, logicalRect.width() * vpDpr, logicalRect.height() * vpDpr)
+                        .toAlignedRect()
+                        .intersected(vpGrab.rect());
+    double minLuma = 1.0;
+    for (int y = std::max(0, r.top() + 2); y <= std::min(vpGrab.height() - 1, r.bottom() - 2); ++y) {
+      for (int x = std::max(0, r.left() + 2); x <= std::min(vpGrab.width() - 1, r.right() - 2); ++x) {
+        const QColor c = vpGrab.pixelColor(x, y);
+        minLuma = std::min(minLuma, 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF());
+      }
+    }
+    return minLuma;
+  };
+  const double activeRowDarkest = darkestLuminanceIn(table->visualRect(model->index(0, 0)));
+  const double nonSelectableRowDarkest = darkestLuminanceIn(table->visualRect(model->index(1, 0)));
+  const double disabledRowDarkest = darkestLuminanceIn(table->visualRect(model->index(2, 0)));
+  QVERIFY2(activeRowDarkest < 0.35, qUtf8Printable(QStringLiteral("Active row did not render readable dark text (active=%1)").arg(activeRowDarkest)));
+  QVERIFY2(std::abs(nonSelectableRowDarkest - activeRowDarkest) < 0.08,
+           qUtf8Printable(QStringLiteral("Enabled non-selectable row faded unexpectedly (active=%1, nonSelectable=%2)")
+                              .arg(activeRowDarkest)
+                              .arg(nonSelectableRowDarkest)));
+  QVERIFY2(disabledRowDarkest > activeRowDarkest + 0.12,
+           qUtf8Printable(QStringLiteral("Disabled row did not dim relative to active text (active=%1, disabled=%2)")
+                              .arg(activeRowDarkest)
+                              .arg(disabledRowDarkest)));
+
+  // Right-clicking blank viewport space preserves selection; left-clicking clears selection and current index.
+  uwf::ui::configureReportTable(table, {.clearSelectionOnBlankClick = true});
+  table->selectRow(0);
+  table->setCurrentIndex(model->index(0, 0));
+  const QPoint blankPoint(table->viewport()->width() / 2, table->viewport()->height() - 4);
+  QVERIFY(!table->indexAt(blankPoint).isValid());
+  QTest::mouseClick(table->viewport(), Qt::RightButton, Qt::NoModifier, blankPoint);
+  QVERIFY(table->selectionModel()->isRowSelected(0, QModelIndex{}));
+  QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, blankPoint);
+  QVERIFY(!table->selectionModel()->hasSelection());
+  QVERIFY(!table->currentIndex().isValid());
+
+  // Header preserves 14px horizontal padding before section 0 text.
+  QHeaderView* header = table->horizontalHeader();
+  const QColor headerBg = uwf::ui::DesignSystem::instance().color(uwf::ui::design::Color::SurfaceSoft);
+  QImage headerImg(header->size(), QImage::Format_ARGB32_Premultiplied);
+  headerImg.fill(headerBg);
+  header->render(&headerImg);
+  const auto spanWidth = [&](const QRect& region) {
+    int left = headerImg.width();
+    int right = -1;
+    for (int y = std::clamp(region.top(), 0, headerImg.height() - 1); y <= std::clamp(region.bottom(), 0, headerImg.height() - 1); ++y) {
+      for (int x = std::clamp(region.left(), 0, headerImg.width() - 1); x <= std::clamp(region.right(), 0, headerImg.width() - 1); ++x) {
+        const QColor c = headerImg.pixelColor(x, y);
+        const int diff = std::abs(c.red() - headerBg.red()) + std::abs(c.green() - headerBg.green()) + std::abs(c.blue() - headerBg.blue());
+        if (c.alpha() > 40 && diff > 30) {
+          left = std::min(left, x);
+          right = std::max(right, x);
+        }
+      }
+    }
+    return right >= left ? (right - left + 1) : 0;
+  };
+  QCOMPARE(spanWidth(QRect(0, 4, uwf::ui::design::tableCellPaddingX - 3, header->height() - 8)), 0);
+  QVERIFY2(spanWidth(QRect(uwf::ui::design::tableCellPaddingX, 4, 80, header->height() - 8)) > 0,
+           "QHeaderView label text did not render inside padded SE_HeaderLabel rect");
+
+  // Soft-surface QTreeView padding comes from SE_ShapedFrameContents, so collapsing to 0x0 and re-polishing must not wipe it.
+  {
+    QTreeView tinyTree;
+    uwf::ui::setSoftSurface(&tinyTree, true);
+    tinyTree.resize(0, 0);
+    tinyTree.ensurePolished();
+    QEvent styleChange(QEvent::StyleChange);
+    QCoreApplication::sendEvent(&tinyTree, &styleChange);
+    tinyTree.resize(160, 120);
+    QCOMPARE(tinyTree.contentsMargins(), QMargins(5, 10, 5, 10));
+  }
+
+  // Destroying a DialogWindow synchronously inside requestRejection() must not UAF when done() unwinds.
+  {
+    class SelfDestroyingDialog final : public uwf::ui::DialogWindow {
+     public:
+      SelfDestroyingDialog() : uwf::ui::DialogWindow(Kind::Panel, nullptr) {}
+
+     protected:
+      bool requestRejection() override {
+        delete this;
+        return false;
+      }
+    };
+    auto* ephemeral = new SelfDestroyingDialog();
+    const QPointer<uwf::ui::DialogWindow> guard(ephemeral);
+    ephemeral->reject();
+    QVERIFY(guard.isNull());
   }
 }
 

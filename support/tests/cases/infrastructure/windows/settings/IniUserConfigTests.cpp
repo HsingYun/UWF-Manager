@@ -29,6 +29,7 @@ class IniUserConfigTests final : public QObject {
   void userConfigMalformedFileFallsBackWithoutChangingTheInput();
   void userConfigInvalidOptionsAreLoggedIndependently();
   void userConfigSerializationRoundTripsSupportedPreferences();
+  void userConfigRejectsOversizedFilesAndQtVariantEncodings();
 };
 
 void IniUserConfigTests::userConfigReadsOnlyRecognizedValues_data() {
@@ -56,6 +57,9 @@ void IniUserConfigTests::userConfigReadsOnlyRecognizedValues_data() {
                          Case{"invalid-language-is-independent", "[UI]\nTheme=dark\nLanguage=unsupported\nHubVisible=false\n", Theme::Dark, {}, false},
                          Case{"invalid-hub-is-independent", "[UI]\nTheme=light\nLanguage=en\nHubVisible=system\n", Theme::Light, LanguageId::En},
                          Case{"theme-list", "[UI]\nTheme=dark,light\nLanguage=en\nHubVisible=false\n", {}, LanguageId::En, false},
+                         Case{"quoted-theme-list", "[UI]\nTheme=\"dark\", \"light\"\nLanguage=en\nHubVisible=false\n", {}, LanguageId::En, false},
+                         Case{"unclosed-escaped-quote", "[UI]\nTheme=\"dark\\\"\nLanguage=en\nHubVisible=false\n", {}, LanguageId::En, false},
+                         Case{"embedded-nul-rejected", QByteArray("[UI]\nTheme=dark\0\nLanguage=en\n", 28), {}, {}},
                          Case{"language-byte-array", "[UI]\nTheme=dark\nLanguage=@ByteArray(en)\n", Theme::Dark, {}},
                          Case{"hub-invalid-variant", "[UI]\nTheme=light\nLanguage=en\nHubVisible=@Invalid()\n", Theme::Light, LanguageId::En},
                          Case{"empty-values", "[UI]\nTheme=\nLanguage=\nHubVisible=\n", {}, {}},
@@ -193,6 +197,42 @@ void IniUserConfigTests::userConfigSerializationRoundTripsSupportedPreferences()
     QCOMPARE(actual.hubVisible, expected.hubVisible);
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), text);
+  }
+}
+
+void IniUserConfigTests::userConfigRejectsOversizedFilesAndQtVariantEncodings() {
+  {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile file(uwf::app::userConfigPath(directory.path()));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QByteArray oversized("[UI]\nTheme=dark\n");
+    oversized.append(QByteArray(70 * 1024, ';'));
+    QCOMPARE(file.write(oversized), oversized.size());
+    file.close();
+    uwf::clearLogLines();
+    const auto config = uwf::windows::readIniUserConfig(directory.path());
+    QVERIFY(!config.theme && !config.language);
+    QVERIFY(config.hubVisible);
+    const auto lines = uwf::recentLogLines();
+    QVERIFY(std::ranges::any_of(lines, [](const auto& line) { return line.find("read-failed") != std::string::npos; }));
+  }
+  {
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile file(uwf::app::userConfigPath(directory.path()));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QByteArray contents("[UI]\nTheme=dark\nLanguage=@Variant(\\0\\0\\0\\x7f\\0\\0\\0\\x0bQStringList)\nHubVisible=@ByteArray(false)\n");
+    QCOMPARE(file.write(contents), contents.size());
+    file.close();
+    uwf::clearLogLines();
+    const auto config = uwf::windows::readIniUserConfig(directory.path());
+    QCOMPARE(config.theme, std::optional{uwf::app::Theme::Dark});
+    QVERIFY(!config.language);
+    QVERIFY(config.hubVisible);
+    const auto lines = uwf::recentLogLines();
+    QVERIFY(std::ranges::any_of(lines, [](const auto& line) { return line.find("key=UI/Language") != std::string::npos; }));
+    QVERIFY(std::ranges::any_of(lines, [](const auto& line) { return line.find("key=UI/HubVisible") != std::string::npos; }));
   }
 }
 }  // namespace

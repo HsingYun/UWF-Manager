@@ -2,7 +2,10 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
-#include "application/registry/contracts/RegistryCommitTypes.h"
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "application/staging/contracts/FileStagingTypes.h"
 
 namespace uwf::app {
@@ -13,7 +16,8 @@ class FileStagingStorage {
   virtual ~FileStagingStorage() = default;
   [[nodiscard]] virtual QList<FileStagingEntry> load() const = 0;
   virtual void write(const QList<FileStagingEntry>& entries) = 0;
-  virtual void erase() = 0;
-  [[nodiscard]] virtual std::vector<RegistryCommitTarget> deletionPlan() const = 0;
+  virtual void eraseTree(std::string_view key) = 0;
+  // Visible metadata keys in child-first order for nonrecursive UWF deletion.
+  [[nodiscard]] virtual std::vector<std::string> deletionKeys() const = 0;
 };
 }  // namespace uwf::app

@@ -13,6 +13,7 @@ class QBoxLayout;
 class QGridLayout;
 class QPushButton;
 class QSpacerItem;
+class QVBoxLayout;
 class QAction;
 
 namespace uwf::presentation {
@@ -30,9 +31,8 @@ class Notice;
 class OverlayAdvancedDialog final : public PanelDialog {
   Q_OBJECT
  public:
-  explicit OverlayAdvancedDialog(std::shared_ptr<presentation::OverlayAdvancedViewModel> model, QWidget* parent = nullptr);
-  OverlayAdvancedDialog(std::shared_ptr<presentation::OverlayAdvancedViewModel> model, std::shared_ptr<presentation::OverlayMaintenanceViewModel> maintenance,
-                        QWidget* parent = nullptr);
+  explicit OverlayAdvancedDialog(std::shared_ptr<presentation::OverlayAdvancedViewModel> model,
+                                 std::shared_ptr<presentation::OverlayMaintenanceViewModel> maintenance = {}, QWidget* parent = nullptr);
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
@@ -50,6 +50,10 @@ class OverlayAdvancedDialog final : public PanelDialog {
     QWidget* controlColumn;
     SwitchButton* control;
   };
+  void buildContextBanner();
+  void buildPolicyGrid(QVBoxLayout* configurationBody);
+  void buildMaintenanceTab();
+  void buildFooter();
   void render();
   void updateResponsiveLayout();
   void showFeatureDetails(presentation::OverlayAdvancedViewModel::Field field, bool restriction, QPushButton* origin);
@@ -64,9 +68,11 @@ class OverlayAdvancedDialog final : public PanelDialog {
   QWidget* m_configurationPage = nullptr;
   QWidget* m_maintenancePage = nullptr;
   TextLabel* m_swapName = nullptr;
+  TextLabel* m_swapAlias = nullptr;
   TextLabel* m_swapDescription = nullptr;
   TextLabel* m_swapStatus = nullptr;
   TextLabel* m_hormName = nullptr;
+  TextLabel* m_hormAlias = nullptr;
   TextLabel* m_hormDescription = nullptr;
   TextLabel* m_hormStatus = nullptr;
   TextLabel* m_volumesName = nullptr;
@@ -82,21 +88,21 @@ class OverlayAdvancedDialog final : public PanelDialog {
   std::array<Row, app::overlayPolicyFields.size()> m_rows{};
   std::array<TextLabel*, 2> m_contextKeys{}, m_contextValues{};
   std::array<TextLabel*, 3> m_headings{};
-  DialogLayout* m_frame;
+  DialogLayout* m_frame = nullptr;
   QGridLayout* m_grid = nullptr;
-  QBoxLayout* m_contextLayout;
-  QBoxLayout* m_typeLayout;
-  QBoxLayout* m_footerLayout;
-  QSpacerItem* m_contextGap;
-  IconView* m_filterIndicator;
-  TextLabel* m_filterText;
-  TextLabel* m_hint;
-  TextLabel* m_pendingCount;
-  QPushButton* m_revert;
-  QPushButton* m_conflictDetails;
-  IconView* m_warning;
-  QPushButton* m_confirm;
-  QPushButton* m_cancel;
+  QBoxLayout* m_contextLayout = nullptr;
+  QBoxLayout* m_typeLayout = nullptr;
+  QBoxLayout* m_footerLayout = nullptr;
+  QSpacerItem* m_contextGap = nullptr;
+  IconView* m_filterIndicator = nullptr;
+  TextLabel* m_filterText = nullptr;
+  TextLabel* m_hint = nullptr;
+  TextLabel* m_pendingCount = nullptr;
+  QPushButton* m_revert = nullptr;
+  QPushButton* m_conflictDetails = nullptr;
+  IconView* m_warning = nullptr;
+  QPushButton* m_confirm = nullptr;
+  QPushButton* m_cancel = nullptr;
   int m_layoutProfile = -1;
 };
 }  // namespace uwf::ui

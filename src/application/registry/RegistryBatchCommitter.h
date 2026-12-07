@@ -14,9 +14,10 @@ class RegistryBatchCommitter final {
   explicit RegistryBatchCommitter(std::shared_ptr<UwfMaintenanceRepository> repository);
 
   [[nodiscard]] RegistryCommitResult commit(const std::vector<RegistryCommitTarget>& targets) const;
-  // Persist a postorder plan after external host deletion. This does not perform
-  // interactive deletion. Ordinary driver exclusions or unprotected system storage
-  // make prior host deletions durable; management-only exclusions do not.
+  // Persist a postorder deletion plan through UWF registry deletion commit
+  // (which deletes both Current and persistent entries while the Current key
+  // still exists). Ordinary exclusions or unprotected storage allow subsequent
+  // live deletion to be durable directly; management-only exclusions fail explicitly.
   [[nodiscard]] RegistryCommitResult persistDeletions(const std::vector<RegistryCommitTarget>& targets) const;
 
  private:

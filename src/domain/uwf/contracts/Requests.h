@@ -2,8 +2,11 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
+#include <optional>
+#include <type_traits>
 #include <variant>
 
+#include "domain/uwf/contracts/AllVolumeProtection.h"
 #include "domain/uwf/contracts/Types.h"
 
 namespace uwf::compat {
@@ -33,7 +36,8 @@ namespace uwf::compat {
 // - Stricter editor rules are application policy, not additional backend gates.
 
 // Honor BooleanProperty scope; unsupported sessions and failed reads are errors.
-// OverlayCommit is false without a raw disposition read when Current UWF is off.
+// OverlayCommit requires a known Current filter state. Off yields false directly;
+// on uses the backend's disposition getter.
 // RegistryChangesAlwaysPersisted derives Current filter and actual system-volume
 // protection from shared state; only known absence means unprotected.
 struct GetBoolean {
@@ -57,7 +61,8 @@ struct SetBoolean {
   // PersistDomainSecretKey/PersistTscal update Next built-in persistence data,
   // not user exclusions. ShutdownPending/RegistryChangesAlwaysPersisted are read-only.
   // OverlayCommit: true-only global FullCommit request. Published Current UWF off
-  // rejects Conflict/None before dispatch; an existing ROM request is a no-op.
+  // rejects Conflict/None before dispatch. A confirmed current FullCommit is a
+  // no-op without probing the setter or requiring loaded flags or a control device.
   // Without loaded ROM, the driver may accept a no-op and still report false.
   // ROM disposition 0 permits the request; incompatible nonzero state rejects it.
   // Acceptance is not a cluster-durability audit. FullCommit lasts until restart,
@@ -80,9 +85,11 @@ struct SetNumber {
   // OverlayType: Next RAM/Disk; administrator, HORM off, Current UWF off, and
   // valid Next capacity. A transition to Disk creates backing storage and sets
   // Passthrough; RAM removes storage and clears Passthrough/Persistent. Other bits
-  // survive. Same-type commands still require admission but do not normalize flags.
+  // survive. Same-type commands return early before checking Current UWF or
+  // re-normalizing flags.
   // MaximumOverlaySize: positive Next MB; Disk requires at least 1024 MB.
-  // Administrator, HORM off, and Current UWF off are required, including no-ops.
+  // Administrator, HORM off, and Current UWF off are required for actual changes;
+  // same-size commands return early before checking Current UWF.
   // Disk storage is resized; threshold inconsistencies warn without rewriting thresholds.
   // WarningThreshold/CriticalThreshold: global live and saved MB settings;
   // administrator and HORM off. Zero or inconsistent values may succeed with
@@ -123,19 +130,31 @@ struct GetOverlayUsage {
   bool operator==(const GetOverlayUsage&) const = default;
 };
 struct GetVolumes {
-  // Complete configured inventory for the requested session, not physical disks.
-  // Empty is valid; incomplete inventory is Unsupported. Optional drive-letter
-  // and commitPending metadata may be absent.
-  using Result = std::vector<Volume>;
+  // Configured volume inventory for the requested session, not physical disks.
+  // Authoritative inventories set complete == true; best-effort partial
+  // inventories set complete == false so callers confirm missing GUIDs via
+  // GetVolume before inferring absence. Empty is valid; optional driveLetter
+  // and commitPending may be absent (nullopt).
+  using Result = VolumeInventory;
   Session session = Session::Current;
   bool operator==(const GetVolumes&) const = default;
+};
+struct GetVolume {
+  // Exact single-volume configuration lookup by canonical GUID for the
+  // requested session. Returns NotFound when unregistered; avoids partial
+  // enumeration blind spots while preserving DriveLetter and CommitPending.
+  using Result = Volume;
+  std::string volume;
+  Session session = Session::Current;
+  bool operator==(const GetVolume&) const = default;
 };
 struct AddVolume {
   // Create an unprotected, identity-bound Next registration. Shared admission
   // uses published membership and physical eligibility; known existing membership
-  // rejects Conflict/None. The raw API supplies its own result without existence
-  // probes or readback. Optional driveLetter is creation context, not proof of
-  // volume existence or protection.
+  // rejects Conflict/None. When a raw provider reports an ambiguous failure on an
+  // already-registered volume, it may disambiguate Conflict via an existence check
+  // without claiming success. driveLetter supplies optional creation context. Use
+  // an empty string for GUID-only registration or an ASCII letter and a colon.
   using Result = std::monostate;
   std::string volume;
   std::string driveLetter;
@@ -151,16 +170,17 @@ struct RemoveVolume {
 };
 struct SetVolume {
   // Next protection requires administrator and HORM off. true creates a missing
-  // registration with bindByDriveLetterOnCreate; false on missing is NotFound.
+  // registration; false on missing is NotFound. A creation binding selects the
+  // binding setter after protection. Without one, AddVolume's identity binding remains.
   // Matching existing protection is a no-op after admission and preserves binding.
-  // Binding edits require an existing registration and appropriate physical metadata.
+  // Explicit binding requests go to the provider for an existing registration. Switching bindings requires fixed media.
   // driveLetter is creation context only. No Current protection or data commit occurs.
   using Result = std::monostate;
   std::string volume;
   VolumeProperty property;
   bool value;
   std::string driveLetter{};
-  bool bindByDriveLetterOnCreate = false;
+  std::optional<bool> bindByDriveLetterOnCreate = std::nullopt;
   bool operator==(const SetVolume&) const = default;
 };
 struct GetVolumeProperty {
@@ -172,6 +192,32 @@ struct GetVolumeProperty {
   Session session = Session::Current;
   bool operator==(const GetVolumeProperty&) const = default;
 };
+// Both queries use published Next protection. An incomplete scope or an
+// unreadable member leaves the aggregate unknown. Empty physical scope is
+// unknown; a confirmed empty Next inventory is entirely unprotected.
+struct GetAllProtected {
+  using Result = AllVolumeProtectionObservation;
+  bool operator==(const GetAllProtected&) const = default;
+};
+struct GetAllUnprotected {
+  using Result = AllVolumeProtectionObservation;
+  bool operator==(const GetAllUnprotected&) const = default;
+};
+// Protect eligible physical volumes and the system partition, creating any
+// required Next registration. Unprotect all Next registrations, including
+// offline volumes, without removing them. Both compose SetVolume and preserve
+// existing bindings and exclusions. A partial failure retains per-volume receipts.
+struct ProtectAll {
+  using Result = AllVolumeProtectionResult;
+  bool operator==(const ProtectAll&) const = default;
+};
+struct UnprotectAll {
+  using Result = AllVolumeProtectionResult;
+  bool operator==(const UnprotectAll&) const = default;
+};
+template <class R>
+inline constexpr bool isAllVolumeProtectionRequest =
+    std::is_same_v<R, GetAllProtected> || std::is_same_v<R, GetAllUnprotected> || std::is_same_v<R, ProtectAll> || std::is_same_v<R, UnprotectAll>;
 // Embedded NUL in file/registry targets is Unsupported/None before provider
 // probing because native C-string APIs would address a truncated name.
 // Clear ignores its unused target. Empty registry value names remain distinct
@@ -185,9 +231,10 @@ struct GetFileExclusions {
   bool operator==(const GetFileExclusions&) const = default;
 };
 struct EditFileExclusion {
-  // Next user list; administrator and HORM off. Add requires a registered Next
-  // volume, which need not be protected. Add-existing/Remove-absent are exact-entry
-  // no-ops, using original spelling rather than descendant coverage.
+  // Next user list; administrator and HORM off. The volume must be registered
+  // in Next but may be unprotected. Remove/Clear on a missing registration
+  // report NotFound. Within a registration, Add-existing/Remove-absent are
+  // exact-entry no-ops using original spelling rather than descendant coverage.
   // Before dispatch or cached duplicate lookup, Add strictly decodes UTF-8 and applies
   // fileExclusionError to the original pattern. Invalid syntax is InvalidArgument/None.
   // Only the exact device prefix changes the validation length limit; preserve
@@ -243,17 +290,17 @@ struct FindRegistryExclusion {
   bool operator==(const FindRegistryExclusion&) const = default;
 };
 // Individual maintenance admission uses published Current filter and exact target
-// protection. Registry protection belongs to the actual system volume. Active
-// protected targets reject known HORM and loaded Current ROM before mutation;
-// Next-only ROM and FullCommit do not change this rule. Shared observations may
+// protection. Registry protection belongs to the actual system volume. Ordinary
+// commits can complete in management without entering the protected driver path.
+// HORM/ROM restrictions on that path apply only when it is required. Shared observations may
 // come from different capabilities or providers. Missing facts are never filled
 // by implicit getters; each selected raw API retains its own native validation.
 // Already-persistent commits retain their no-op rules.
 struct CommitFile {
   // Commit one visible Current file, not a directory or tree. A Current registration
-  // is required even for already-persistent no-ops. Before no-op checks, validate
-  // published full-target prefix/path facts against the 260-unit UTF-16 buffer
-  // including NUL. The entry point retains its intrinsic native buffer checks.
+  // is required even for already-persistent no-ops. Dispatch requires the configured
+  // Current drive letter to match the selected volume's physical mount. The full
+  // file name must fit the 260-unit UTF-16 buffer including NUL.
   // Reserved files may reject; missing files are NotFound. Persistent or management-
   // excluded files may acknowledge a no-op. Success is a commit receipt, not an
   // independent disk audit or guarantee about subsequent writes.
@@ -267,9 +314,9 @@ struct CommitFileDeletion {
   // volume outside management exclusions. Nonrecursive; process children first.
   // The same resolved-prefix limits as CommitFile apply. A driver-only exclusion
   // may make deleting the source itself persistent, but does not waive the required
-  // backing view. Dispatch despite preliminary absence; providers may return NotFound.
-  // Visible deletion can precede persistent deletion, so later failure is Uncertain
-  // and visible absence cannot repair it.
+  // backing view. Missing targets fail with NotFound because the Current
+  // view is opened first. Visible deletion can precede persistent deletion,
+  // so later failure is Uncertain and visible absence cannot repair it.
   using Result = std::monostate;
   std::string volume;
   std::string path;
@@ -288,6 +335,7 @@ struct CommitRegistry {
   using Result = std::monostate;
   std::string key;
   std::optional<std::string> valueName;
+  [[nodiscard]] bool hasRepresentableValueSelection() const { return valueName.has_value(); }
   bool operator==(const CommitRegistry&) const = default;
 };
 struct CommitRegistryDeletion {
@@ -305,6 +353,7 @@ struct CommitRegistryDeletion {
   using Result = std::monostate;
   std::string key;
   std::optional<std::string> valueName;
+  [[nodiscard]] bool hasRepresentableValueSelection() const { return !valueName || !valueName->empty(); }
   bool operator==(const CommitRegistryDeletion&) const = default;
 };
 struct GetOverlayFiles {
@@ -331,19 +380,18 @@ struct CreateSwapfile {
   // leaves Next Disk; no extra getter confirms these acknowledged effects.
   // The native RAM-to-Disk sequence inherits type-transition flag effects;
   // reselecting the same host is not a no-op and may clear Persistent.
-  // Require Current UWF off. The primitive uses the existing Next capacity;
-  // this marker operation does not impose the CLI type/size editing limits.
+  // Require Current UWF off and valid Next disk capacity (1..kDiskOverlayMaxSizeMb).
   // Registration/binding may precede a later failure. No rollback, data
   // migration, or physical-file length verification is promised.
   using Result = std::monostate;
   std::string volume;
   std::string driveLetter{};
-  bool bindByDriveLetterOnCreate = false;
+  std::optional<bool> bindByDriveLetterOnCreate = std::nullopt;
   bool operator==(const CreateSwapfile&) const = default;
 };
 struct ResetSettings {
   // Restore platform defaults; administrator, HORM off, Current UWF off, and
-  // verified captured defaults are required before dispatch. This is not an OS
+  // available saved defaults are required before dispatch. This is not an OS
   // reset or data rollback. Failure may retain partial configuration effects.
   using Result = std::monostate;
   bool operator==(const ResetSettings&) const = default;
@@ -365,18 +413,20 @@ struct Power {
   bool operator==(const Power&) const = default;
 };
 
-using Request = std::variant<GetBoolean, SetBoolean, GetNumber, SetNumber, SetOverlayOption, GetOverlayUsage, GetVolumes, AddVolume, RemoveVolume, SetVolume,
-                             GetVolumeProperty, GetFileExclusions, EditFileExclusion, FindFileExclusion, GetRegistryExclusions, EditRegistryExclusion,
-                             FindRegistryExclusion, CommitFile, CommitFileDeletion, CommitRegistry, CommitRegistryDeletion, GetOverlayFiles, GetSwapfileSize,
-                             CreateSwapfile, ResetSettings, UpdateWindows, Power>;
-using Value = std::variant<std::monostate, bool, std::uint32_t, OverlayUsage, std::vector<Volume>, std::vector<std::string>, std::vector<OverlayFile>,
-                           WindowsUpdateOutcome>;
+using Request =
+    std::variant<GetBoolean, SetBoolean, GetNumber, SetNumber, SetOverlayOption, GetOverlayUsage, GetVolumes, GetVolume, AddVolume, RemoveVolume, SetVolume,
+                 GetVolumeProperty, GetFileExclusions, EditFileExclusion, FindFileExclusion, GetRegistryExclusions, EditRegistryExclusion,
+                 FindRegistryExclusion, CommitFile, CommitFileDeletion, CommitRegistry, CommitRegistryDeletion, GetOverlayFiles, GetSwapfileSize,
+                 CreateSwapfile, ResetSettings, UpdateWindows, Power, GetAllProtected, GetAllUnprotected, ProtectAll, UnprotectAll>;
+using Value = std::variant<std::monostate, bool, std::uint32_t, OverlayUsage, Volume, VolumeInventory, std::vector<std::string>, std::vector<OverlayFile>,
+                           WindowsUpdateOutcome, AllVolumeProtectionObservation, AllVolumeProtectionResult>;
 [[nodiscard]] std::string operationName(const Request& request);
 [[nodiscard]] bool isWrite(const Request& request);
 [[nodiscard]] bool validValue(const Request& request, const Value& value);
+enum class CollectionSource { Produced, Forwarded };
 // Validate exact output strings and inventory identities before a value crosses
 // the abstraction boundary. Successful volume IDs have canonical GUID spelling.
-[[nodiscard]] std::optional<Failure> normalizeValue(const Request& request, Value& value);
+[[nodiscard]] std::optional<Failure> normalizeValue(const Request& request, Value& value, CollectionSource collections = CollectionSource::Produced);
 // Provider-independent admission before capability probing, including routing.
 // This checks exact input identity, not provider availability or Current state.
 [[nodiscard]] std::optional<Failure> requestInputFailure(const Request& request);

@@ -7,23 +7,25 @@
 #include <QDir>
 #include <QGridLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QItemSelectionModel>
 #include <QLineEdit>
 #include <QListView>
 #include <QMouseEvent>
-#include <QPainter>
+#include <QPersistentModelIndex>
+#include <QPointer>
 #include <QPushButton>
+#include <QScopedValueRollback>
+#include <QSet>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QStackedWidget>
-#include <QStyledItemDelegate>
 #include <QTableView>
 #include <QVBoxLayout>
 #include <utility>
 
 #include "application/paths/PathPolicy.h"
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/clipboard/ClipboardText.h"
 #include "presentation/controls/feedback/BusyIndicator.h"
 #include "presentation/controls/inputs/SearchField.h"
@@ -31,18 +33,16 @@
 #include "presentation/controls/layout/AlignedGraphic.h"
 #include "presentation/controls/layout/Surface.h"
 #include "presentation/controls/navigation/CommandMenu.h"
+#include "presentation/controls/navigation/NavigationListDelegate.h"
 #include "presentation/controls/tables/SelectionListView.h"
 #include "presentation/controls/tables/TablePresentation.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/design/controls/ControlAnimation.h"
-#include "presentation/design/controls/ControlShape.h"
-#include "presentation/design/painting/IconPainting.h"
-#include "presentation/design/painting/ItemHighlight.h"
-#include "presentation/design/painting/TextPainting.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/Dialogs.h"
+#include "presentation/dialogs/ModalExecution.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/files/FilePickerViewModel.h"
 
@@ -96,9 +96,9 @@ class FilePickerState final : public QWidget {
     actions->setContentsMargins(0, 0, 0, 0);
     actions->setSpacing(8);
     m_retry->setObjectName(QStringLiteral("filePickerRetry"));
-    m_retry->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/refresh.svg")));
+    m_retry->setIcon(QIcon(QStringLiteral(":/icons/refresh.svg")));
     m_details->setObjectName(QStringLiteral("filePickerErrorDetails"));
-    m_details->setProperty("designRole", "quiet");
+    setButtonRole(m_details, ButtonRole::Quiet);
     for (auto* button : {m_retry, m_details}) {
       button->setFixedHeight(30);
       actions->addWidget(button);
@@ -144,56 +144,18 @@ class PickerTable final : public QTableView {
     return QTableView::selectionCommand(index, event);
   }
 };
-class PlaceDelegate final : public QStyledItemDelegate {
- public:
-  explicit PlaceDelegate(QListView* view) : QStyledItemDelegate(view), m_view(view) {}
-  QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const override {
-    Q_UNUSED(index);
-    return {150, 37};
-  }
-  void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
-    const auto& system = DesignSystem::instance();
-    const bool heading = index.data(presentation::SeparatorRole).toBool();
-    auto font = option.font;
-    font.setPixelSize(heading ? 11 : 13);
-    painter->save();
-    painter->setFont(font);
-    if (heading) {
-      painter->setPen(system.color(design::Color::Faint));
-      paintTextLine(*painter, option.rect.adjusted(11, 11, -11, -7), index.data().toString(), font);
-    } else {
-      const bool selected = index.data(Qt::CheckStateRole).toInt() == Qt::Checked;
-      const qreal hover = ItemHighlight::opacity(m_view->viewport(), option.rect.topLeft(), option.state.testFlag(QStyle::State_MouseOver));
-      const auto fill =
-          DesignSystem::mix(selected ? system.color(design::Color::Selected) : QColor(Qt::transparent), system.color(design::Color::Hover), hover);
-      paintControlShape(*painter, option.rect, 4, fill);
-      const auto visual = [&](const QRect& bounds) { return QStyle::visualRect(option.direction, option.rect, bounds); };
-      const auto icon = ThemeManager::instance().icon(index.data(presentation::IconResourceRole).toString());
-      QRectF glyph(option.rect.left() + 12, QRectF(option.rect).center().y() - 18 / 2.0, 18, 18);
-      if (option.direction == Qt::RightToLeft) glyph.moveLeft(option.rect.left() + option.rect.right() + 1 - glyph.right());
-      paintIcon(*painter, icon, glyph, system.color(index.data(presentation::SystemMetadataRole).toBool() ? design::Color::Accent : design::Color::Muted));
-      painter->setPen(system.color(design::Color::Text));
-      paintTextLine(*painter, visual(option.rect.adjusted(40, 0, -12, 0)),
-                    QFontMetrics(font).elidedText(index.data().toString(), Qt::ElideRight, option.rect.width() - 52), font);
-    }
-    painter->restore();
-  }
-
- private:
-  QListView* m_view;
-};
 QListView* createPlacesView(presentation::FilePickerViewModel& model, QWidget* parent) {
   auto* view = new SelectionListView(parent);
   view->setObjectName(QStringLiteral("filePickerPlaces"));
   view->setModel(model.placesModel());
-  view->setItemDelegate(new PlaceDelegate(view));
+  view->setItemDelegate(new NavigationListDelegate(view));
   view->setEditTriggers(QAbstractItemView::NoEditTriggers);
   view->setSelectionMode(QAbstractItemView::SingleSelection);
   view->setMouseTracking(true);
   view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
   view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   view->setFrameShape(QFrame::NoFrame);
-  view->setStyleSheet(QStringLiteral("QListView { background: transparent; border: none; }"));
+  setTransparentSurface(view, true);
   const auto navigate = [&model](const QModelIndex& index) {
     const auto path = index.data(presentation::PathRole).toString();
     if (!path.isEmpty()) model.navigate(path);
@@ -206,10 +168,10 @@ QListView* createPlacesView(presentation::FilePickerViewModel& model, QWidget* p
   return view;
 }
 QPushButton* navigationButton(const QString& resource, const QString& label, QWidget* parent) {
-  auto* button = new QPushButton(ThemeManager::instance().icon(resource), {}, parent);
+  auto* button = new QPushButton(QIcon(resource), {}, parent);
   button->setFixedSize(32, 32);
-  button->setProperty("designRole", "quiet");
-  button->setProperty("accessibleName", label);
+  setButtonRole(button, ButtonRole::Quiet);
+  setAccessibleLabel(button, label);
   button->setToolTip(label);
   return button;
 }
@@ -224,11 +186,7 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
       m_table(new PickerTable(this)),
       m_pages(new QStackedWidget(this)),
       m_state(new FilePickerState(this)),
-      m_count(new TextLabel({}, TextStyle::Eyebrow, this)),
-      m_accept(nullptr),
-      m_back(nullptr),
-      m_up(nullptr),
-      m_newFolder(nullptr) {
+      m_count(new TextLabel({}, TextStyle::Eyebrow, this)) {
   setObjectName(QStringLiteral("filePickerDialog"));
   setWindowTitle(title);
   const auto mode = m_model->mode();
@@ -238,6 +196,15 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   auto* frame = new DialogLayout(this, DialogContent::Form, QSize(design::panelWidth, design::panelHeight), QSize(720, 550));
   auto* body = frame->body();
   body->setSpacing(17);
+
+  buildNavigationToolbar(body);
+  buildBrowserSurface(body, folder);
+  buildSelectionFooter(body, frame, folder, saving, mixed);
+  bindModelAndShortcuts();
+  renderState();
+}
+
+void FilePickerDialog::buildNavigationToolbar(QVBoxLayout* body) {
   auto* toolbar = new QHBoxLayout();
   toolbar->setSpacing(12);
   auto* navigation = new QHBoxLayout();
@@ -245,16 +212,15 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   m_back = navigationButton(QStringLiteral(":/icons/page_previous.svg"), I18n::tr("Back"), this);
   m_up = navigationButton(QStringLiteral(":/icons/arrow_up.svg"), I18n::tr("Up one folder"), this);
   m_up->setObjectName(QStringLiteral("filePickerUp"));
-  auto* refresh = navigationButton(QStringLiteral(":/icons/refresh.svg"), I18n::tr("Refresh folder"), this);
-  m_refresh = refresh;
+  m_refresh = navigationButton(QStringLiteral(":/icons/refresh.svg"), I18n::tr("Refresh folder"), this);
   navigation->addWidget(m_back);
   navigation->addWidget(m_up);
-  navigation->addWidget(refresh);
+  navigation->addWidget(m_refresh);
   toolbar->addLayout(navigation);
   m_address->setObjectName(QStringLiteral("pickerAddress"));
-  m_address->setProperty("accessibleName", I18n::tr("Folder address"));
+  setAccessibleLabel(m_address, I18n::tr("Folder address"));
   m_address->setFixedHeight(35);
-  m_address->addAction(ThemeManager::instance().icon(QStringLiteral(":/icons/folder.svg")), QLineEdit::LeadingPosition);
+  m_address->addAction(QIcon(QStringLiteral(":/icons/folder.svg")), QLineEdit::LeadingPosition);
   auto addressFont = m_address->font();
   addressFont.setPixelSize(13);
   addressFont.setFamilies(DesignSystem::monospaceFamilies());
@@ -262,12 +228,14 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   toolbar->addWidget(m_address, 1);
   m_search->setObjectName(QStringLiteral("pickerSearch"));
   m_search->setPlaceholderText(I18n::tr("Search this folder"));
-  m_search->setProperty("accessibleName", m_search->placeholderText());
+  setAccessibleLabel(m_search, m_search->placeholderText());
   m_search->setFixedHeight(35);
   m_search->setFixedWidth(207);
   toolbar->addWidget(m_search, 0);
   body->addLayout(toolbar);
+}
 
+void FilePickerDialog::buildBrowserSurface(QVBoxLayout* body, const bool folder) {
   auto* browser = new Surface(design::Color::Surface, this);
   browser->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 6);
   browser->setClipContent(true);
@@ -275,15 +243,14 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   auto* browserRow = new QHBoxLayout(browser);
   browserRow->setContentsMargins(1, 1, 1, 1);
   browserRow->setSpacing(0);
-  auto* places = new Surface(design::Color::SurfaceSoft, browser);
-  places->setBorder(Qt::RightEdge);
+  auto* places = m_placesSurface = new Surface(design::Color::SurfaceSoft, browser);
   places->setFixedWidth(177);
+  syncDirectionalChrome();
   auto* placesLayout = new QVBoxLayout(places);
   placesLayout->setContentsMargins(7, 9, 7, 9);
   placesLayout->setSpacing(0);
-  auto* placeList = createPlacesView(*m_model, places);
-  m_places = placeList;
-  placesLayout->addWidget(placeList, 1);
+  m_places = createPlacesView(*m_model, places);
+  placesLayout->addWidget(m_places, 1);
   browserRow->addWidget(places);
   auto* content = new QWidget(browser);
   content->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
@@ -298,58 +265,52 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   auto* heading = new TextLabel(folder ? I18n::tr("Folders") : I18n::tr("Files and folders"), TextStyle::Caption, listToolbar);
   heading->setColorRole(design::Color::Muted);
   listCommands->addWidget(heading, 1);
-  auto* create = new QPushButton(ThemeManager::instance().icon(QStringLiteral(":/icons/add.svg")), I18n::tr("New folder"), listToolbar);
+  auto* create = new QPushButton(QIcon(QStringLiteral(":/icons/add.svg")), I18n::tr("New folder"), listToolbar);
   m_newFolder = create;
-  create->setProperty("designRole", "quiet");
+  setButtonRole(create, ButtonRole::Quiet);
   create->setFixedHeight(30);
   auto smallFont = create->font();
   smallFont.setPixelSize(12);
   create->setFont(smallFont);
   listCommands->addWidget(create);
   contentLayout->addWidget(listToolbar);
-  configureReportTable(m_table);
+  configureReportTable(m_table, {.selectionMode = m_model->multiple() ? QAbstractItemView::ExtendedSelection : QAbstractItemView::SingleSelection,
+                                 .rowHeight = design::tableRowHeight,
+                                 .iconSize = QSize(18, 18)});
   m_table->setObjectName(QStringLiteral("pickerEntries"));
   m_table->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(m_table, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
     if (m_model->busy()) return;
     const auto index = m_table->indexAt(point);
-    CommandMenu menu(this);
-    auto& theme = ThemeManager::instance();
+    OwnedModal<CommandMenu> menu(this);
     if (index.isValid()) {
       if (!m_table->selectionModel()->isRowSelected(index.row(), {})) m_table->selectRow(index.row());
+      const QPersistentModelIndex persistent(index);
       const int row = index.row();
-      menu.addAction(theme.icon(m_model->isDirectory(row) ? ":/icons/folder.svg" : ":/icons/file.svg"),
-                     m_model->isDirectory(row) ? I18n::tr("Open folder") : I18n::tr("Select this file"), &menu, [this, row] {
-                       if (m_model->isDirectory(row))
-                         m_model->navigate(m_model->entryPath(row));
-                       else
-                         acceptSelection();
-                     });
-      menu.addAction(theme.icon(":/icons/copy.svg"), I18n::tr("Copy path"), &menu,
-                     [this] { static_cast<void>(writeClipboardText(m_model->selectedEntries().join(u'\n'))); });
-      menu.addAction(theme.icon(":/icons/file.svg"), I18n::tr("Rename…"), &menu, [this, row] { renameEntry(row); });
-      menu.addSeparator();
+      menu->addAction(QIcon(m_model->isDirectory(row) ? QStringLiteral(":/icons/folder.svg") : QStringLiteral(":/icons/file.svg")),
+                      m_model->isDirectory(row) ? I18n::tr("Open folder") : I18n::tr("Select this file"), menu.get(), [this, persistent] {
+                        if (!persistent.isValid()) return;
+                        if (m_model->isDirectory(persistent.row())) {
+                          m_model->navigate(m_model->entryPath(persistent.row()));
+                        } else {
+                          m_table->selectRow(persistent.row());
+                          m_model->selectRows({persistent.row()});
+                          acceptSelection();
+                        }
+                      });
+      menu->addAction(QIcon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy path"), menu.get(),
+                      [this] { static_cast<void>(writeClipboardText(m_model->selectedEntries().join(u'\n'))); });
+      menu->addAction(QIcon(QStringLiteral(":/icons/file.svg")), I18n::tr("Rename…"), menu.get(), [this, persistent] {
+        if (persistent.isValid()) renameEntry(persistent);
+      });
+      menu->addSeparator();
     }
-    menu.addAction(theme.icon(":/icons/refresh.svg"), I18n::tr("Refresh"), m_model.get(), &presentation::FilePickerViewModel::refresh);
-    auto* create = menu.addAction(theme.icon(":/icons/folder.svg"), I18n::tr("New folder"), this, &FilePickerDialog::createDirectory);
-    create->setEnabled(m_newFolder && m_newFolder->isEnabled());
-    menu.exec(m_table->viewport()->mapToGlobal(point));
+    menu->addAction(QIcon(QStringLiteral(":/icons/refresh.svg")), I18n::tr("Refresh"), m_model.get(), &presentation::FilePickerViewModel::refresh);
+    auto* createAction = menu->addAction(QIcon(QStringLiteral(":/icons/folder.svg")), I18n::tr("New folder"), this, &FilePickerDialog::createDirectory);
+    createAction->setEnabled(m_newFolder && m_newFolder->isEnabled());
+    menu->exec(m_table->viewport()->mapToGlobal(point));
   });
-  m_table->setFrameShape(QFrame::NoFrame);
   m_table->setModel(m_model.get());
-  m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
-  m_table->setSelectionMode(m_model->multiple() ? QAbstractItemView::ExtendedSelection : QAbstractItemView::SingleSelection);
-  m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  m_table->setShowGrid(false);
-  m_table->setWordWrap(false);
-  m_table->setIconSize(QSize(18, 18));
-  auto tableFont = m_table->font();
-  tableFont.setPixelSize(13);
-  m_table->setFont(tableFont);
-  m_table->verticalHeader()->hide();
-  m_table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-  m_table->verticalHeader()->setDefaultSectionSize(design::tableRowHeight);
-  m_table->horizontalHeader()->setFixedHeight(design::tableHeaderHeight);
   m_table->horizontalHeader()->setStretchLastSection(false);
   m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
   m_table->setColumnWidth(1, 150);
@@ -371,7 +332,9 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   contentLayout->addWidget(count);
   browserRow->addWidget(content, 1);
   body->addWidget(browser, 1);
+}
 
+void FilePickerDialog::buildSelectionFooter(QVBoxLayout* body, DialogLayout* frame, const bool folder, const bool saving, const bool mixed) {
   auto* fields = new QGridLayout();
   fields->setHorizontalSpacing(12);
   fields->setVerticalSpacing(10);
@@ -380,7 +343,7 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   nameLabel->setBuddy(m_name);
   fields->addWidget(nameLabel, 0, 0);
   m_name->setObjectName(QStringLiteral("pickerFilename"));
-  m_name->setProperty("accessibleName", nameLabel->text());
+  setAccessibleLabel(m_name, nameLabel->text());
   m_name->setReadOnly(folder || mixed);
   m_name->setPlaceholderText(folder   ? I18n::tr("Select the current folder")
                              : mixed  ? I18n::tr("Select files or folders")
@@ -415,7 +378,7 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   auto* noteRow = new QHBoxLayout(note);
   noteRow->setContentsMargins(0, 0, 0, 0);
   noteRow->setSpacing(8);
-  auto* hintIcon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/folder.svg")), 16, design::Color::Muted, note);
+  auto* hintIcon = new IconView(QIcon(QStringLiteral(":/icons/folder.svg")), 16, design::Color::Muted, note);
   auto* hint = new TextLabel(mixed                 ? I18n::tr("Files and folders can be selected together.")
                              : folder              ? I18n::tr("Select folders only.")
                              : saving              ? I18n::tr("Choose a location to save the file.")
@@ -441,11 +404,16 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   frame->setActions(buttons, note);
   connect(buttons, &QDialogButtonBox::accepted, this, &FilePickerDialog::acceptSelection);
   connect(buttons, &QDialogButtonBox::rejected, this, &FilePickerDialog::reject);
+}
+
+void FilePickerDialog::bindModelAndShortcuts() {
   connect(m_back, &QAbstractButton::clicked, m_model.get(), &presentation::FilePickerViewModel::goBack);
   connect(m_up, &QAbstractButton::clicked, m_model.get(), &presentation::FilePickerViewModel::goUp);
-  connect(refresh, &QPushButton::clicked, m_model.get(), &presentation::FilePickerViewModel::refresh);
-  connect(create, &QPushButton::clicked, this, &FilePickerDialog::createDirectory);
-  connect(m_search, &QLineEdit::textChanged, m_model.get(), &presentation::FilePickerViewModel::setQuery);
+  connect(m_refresh, &QAbstractButton::clicked, m_model.get(), &presentation::FilePickerViewModel::refresh);
+  connect(m_newFolder, &QAbstractButton::clicked, this, &FilePickerDialog::createDirectory);
+  connect(m_search, &QLineEdit::textChanged, this, [this](const QString& text) {
+    if (!m_syncingQuery) m_model->setQuery(text);
+  });
   connect(m_name, &QLineEdit::textEdited, this, [this](QString value) { m_model->setFilename(value); });
   connect(m_filter, &QComboBox::currentIndexChanged, m_model.get(), &presentation::FilePickerViewModel::setFilterIndex);
   connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
@@ -456,18 +424,22 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   });
   connect(m_model.get(), &QAbstractItemModel::modelAboutToBeReset, this, [this] { m_resetting = true; });
   connect(m_model.get(), &QAbstractItemModel::modelReset, this, [this] {
-    const QSignalBlocker blocker(m_table->selectionModel());
+    const auto& selected = m_model->selectedEntries();
+    const QSet<QString> selectedSet(selected.cbegin(), selected.cend());
     for (int row = 0; row < m_model->rowCount(); ++row)
-      if (m_model->selectedEntries().contains(m_model->entryPath(row)))
+      if (selectedSet.contains(m_model->entryPath(row)))
         m_table->selectionModel()->select(m_model->index(row, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
     m_resetting = false;
   });
   connect(m_table, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
-    if (index.isValid()) m_model->selectRows({index.row()});
-    if (m_model->isDirectory(index.row()))
+    if (!index.isValid()) return;
+    if (m_model->isDirectory(index.row())) {
       m_model->navigate(m_model->entryPath(index.row()));
-    else
+    } else {
+      m_table->selectRow(index.row());
+      m_model->selectRows({index.row()});
       acceptSelection();
+    }
   });
   connect(m_state->retryButton(), &QPushButton::clicked, m_model.get(), &presentation::FilePickerViewModel::refresh);
   connect(m_state->detailsButton(), &QPushButton::clicked, this, [this] { dialogs::information(this, I18n::tr("Error details"), m_model->error()); });
@@ -477,6 +449,7 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   connect(m_model.get(), &presentation::FilePickerViewModel::validationFailed, this,
           [this](const QString& error) { dialogs::warning(this, I18n::tr("Unable to select this item"), error); });
   connect(m_model.get(), &presentation::FilePickerViewModel::acceptanceFinished, this, [this](const auto status) {
+    const QPointer self(this);
     if (status == presentation::FilePickerViewModel::Acceptance::Replace) {
       if (!dialogs::confirm(
               this, {I18n::tr("Replace the existing file?"),
@@ -485,7 +458,7 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
         return;
     } else if (status != presentation::FilePickerViewModel::Acceptance::Ready)
       return;
-    accept();
+    if (self) accept();
   });
   for (const auto& [key, action] : {std::pair{QKeySequence(Qt::AltModifier | Qt::Key_Left), &presentation::FilePickerViewModel::goBack},
                                     std::pair{QKeySequence(Qt::AltModifier | Qt::Key_Right), &presentation::FilePickerViewModel::goForward},
@@ -509,8 +482,20 @@ FilePickerDialog::FilePickerDialog(std::shared_ptr<presentation::FilePickerViewM
   };
   bindEnter(m_address, [this] { m_model->navigate(m_address->text()); });
   bindEnter(m_name, [this] { acceptSelection(); });
+  bindEnter(m_places, [this] {
+    const auto path = m_places->currentIndex().data(presentation::PathRole).toString();
+    if (!path.isEmpty()) m_model->navigate(path);
+  });
   bindEnter(m_table, [this] { acceptSelection(); });
-  renderState();
+}
+void FilePickerDialog::changeEvent(QEvent* event) {
+  PanelDialog::changeEvent(event);
+  if (event->type() == QEvent::LayoutDirectionChange) syncDirectionalChrome();
+}
+void FilePickerDialog::syncDirectionalChrome() {
+  const bool rtl = layoutDirection() == Qt::RightToLeft;
+  if (m_placesSurface) m_placesSurface->setBorder(rtl ? Qt::LeftEdge : Qt::RightEdge);
+  if (m_back) m_back->setIcon(QIcon(rtl ? QStringLiteral(":/icons/page_next.svg") : QStringLiteral(":/icons/page_previous.svg")));
 }
 void FilePickerDialog::renderState() {
   const bool busy = m_model->busy();
@@ -518,10 +503,10 @@ void FilePickerDialog::renderState() {
   const bool loading = busy && m_model->progressVisible();
   const bool failed = m_model->loadState() == State::Failed;
   const QSignalBlocker block(m_address);
-  m_address->setText(QDir::toNativeSeparators(m_model->path()));
+  if (const QString nextPath = QDir::toNativeSeparators(m_model->path()); m_address->text() != nextPath) m_address->setText(nextPath);
   {
-    const QSignalBlocker query(m_search);
-    m_search->setText(m_model->query());
+    const QScopedValueRollback<bool> syncing(m_syncingQuery, true);
+    if (const QString nextQuery = m_model->query(); m_search->text() != nextQuery) m_search->setText(nextQuery);
   }
   m_back->setEnabled(m_model->canGoBack());
   m_up->setEnabled(m_model->canGoUp());
@@ -536,9 +521,9 @@ void FilePickerDialog::renderState() {
   const bool empty = m_model->rowCount() == 0;
   m_pages->setCurrentWidget(loading || failed || (!busy && empty) ? static_cast<QWidget*>(m_state) : m_table);
   m_state->render(loading, failed,
-                  ThemeManager::instance().icon(failed                       ? QStringLiteral(":/icons/lock.svg")
-                                                : m_search->text().isEmpty() ? QStringLiteral(":/icons/folder.svg")
-                                                                             : QStringLiteral(":/icons/search.svg")),
+                  QIcon(failed                       ? QStringLiteral(":/icons/lock.svg")
+                        : m_search->text().isEmpty() ? QStringLiteral(":/icons/folder.svg")
+                                                     : QStringLiteral(":/icons/search.svg")),
                   loading                      ? reading ? I18n::tr("Reading folder") : I18n::tr("Working…")
                   : failed                     ? I18n::tr("Unable to access this folder")
                   : m_search->text().isEmpty() ? I18n::tr("This folder is empty")
@@ -551,57 +536,56 @@ void FilePickerDialog::renderState() {
 }
 void FilePickerDialog::renderSelection() {
   if (m_model->selectedEntries().isEmpty()) {
-    const QSignalBlocker selection(m_table->selectionModel());
+    const QScopedValueRollback<bool> resetting(m_resetting, true);
     m_table->clearSelection();
   }
   const QSignalBlocker blocker(m_name);
   const auto folderName = app::paths::fileName(m_model->path());
-  m_name->setText(m_model->mode() == Mode::Directory && m_model->filename().isEmpty()
-                      ? folderName.isEmpty() ? QDir::toNativeSeparators(m_model->path()) : folderName
-                      : m_model->filename());
+  const bool rootBlocked =
+      m_model->mode() == Mode::Directory && !m_model->allowVolumeRoot() && m_model->selectedEntries().isEmpty() && app::paths::isDriveRoot(m_model->path());
+  const QString nextName = rootBlocked ? QString{}
+                           : m_model->mode() == Mode::Directory && m_model->filename().isEmpty()
+                               ? folderName.isEmpty() ? QDir::toNativeSeparators(m_model->path()) : folderName
+                               : m_model->filename();
+  if (m_name->text() != nextName) m_name->setText(nextName);
   m_accept->setEnabled(m_model->canAccept());
   const auto selected = m_table->selectionModel()->selectedRows().count();
-  m_count->setText(I18n::tr("%1 items").arg(m_model->rowCount()) + (selected ? I18n::tr(" · %1 selected").arg(selected) : QString{}));
+  const int total = m_model->rowCount();
+  m_count->setText(I18n::tr("%n item(s)", nullptr, total) + (selected ? I18n::tr(" · %1 selected").arg(selected) : QString{}));
 }
 void FilePickerDialog::acceptSelection() { m_model->requestAcceptance(); }
+std::optional<QString> FilePickerDialog::promptForName(const QString& title, const QString& accessibleName, const QString& initialText,
+                                                       const QString& acceptText) {
+  OwnedModal<PanelDialog> dialog(this);
+  dialog->setWindowTitle(title);
+  auto* frame = new DialogLayout(dialog.get(), DialogContent::Form, QSize(440, 0));
+  auto* name = new QLineEdit(initialText, dialog.get());
+  setAccessibleLabel(name, accessibleName);
+  name->selectAll();
+  frame->body()->addWidget(name);
+  auto* buttons = new QDialogButtonBox(dialog.get());
+  auto* acceptButton = buttons->addButton(acceptText, QDialogButtonBox::AcceptRole);
+  setDialogAction(acceptButton, DialogAction::Primary);
+  buttons->addButton(I18n::tr("Cancel"), QDialogButtonBox::RejectRole);
+  frame->setActions(buttons);
+  connect(buttons, &QDialogButtonBox::accepted, dialog.get(), &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, dialog.get(), &QDialog::reject);
+  connect(name, &QLineEdit::returnPressed, dialog.get(), &QDialog::accept);
+  const QPointer self(this);
+  if (dialog->exec() != QDialog::Accepted || !self || !dialog) return std::nullopt;
+  return name->text();
+}
 void FilePickerDialog::createDirectory() {
   if (m_model->busy()) return;
-  PanelDialog dialog(this);
-  dialog.setWindowTitle(I18n::tr("New folder"));
-  auto* frame = new DialogLayout(&dialog, DialogContent::Form, QSize(440, 0));
-  auto* name = new QLineEdit(&dialog);
-  name->setProperty("accessibleName", I18n::tr("Folder name"));
-  name->setText(I18n::tr("New folder"));
-  name->selectAll();
-  frame->body()->addWidget(name);
-  auto* buttons = new QDialogButtonBox(&dialog);
-  auto* create = buttons->addButton(I18n::tr("Create"), QDialogButtonBox::AcceptRole);
-  setDialogAction(create, DialogAction::Primary);
-  buttons->addButton(I18n::tr("Cancel"), QDialogButtonBox::RejectRole);
-  frame->setActions(buttons);
-  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-  connect(name, &QLineEdit::returnPressed, &dialog, &QDialog::accept);
-  if (dialog.exec() == QDialog::Accepted) m_model->createDirectory(name->text());
+  if (const auto entered = promptForName(I18n::tr("New folder"), I18n::tr("Folder name"), I18n::tr("New folder"), I18n::tr("Create")))
+    m_model->createDirectory(*entered);
 }
-void FilePickerDialog::renameEntry(const int row) {
-  if (m_model->busy()) return;
-  PanelDialog dialog(this);
-  dialog.setWindowTitle(I18n::tr("Rename"));
-  auto* frame = new DialogLayout(&dialog, DialogContent::Form, QSize(440, 0));
-  auto* name = new QLineEdit(app::paths::fileName(m_model->entryPath(row)), &dialog);
-  name->setProperty("accessibleName", I18n::tr("File name"));
-  name->selectAll();
-  frame->body()->addWidget(name);
-  auto* buttons = new QDialogButtonBox(&dialog);
-  auto* accept = buttons->addButton(I18n::tr("Rename"), QDialogButtonBox::AcceptRole);
-  setDialogAction(accept, DialogAction::Primary);
-  buttons->addButton(I18n::tr("Cancel"), QDialogButtonBox::RejectRole);
-  frame->setActions(buttons);
-  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-  connect(name, &QLineEdit::returnPressed, &dialog, &QDialog::accept);
-  if (dialog.exec() == QDialog::Accepted) m_model->renameEntry(row, name->text());
+void FilePickerDialog::renameEntry(const QPersistentModelIndex& index) {
+  if (m_model->busy() || !index.isValid()) return;
+  const QString originalPath = m_model->entryPath(index.row());
+  if (originalPath.isEmpty()) return;
+  const auto entered = promptForName(I18n::tr("Rename"), I18n::tr("File name"), app::paths::fileName(originalPath), I18n::tr("Rename"));
+  if (entered && index.isValid() && m_model->entryPath(index.row()) == originalPath) m_model->renameEntry(index.row(), *entered);
 }
 QStringList FilePickerDialog::selectedPaths() const { return m_model->selectedPaths(); }
 QVector<app::FileBrowserEntry> FilePickerDialog::selectedItems() const { return m_model->selectedItems(); }

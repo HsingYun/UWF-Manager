@@ -3,10 +3,15 @@
 
 #include <QGuiApplication>
 #include <QStyleHints>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#include <QAccessibilityHints>
+#endif
 #include <QWidget>
+#include <QWindow>
 
 namespace uwf::ui::platform {
 void configureCaptionButton(QWidget*, CaptionCommand) {}
+int nativeCaptionHit(const QWidget*) { return 0; }
 void invokeCaptionCommand(QWidget* window, const CaptionCommand command) {
   switch (command) {
     case CaptionCommand::Minimize:
@@ -20,10 +25,18 @@ void invokeCaptionCommand(QWidget* window, const CaptionCommand command) {
       break;
   }
 }
-app::Theme systemTheme(bool) noexcept { return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Light ? app::Theme::Light : app::Theme::Dark; }
 bool isThemeChangeEvent(const QByteArray&, void*) { return false; }
-bool animationsEnabled() { return false; }
-void revealFile(const QString&) {
-  // Preview addresses refer to simulated volumes and have no host file to reveal.
+bool animationsEnabled() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+  const auto* hints = QGuiApplication::styleHints();
+  const auto* accessibility = hints ? hints->accessibility() : nullptr;
+  return !accessibility || accessibility->motionPreference() != Qt::MotionPreference::ReducedMotion;
+#else
+  return true;
+#endif
+}
+bool isWindowPresented(const QWidget& window) {
+  const auto* handle = window.windowHandle();
+  return handle && handle->isVisible() && !handle->geometry().isEmpty();
 }
 }  // namespace uwf::ui::platform

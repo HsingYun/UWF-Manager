@@ -20,8 +20,13 @@ class ImageCompareTests final : public QObject {
     QTest::addColumn<QString>("referenceName");
     QTest::addColumn<QString>("actualName");
     QTest::addColumn<bool>("same");
+#if defined(_WIN32)
     QTest::newRow("ascii-alias") << QStringLiteral("Capture") << QStringLiteral("cAPTURE") << true;
     QTest::newRow("unicode-alias") << QStringLiteral("Ä") << QStringLiteral("ä") << true;
+#else
+    QTest::newRow("ascii-distinct") << QStringLiteral("Capture") << QStringLiteral("cAPTURE") << false;
+    QTest::newRow("unicode-distinct") << QStringLiteral("Ä") << QStringLiteral("ä") << false;
+#endif
     QTest::newRow("unicode-micro-distinct") << QStringLiteral("µ") << QStringLiteral("μ") << false;
     QTest::newRow("unicode-sharp-s-distinct") << QStringLiteral("ß") << QStringLiteral("ẞ") << false;
   }

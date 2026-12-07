@@ -8,13 +8,14 @@
 #include "presentation/dialogs/PanelDialog.h"
 #include "presentation/viewmodels/enhanced/EnhancedModeViewModel.h"
 
-class QLabel;
 class QPushButton;
 
 namespace uwf::ui {
 
 class ContentHintBox;
 class Notice;
+class StatusBadge;
+class TextLabel;
 
 class EnhancedModeDialog final : public PanelDialog {
   Q_OBJECT
@@ -26,16 +27,16 @@ class EnhancedModeDialog final : public PanelDialog {
   void renderOperationFeedback();
 
   std::shared_ptr<presentation::EnhancedModeViewModel> m_viewModel;
-  QLabel* m_statusLabel = nullptr;
-  QLabel* m_serviceValue = nullptr;
-  QLabel* m_stagingValue = nullptr;
-  QLabel* m_stagingDescription = nullptr;
+  StatusBadge* m_statusBadge = nullptr;
+  TextLabel* m_serviceValue = nullptr;
+  TextLabel* m_stagingValue = nullptr;
+  TextLabel* m_stagingDescription = nullptr;
   QWidget* m_fallbackHint = nullptr;
   ContentHintBox* m_serviceDetails = nullptr;
   QWidget* m_serviceFacts = nullptr;
   std::array<ContentHintBox*, 5> m_serviceValues{};
-  Notice* m_issueLabel = nullptr;
-  Notice* m_detailLabel = nullptr;
+  Notice* m_issueNotice = nullptr;
+  Notice* m_detailNotice = nullptr;
   QPushButton* m_changeButton = nullptr;
   QPushButton* m_removeButton = nullptr;
 };

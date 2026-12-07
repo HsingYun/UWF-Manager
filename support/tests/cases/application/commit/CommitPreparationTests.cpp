@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 
+#include "application/commit/CommitWorkflow.h"
 #include "application/operations/contracts/OperationError.h"
 #include "application/paths/PathPolicy.h"
 #include "domain/uwf/contracts/Types.h"
@@ -129,19 +130,20 @@ class CommitPreparationTests final : public QObject {
         app::CommitTargetKind::Folder, QStringLiteral("C:\\Tree"), {}, {}, test::application::memoryFileTarget(QStringLiteral("C:\\Tree"))};
     source.observation = [](const auto& node) {
       auto skipped = node;
-      skipped.skippedReason = QStringLiteral("temporarily skipped");
+      skipped.skip = {app::CommitSkipReason::Other, QStringLiteral("temporarily skipped")};
       return skipped;
     };
     const auto previous = app::prepareCommit({app::CommitOperation::Persist, root}, source, {}, {}, {});
     QVERIFY(previous.targets().isEmpty());
-    QCOMPARE(previous.request.target.skippedReason, QStringLiteral("temporarily skipped"));
+    QCOMPARE(previous.request.target.skip.reason, app::CommitSkipReason::Other);
+    QCOMPARE(previous.request.target.skip.detail, QStringLiteral("temporarily skipped"));
     source.observation = {};
     source.children = {{app::CommitTargetKind::File, root.path + QStringLiteral("\\one.txt"), {}, {}}};
     auto request = previous.request;
     request.preparationIntent = app::CommitPreparationIntent::TraverseScope;
     const auto current = app::prepareCommit(request, source, previous, {}, {});
     QCOMPARE(current.targets().size(), 1);
-    QVERIFY(current.request.target.skippedReason.isEmpty());
+    QVERIFY(!current.request.target.skip);
     QCOMPARE(current.request.target.fileTarget, previous.request.target.fileTarget);
   }
   void explicitTraversalPreservesAliasDeduplicationAndPartialDeletionSafety() {
@@ -423,7 +425,7 @@ class CommitPreparationTests final : public QObject {
     QFETCH(bool, branchTail);
     test::commit::Tree source(registry);
     setContainerTailSpellings(source, rootTail, branchTail);
-    source.children[source.root.identity()][0].skippedReason = QStringLiteral("reparse point");
+    source.children[source.root.identity()][0].skip = {app::CommitSkipReason::ReparsePoint, {}};
     const auto plan = app::prepareCommit({deleting ? app::CommitOperation::DeleteAndPersist : app::CommitOperation::Persist, source.root}, source, {}, {}, {});
     QCOMPARE(plan.records.size(), 3);
     QCOMPARE(plan.targets().size(), 1);
@@ -501,7 +503,7 @@ class CommitPreparationTests final : public QObject {
     test::commit::Tree source(registry);
     auto micro = source.root;
     micro.path += QStringLiteral("\\") + QChar(0x00b5);
-    if (firstSkipped) micro.skippedReason = QStringLiteral("branch is not traversable");
+    if (firstSkipped) micro.skip = {app::CommitSkipReason::Other, QStringLiteral("branch is not traversable")};
     auto mu = source.root;
     mu.path += QStringLiteral("\\") + QChar(0x03bc);
     source.children.clear();
@@ -513,6 +515,347 @@ class CommitPreparationTests final : public QObject {
     QCOMPARE(targets.size(), firstSkipped ? 1 : 3);
     QVERIFY(std::ranges::any_of(targets, [&](const auto& node) { return node.path == mu.path; }));
     QCOMPARE(std::ranges::any_of(targets, [&](const auto& node) { return node.path == source.root.path; }), !firstSkipped);
+  }
+  void aliasReuseDuringChildEnumerationPreservesParentRecordIndex() {
+    AliasTraversalSource source;
+    source.failBranch = false;
+    const auto boundTarget = [&](const QString& relative) { return app::FileCommitTarget{test::application::fixtureVolumeId, relative}; };
+    const app::CommitNode root{app::CommitTargetKind::Folder, QStringLiteral("C:\\Tree"), {}, {}, boundTarget(QStringLiteral("\\Tree"))};
+    const app::CommitNode branch{app::CommitTargetKind::Folder, QStringLiteral("C:\\Tree\\Branch"), {}, {}, boundTarget(QStringLiteral("\\Tree\\Branch"))};
+    const app::CommitNode unboundChild{app::CommitTargetKind::File, QStringLiteral("C:\\Tree\\Branch\\two.txt"), {}, {}};
+    const app::CommitNode boundChild{
+        app::CommitTargetKind::File, source.guidPath(QStringLiteral("\\Tree\\Branch\\two.txt")), {}, {}, boundTarget(QStringLiteral("\\Tree\\Branch\\two.txt"))};
+
+    app::CommitPlan previous;
+    previous.request = {app::CommitOperation::Persist, root};
+    // Place the unbound failed alias BEFORE the failed parent record so retiring
+    // it during enumerateChildren() would shift the parent's index if removeAt were used.
+    previous.records = {
+        {unboundChild, app::TraversalStatus::Failed, QStringLiteral("initial alias read failed"), {QStringLiteral("initial alias read failed")}, 1},
+        {branch, app::TraversalStatus::Failed, QStringLiteral("branch unavailable"), {QStringLiteral("branch unavailable")}, 1},
+        {boundChild, app::TraversalStatus::Succeeded, {}, {}, 1},
+        {root, app::TraversalStatus::Succeeded, {}, {}, 1},
+    };
+    const auto retried = app::prepareCommit({app::CommitOperation::Persist, root, app::CommitPreparationIntent::RetryFailed}, source, previous, {}, {});
+    QCOMPARE(retried.progress().failed, 0);
+    QCOMPARE(retried.records.size(), 3);
+    const auto foundBranch = std::ranges::find_if(retried.records, [&](const auto& row) { return row.node.identity() == branch.identity(); });
+    QVERIFY(foundBranch != retried.records.end());
+    QCOMPARE(foundBranch->status, app::TraversalStatus::Succeeded);
+    QCOMPARE(foundBranch->attempts, 2);
+    const auto foundChild = std::ranges::find_if(retried.records, [&](const auto& row) { return row.node.identity() == boundChild.identity(); });
+    QVERIFY(foundChild != retried.records.end());
+    QCOMPARE(foundChild->status, app::TraversalStatus::Succeeded);
+    QVERIFY(foundChild->errorHistory.contains(QStringLiteral("initial alias read failed")));
+  }
+  void retryingUnboundFailedContainerRetiresStaleRecordWhenIdentityBinds() {
+    AliasTraversalSource source;
+    source.failBranch = false;
+    const auto boundTarget = [&](const QString& relative) { return app::FileCommitTarget{test::application::fixtureVolumeId, relative}; };
+    const app::CommitNode root{app::CommitTargetKind::Folder, QStringLiteral("C:\\Tree"), {}, {}, boundTarget(QStringLiteral("\\Tree"))};
+    const app::CommitNode unboundBranch{app::CommitTargetKind::Folder, QStringLiteral("C:\\Tree\\Branch"), {}, {}};
+    const app::CommitNode boundBranch{
+        app::CommitTargetKind::Folder, source.guidPath(QStringLiteral("\\Tree\\Branch")), {}, {}, boundTarget(QStringLiteral("\\Tree\\Branch"))};
+
+    app::CommitPlan previous;
+    previous.request = {app::CommitOperation::Persist, root};
+    previous.records = {
+        {root, app::TraversalStatus::Succeeded, {}, {}, 1},
+        {unboundBranch, app::TraversalStatus::Failed, QStringLiteral("initial branch failure"), {QStringLiteral("initial branch failure")}, 1},
+    };
+    const auto retried = app::prepareCommit({app::CommitOperation::Persist, root, app::CommitPreparationIntent::RetryFailed}, source, previous, {}, {});
+    QCOMPARE(retried.progress().failed, 0);
+    QCOMPARE(retried.records.size(), 3);
+    const auto foundBranch = std::ranges::find_if(retried.records, [&](const auto& row) { return row.node.identity() == boundBranch.identity(); });
+    QVERIFY(foundBranch != retried.records.end());
+    QCOMPARE(foundBranch->status, app::TraversalStatus::Succeeded);
+    QCOMPARE(foundBranch->attempts, 2);
+    QVERIFY(foundBranch->errorHistory.contains(QStringLiteral("initial branch failure")));
+    QVERIFY(std::ranges::none_of(retried.records, [&](const auto& row) { return row.node.identity() == unboundBranch.identity(); }));
+  }
+  void caseOnlySiblingCollisionsFailInsteadOfSilentlyDroppingEntries_data() {
+    QTest::addColumn<bool>("deleting");
+    QTest::addColumn<bool>("folders");
+    QTest::newRow("persist-files") << false << false;
+    QTest::newRow("delete-files") << true << false;
+    QTest::newRow("persist-folders") << false << true;
+    QTest::newRow("delete-folders") << true << true;
+  }
+  void caseOnlySiblingCollisionsFailInsteadOfSilentlyDroppingEntries() {
+    QFETCH(bool, deleting);
+    QFETCH(bool, folders);
+    class CaseSensitiveDirSource final : public app::CommitTraversalSource {
+     public:
+      bool includeUpper = true;
+      bool foldersMode = false;
+      mutable int subEnumerations = 0;
+      app::FileCommitTarget resolveFileTarget(const QString& path) const override { return test::application::memoryFileTarget(path); }
+      std::optional<app::CommitNode> inspect(const app::CommitNode& node) const override { return app::bindFileCommitTarget(*this, node); }
+      bool exists(const app::CommitNode&) const override { return true; }
+      std::string driveLetterForPath(const QString&) const override { return "C:"; }
+      QString enumerateChildren(const app::CommitNode& parent, std::stop_token, const app::CommitNodeVisitor& discover) const override {
+        const auto rel = parent.fileTarget ? parent.fileTarget->relativePath : QString{};
+        if (rel.compare(QStringLiteral("\\CaseDir"), Qt::CaseInsensitive) == 0) {
+          discover({app::CommitTargetKind::File, QStringLiteral("C:\\CaseDir\\good.txt"), {}, {}});
+          if (foldersMode) {
+            discover({app::CommitTargetKind::Folder, QStringLiteral("C:\\CaseDir\\sub"), {}, {}});
+            if (includeUpper) discover({app::CommitTargetKind::Folder, QStringLiteral("C:\\CaseDir\\SUB"), {}, {}});
+          } else {
+            discover({app::CommitTargetKind::File, QStringLiteral("C:\\CaseDir\\a.txt"), {}, {}});
+            if (includeUpper) discover({app::CommitTargetKind::File, QStringLiteral("C:\\CaseDir\\A.txt"), {}, {}});
+          }
+        } else if (rel.compare(QStringLiteral("\\CaseDir\\sub"), Qt::CaseInsensitive) == 0) {
+          ++subEnumerations;
+          discover({app::CommitTargetKind::File, QStringLiteral("C:\\CaseDir\\sub\\nested.txt"), {}, {}});
+        }
+        return {};
+      }
+    };
+
+    CaseSensitiveDirSource source;
+    source.foldersMode = folders;
+    const app::CommitRequest request{deleting ? app::CommitOperation::DeleteAndPersist : app::CommitOperation::Persist,
+                                     {app::CommitTargetKind::Folder, QStringLiteral("C:\\CaseDir"), {}, {}}};
+    auto plan = app::prepareCommit(request, source, {}, {}, {});
+    QVERIFY(plan.progress().failed >= 1);
+    const auto targets = plan.targets();
+    QCOMPARE(targets.size(), 1);
+    QCOMPARE(targets.constFirst().fileTarget->relativePath, QStringLiteral("\\CaseDir\\good.txt"));
+    if (folders) QCOMPARE(source.subEnumerations, 0);
+    const QString expectedA = folders ? QStringLiteral("sub") : QStringLiteral("a.txt");
+    const QString expectedB = folders ? QStringLiteral("SUB") : QStringLiteral("A.txt");
+    QVERIFY(std::ranges::any_of(plan.records, [&](const auto& row) {
+      return row.status == app::TraversalStatus::Failed && row.error.contains(expectedA) && row.error.contains(expectedB);
+    }));
+
+    // Retrying failed entries while the duplicate casing still exists must keep failing.
+    auto stillFailing = app::prepareCommit(request, source, plan, {}, {});
+    QVERIFY(stillFailing.progress().failed >= 1);
+    QCOMPARE(stillFailing.targets().size(), 1);
+    QCOMPARE(stillFailing.targets().constFirst().fileTarget->relativePath, QStringLiteral("\\CaseDir\\good.txt"));
+    if (folders) QCOMPARE(source.subEnumerations, 0);
+
+    // Once the conflicting sibling is removed, retrying failed entries succeeds completely.
+    source.includeUpper = false;
+    auto recovered = app::prepareCommit(request, source, stillFailing, {}, {});
+    QCOMPARE(recovered.progress().failed, 0);
+    QCOMPARE(recovered.targets().size(), deleting ? (folders ? 4 : 3) : 2);
+  }
+  void retainedContainersCountsBlockedAncestorsUnderDeletion() {
+    test::commit::Tree source(false);
+    source.fail = true;
+    const auto deletingPlan = app::prepareCommit({app::CommitOperation::DeleteAndPersist, source.root}, source, {}, {}, {});
+    QCOMPARE(deletingPlan.progress().failed, 1);
+    QCOMPARE(deletingPlan.retainedContainers(), 1);
+    const auto persistPlan = app::prepareCommit({app::CommitOperation::Persist, source.root}, source, {}, {}, {});
+    QCOMPARE(persistPlan.retainedContainers(), 0);
+    source.fail = false;
+    const auto completeDelete = app::prepareCommit({app::CommitOperation::DeleteAndPersist, source.root}, source, {}, {}, {});
+    QCOMPARE(completeDelete.retainedContainers(), 0);
+  }
+  void volumeRootDeletionIsRejectedBeforeRepositoryAccess() {
+    class UnusedRepository final : public app::UwfMaintenanceRepository {
+     public:
+      mutable int calls = 0;
+      app::CommitRequirement fileCommitRequirement(const std::string&) const override {
+        ++calls;
+        return app::CommitRequirement::requiresUwfCommit();
+      }
+      app::CommitRequirement registryCommitRequirement() const override {
+        ++calls;
+        return app::CommitRequirement::requiresUwfCommit();
+      }
+      app::AutomaticCommitDisposition automaticFileCommitDisposition(const std::string&) const override {
+        ++calls;
+        return app::AutomaticCommitDisposition::Unavailable;
+      }
+      app::CommitRequirement registryWriteRequirement() const override {
+        ++calls;
+        return app::CommitRequirement::requiresUwfCommit();
+      }
+      std::vector<std::shared_ptr<app::UwfVolumeTarget>> prepareVolumeTargets() const override {
+        ++calls;
+        return {};
+      }
+      std::shared_ptr<app::UwfRegistryMaintenanceTarget> prepareRegistryMaintenance() const override {
+        ++calls;
+        return {};
+      }
+      std::vector<std::string> nextRegistryExclusions() const override {
+        ++calls;
+        return {};
+      }
+      void addNextRegistryExclusion(const std::string&) const override { ++calls; }
+      std::function<void()> preparePowerAction(app::PowerAction) const override {
+        ++calls;
+        return {};
+      }
+    };
+    const auto repository = std::make_shared<UnusedRepository>();
+    const auto source = std::make_shared<TextBoundarySource>();
+    bool invoked = false;
+    app::CommitInteraction interaction;
+    interaction.run = [&](const app::CommitRequest& request, const std::shared_ptr<app::CommitBackend>& backend) {
+      invoked = true;
+      QVERIFY_THROWS_EXCEPTION(app::OperationError, static_cast<void>(backend->prepare(request, {}, {}, {})));
+    };
+    app::CommitWorkflow workflow(repository, std::move(interaction), source);
+    workflow.commitFileDeletionPath(QStringLiteral("C:\\"));
+    QVERIFY(invoked);
+    QCOMPARE(repository->calls, 0);
+  }
+  void fileCommitPreservesDisplayPathAndEnforcesExplicitVolumeIdentity() {
+    class StubRepository final : public app::UwfMaintenanceRepository {
+     public:
+      mutable int calls = 0;
+      app::CommitRequirement fileCommitRequirement(const std::string&) const override {
+        ++calls;
+        return app::CommitRequirement::requiresUwfCommit();
+      }
+      app::CommitRequirement registryCommitRequirement() const override {
+        ++calls;
+        return app::CommitRequirement::requiresUwfCommit();
+      }
+      app::AutomaticCommitDisposition automaticFileCommitDisposition(const std::string&) const override {
+        ++calls;
+        return app::AutomaticCommitDisposition::Unavailable;
+      }
+      app::CommitRequirement registryWriteRequirement() const override {
+        ++calls;
+        return app::CommitRequirement::requiresUwfCommit();
+      }
+      std::vector<std::shared_ptr<app::UwfVolumeTarget>> prepareVolumeTargets() const override {
+        ++calls;
+        return {};
+      }
+      std::shared_ptr<app::UwfRegistryMaintenanceTarget> prepareRegistryMaintenance() const override {
+        ++calls;
+        return {};
+      }
+      std::vector<std::string> nextRegistryExclusions() const override { return {}; }
+      void addNextRegistryExclusion(const std::string&) const override {}
+      std::function<void()> preparePowerAction(app::PowerAction) const override { return {}; }
+    };
+    class ReassignedSource final : public app::CommitTraversalSource {
+     public:
+      std::string liveVolume = test::application::fixtureVolumeId;
+      std::optional<app::CommitNode> inspect(const app::CommitNode& node) const override { return node; }
+      bool exists(const app::CommitNode&) const override { return true; }
+      std::string driveLetterForPath(const QString&) const override { return "C:"; }
+      app::FileCommitTarget resolveFileTarget(const QString& path) const override {
+        const auto address = app::paths::splitVolumeFilePath(path);
+        return {liveVolume, address ? address->relativePath : path};
+      }
+      QString enumerateChildren(const app::CommitNode&, std::stop_token, const app::CommitNodeVisitor&) const override { return {}; }
+    };
+    const auto repository = std::make_shared<StubRepository>();
+    const auto source = std::make_shared<ReassignedSource>();
+    const app::FileCommitTarget pinned{test::application::fixtureVolumeId, QStringLiteral("\\Data\\note.txt")};
+    app::CommitRequest observedRequest;
+    bool rejectedReassignment = false;
+    app::CommitInteraction interaction;
+    interaction.run = [&](const app::CommitRequest& request, const std::shared_ptr<app::CommitBackend>& backend) {
+      observedRequest = request;
+      source->liveVolume = test::application::otherFixtureVolumeId;
+      try {
+        (void)backend->prepare(request, {}, {}, {});
+      } catch (const app::OperationError&) {
+        rejectedReassignment = true;
+      }
+    };
+    app::CommitWorkflow workflow(repository, std::move(interaction), source);
+    workflow.commitFilePath(QStringLiteral("C:\\Data\\note.txt"), pinned);
+    QCOMPARE(observedRequest.target.display(), QStringLiteral("C:\\Data\\note.txt"));
+    QVERIFY(!observedRequest.target.display().contains(QStringLiteral("Volume{"), Qt::CaseInsensitive));
+    QCOMPARE(observedRequest.target.fileTarget, std::optional{pinned});
+    QVERIFY(rejectedReassignment);
+    QCOMPARE(repository->calls, 0);
+  }
+  void expectedTargetKindRejectsMismatchedFilesystemEntryWithoutTraversing() {
+    class StubRepository final : public app::UwfMaintenanceRepository {
+     public:
+      app::CommitRequirement fileCommitRequirement(const std::string&) const override { return app::CommitRequirement::requiresUwfCommit(); }
+      app::CommitRequirement registryCommitRequirement() const override { return app::CommitRequirement::requiresUwfCommit(); }
+      app::AutomaticCommitDisposition automaticFileCommitDisposition(const std::string&) const override {
+        return app::AutomaticCommitDisposition::Unavailable;
+      }
+      app::CommitRequirement registryWriteRequirement() const override { return app::CommitRequirement::requiresUwfCommit(); }
+      std::vector<std::shared_ptr<app::UwfVolumeTarget>> prepareVolumeTargets() const override { return {}; }
+      std::shared_ptr<app::UwfRegistryMaintenanceTarget> prepareRegistryMaintenance() const override { return {}; }
+      std::vector<std::string> nextRegistryExclusions() const override { return {}; }
+      void addNextRegistryExclusion(const std::string&) const override {}
+      std::function<void()> preparePowerAction(app::PowerAction) const override { return {}; }
+    };
+    class MutatedKindSource final : public app::CommitTraversalSource {
+     public:
+      app::CommitTargetKind observedKind = app::CommitTargetKind::Folder;
+      app::CommitSkip observedSkip{};
+      mutable int enumerations = 0;
+      std::optional<app::CommitNode> inspect(const app::CommitNode& node) const override {
+        auto result = node;
+        result.kind = observedKind;
+        result.skip = observedSkip;
+        return result;
+      }
+      bool exists(const app::CommitNode&) const override { return true; }
+      std::string driveLetterForPath(const QString&) const override { return "C:"; }
+      app::FileCommitTarget resolveFileTarget(const QString& path) const override { return test::application::memoryFileTarget(path); }
+      QString enumerateChildren(const app::CommitNode&, std::stop_token, const app::CommitNodeVisitor& discover) const override {
+        ++enumerations;
+        discover({app::CommitTargetKind::File, QStringLiteral("C:\\Data\\note.txt\\child.bin"), {}, {}});
+        return {};
+      }
+    };
+
+    const auto repository = std::make_shared<StubRepository>();
+    const auto source = std::make_shared<MutatedKindSource>();
+    const app::FileCommitTarget pinned{test::application::fixtureVolumeId, QStringLiteral("\\Data\\note.txt")};
+
+    // Staged file replaced by a directory: workflow preparation rejects with FileTypeChanged and never traverses.
+    app::CommitMessageKind observedMessage = app::CommitMessageKind::None;
+    app::CommitRequest observedRequest;
+    app::CommitInteraction interaction;
+    interaction.run = [&](const app::CommitRequest& request, const std::shared_ptr<app::CommitBackend>& backend) {
+      observedRequest = request;
+      try {
+        (void)backend->prepare(request, {}, {}, {});
+      } catch (const app::CommitFailureError& error) {
+        observedMessage = error.message().kind;
+      }
+    };
+    app::CommitWorkflow workflow(repository, interaction, source);
+    workflow.commitFilePath(QStringLiteral("C:\\Data\\note.txt"), pinned, app::CommitTargetKind::File);
+    QCOMPARE(observedRequest.expectedKind, std::optional{app::CommitTargetKind::File});
+    QCOMPARE(observedMessage, app::CommitMessageKind::FileTypeChanged);
+    QCOMPARE(source->enumerations, 0);
+
+    // Direct prepareCommit also rejects FileTypeChanged without recursing into the directory.
+    const auto plannedFileMismatch = app::prepareCommit(observedRequest, *source, {}, {}, {});
+    QCOMPARE(source->enumerations, 0);
+    QVERIFY(plannedFileMismatch.targets().isEmpty());
+    QCOMPARE(plannedFileMismatch.records.size(), 1);
+    QCOMPARE(plannedFileMismatch.records.constFirst().status, app::TraversalStatus::Failed);
+    QCOMPARE(plannedFileMismatch.records.constFirst().message.kind, app::CommitMessageKind::FileTypeChanged);
+
+    // Staged folder replaced by a file: workflow preparation rejects with DirectoryTypeChanged.
+    source->observedKind = app::CommitTargetKind::File;
+    observedMessage = app::CommitMessageKind::None;
+    workflow.commitFilePath(QStringLiteral("C:\\Data\\note.txt"), pinned, app::CommitTargetKind::Folder);
+    QCOMPARE(observedRequest.target.kind, app::CommitTargetKind::Folder);
+    QCOMPARE(observedRequest.expectedKind, std::optional{app::CommitTargetKind::Folder});
+    QCOMPARE(observedMessage, app::CommitMessageKind::DirectoryTypeChanged);
+
+    // Reparse point keeps its ReparsePoint skip disposition instead of reporting a type mismatch.
+    source->observedKind = app::CommitTargetKind::Folder;
+    source->observedSkip = {app::CommitSkipReason::ReparsePoint, {}};
+    app::CommitRequest reparseRequest = observedRequest;
+    reparseRequest.target.kind = app::CommitTargetKind::File;
+    reparseRequest.expectedKind = app::CommitTargetKind::File;
+    const auto skippedReparse = app::prepareCommit(reparseRequest, *source, {}, {}, {});
+    QCOMPARE(skippedReparse.records.size(), 1);
+    QCOMPARE(skippedReparse.records.constFirst().status, app::TraversalStatus::Skipped);
+    QCOMPARE(skippedReparse.records.constFirst().node.skip.reason, app::CommitSkipReason::ReparsePoint);
+    QCOMPARE(source->enumerations, 0);
   }
 };
 }  // namespace

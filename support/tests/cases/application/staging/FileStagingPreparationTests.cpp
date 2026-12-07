@@ -20,7 +20,6 @@
 #include "application/configuration/contracts/ConfigurationPlan.h"
 #include "application/operations/contracts/OperationError.h"
 #include "application/staging/execution/FileStagingTask.h"
-#include "application/uwf/UwfRequestPrecheck.h"
 #include "infrastructure/windows/commit/WindowsCommitTraversalSource.h"
 #include "simulation/app/ConfigurationState.h"
 #include "simulation/uwf/FakeUwfBackend.h"
@@ -61,7 +60,9 @@ class RecordingStagingRepository final : public UwfMaintenanceRepository {
   AutomaticCommitDisposition pausedDisposition = AutomaticCommitDisposition::SkipRetainedOverlay;
   mutable int refreshes = 0;
   std::function<void()> beforeRefresh;
-  void refreshAutomaticCommitState() const override {
+  UwfCapability capability = UwfCapability::Available;
+  UwfCapability uwfCapability() const override { return capability; }
+  void refreshAutomaticCommitState(const std::stop_token = {}) const override {
     ++refreshes;
     if (beforeRefresh) beforeRefresh();
   }
@@ -71,7 +72,7 @@ class RecordingStagingRepository final : public UwfMaintenanceRepository {
   CommitRequirement fileCommitRequirement(const std::string& volumeId) const override {
     if (volumeId != target->record.volumeName) throw std::logic_error("unexpected volume identity");
     ++admissionReads;
-    return CommitRequirement::RequiresUwfCommit;
+    return CommitRequirement::requiresUwfCommit();
   }
   std::vector<std::shared_ptr<UwfVolumeTarget>> prepareVolumeTargets() const override {
     ++volumeReads;
@@ -80,7 +81,8 @@ class RecordingStagingRepository final : public UwfMaintenanceRepository {
   CommitRequirement registryCommitRequirement() const override { throw std::logic_error("unexpected registry admission"); }
   CommitRequirement registryWriteRequirement() const override { throw std::logic_error("unexpected registry write admission"); }
   std::shared_ptr<UwfRegistryMaintenanceTarget> prepareRegistryMaintenance() const override { throw std::logic_error("unexpected registry target"); }
-  std::shared_ptr<UwfRegistryExclusionConfiguration> prepareRegistryExclusions() const override { throw std::logic_error("unexpected registry configuration"); }
+  std::vector<std::string> nextRegistryExclusions() const override { throw std::logic_error("unexpected registry configuration"); }
+  void addNextRegistryExclusion(const std::string&) const override { throw std::logic_error("unexpected registry configuration"); }
   std::function<void()> preparePowerAction(PowerAction) const override { throw std::logic_error("unexpected power action"); }
 };
 
@@ -138,6 +140,19 @@ QStringList fixtureFiles() {
 class FileStagingPreparationTests final : public QObject {
   Q_OBJECT
  private slots:
+  void unattendedCommitPropagatesCancellationDuringDiscovery() {
+    auto source = std::make_shared<BoundStagingSource>();
+    auto repository = std::make_shared<RecordingStagingRepository>();
+    std::stop_source cancellation;
+    source->beforeEnumeration = [&](std::stop_token token) {
+      QCOMPARE(token, cancellation.get_token());
+      cancellation.request_stop();
+    };
+    const FileStagingCommitter committer(repository, source);
+    const QList<FileStagingEntry> entries{{FileStagingKind::Directory, source->root}};
+    QVERIFY_THROWS_EXCEPTION(OperationError, (void)FileStagingTask::run(committer, entries, cancellation.get_token()));
+    QVERIFY(repository->target->committed.empty());
+  }
   void finalRevalidationReusesDiscoveryAndResumesEveryPauseReason_data() {
     QTest::addColumn<int>("reason");
     for (const auto reason :
@@ -151,7 +166,7 @@ class FileStagingPreparationTests final : public QObject {
     auto repository = std::make_shared<RecordingStagingRepository>();
     repository->pausedDisposition = static_cast<AutomaticCommitDisposition>(reason);
     repository->pausedVolumes.insert(test::application::fixtureVolumeId);
-    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, UwfCapability::Available, source);
+    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, source);
     QTRY_VERIFY_WITH_TIMEOUT(task.pollPreparation(), 2000);
     QVERIFY(task.finished());
     task.revalidatePreparation();
@@ -180,7 +195,7 @@ class FileStagingPreparationTests final : public QObject {
   void finalRevalidationCanPauseAnAlreadyScannedScopeWithoutLosingIt() {
     auto source = std::make_shared<BoundStagingSource>();
     auto repository = std::make_shared<RecordingStagingRepository>();
-    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, UwfCapability::Available, source);
+    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, source);
     QTRY_VERIFY_WITH_TIMEOUT(task.pollPreparation(), 2000);
     QCOMPARE(source->enumerations, 1);
     repository->beforeRefresh = [target = repository.get()] { target->pausedVolumes.insert(test::application::fixtureVolumeId); };
@@ -201,7 +216,7 @@ class FileStagingPreparationTests final : public QObject {
     auto source = std::make_shared<BoundStagingSource>();
     auto repository = std::make_shared<RecordingStagingRepository>();
     repository->pausedVolumes.insert(test::application::fixtureVolumeId);
-    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, UwfCapability::Available, source);
+    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, source);
     QTRY_VERIFY_WITH_TIMEOUT(task.pollPreparation(), 2000);
     repository->beforeRefresh = [] { throw std::runtime_error("Final Current/Next observation failed"); };
     task.revalidatePreparation();
@@ -227,7 +242,7 @@ class FileStagingPreparationTests final : public QObject {
     auto repository = std::make_shared<RecordingStagingRepository>();
     repository->pausedVolumes.insert(test::application::fixtureVolumeId);
     auto task =
-        std::make_unique<FileStagingTask>(repository, QList<FileStagingEntry>{{FileStagingKind::Directory, source->root}}, UwfCapability::Available, source);
+        std::make_unique<FileStagingTask>(repository, QList<FileStagingEntry>{{FileStagingKind::Directory, source->root}}, source);
     QTRY_VERIFY_WITH_TIMEOUT(task->pollPreparation(), 2000);
     QCOMPARE(source->enumerations, 0);
     repository->beforeRefresh = [target = repository.get()] { target->pausedVolumes.clear(); };
@@ -250,7 +265,7 @@ class FileStagingPreparationTests final : public QObject {
     auto repository = std::make_shared<RecordingStagingRepository>();
     repository->pausedVolumes.insert(test::application::fixtureVolumeId);
     repository->pausedDisposition = static_cast<AutomaticCommitDisposition>(reason);
-    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, UwfCapability::Available, source);
+    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, source);
     QTRY_VERIFY_WITH_TIMEOUT(task.pollPreparation(), 2000);
     QVERIFY(task.finished());
     const auto& result = task.result();
@@ -259,8 +274,8 @@ class FileStagingPreparationTests final : public QObject {
     QCOMPARE(result.committedFiles, std::size_t{0});
     QCOMPARE(result.skippedEntries, std::size_t{0});
     QVERIFY(result.automaticCommit.paused());
-    QVERIFY(!result.automaticCommit.alreadyPersistent);
-    QCOMPARE(result.automaticCommit.hormTransitionPaused, repository->pausedDisposition == AutomaticCommitDisposition::SkipHormTransition);
+    QVERIFY(!result.automaticCommit.alreadyPersistent());
+    QCOMPARE(result.automaticCommit.hormTransitionPaused(), repository->pausedDisposition == AutomaticCommitDisposition::SkipHormTransition);
     QCOMPARE(source->inspections, 0);
     QCOMPARE(source->enumerations, 0);
     QCOMPARE(repository->admissionReads, 0);
@@ -278,8 +293,8 @@ class FileStagingPreparationTests final : public QObject {
     auto repository = std::make_shared<RecordingStagingRepository>();
     repository->pausedVolumes.insert(test::application::fixtureVolumeId);
     repository->pausedDisposition = AutomaticCommitDisposition::Unavailable;
-    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, startupUnavailable ? UwfCapability::Unavailable : UwfCapability::Available,
-                         source);
+    repository->capability = startupUnavailable ? UwfCapability::Unavailable : UwfCapability::Available;
+    FileStagingTask task(repository, {{FileStagingKind::Directory, source->root}}, source);
     bool failed = false;
     for (int attempt = 0; attempt < 2000 && !failed; ++attempt) {
       try {
@@ -301,25 +316,25 @@ class FileStagingPreparationTests final : public QObject {
     FileStagingCommitter committer(repository, source);
     const QList<FileStagingEntry> entries{{FileStagingKind::Directory, source->root}};
     repository->pausedVolumes.insert(test::application::fixtureVolumeId);
-    auto pausedPlan = committer.prepare(FileStagingCommitter::scan(committer.prepareScan(entries)));
+    auto pausedPlan = committer.plan(entries);
     QCOMPARE(pausedPlan.fileCount(), std::size_t{0});
     QCOMPARE(repository->admissionReads, 0);
     QCOMPARE(repository->volumeReads, 0);
     QCOMPARE(source->resolvedPaths, QStringList{source->root});
-    auto paused = committer.beginCommit(std::move(pausedPlan));
+    auto paused = committer.revalidate(pausedPlan);
     QVERIFY(paused.finished());
     QVERIFY(paused.result().succeeded());
     QCOMPARE(paused.result().pausedEntries, std::size_t{1});
     QCOMPARE(paused.result().committedFiles, std::size_t{0});
     QCOMPARE(paused.result().skippedEntries, std::size_t{0});
-    QVERIFY(paused.result().automaticCommit.retainedOverlayPaused);
+    QVERIFY(paused.result().automaticCommit.retainedOverlayPaused());
     QCOMPARE(repository->admissionReads, 0);
 
     // Revoking retention between discovery and execution must not silently
     // acknowledge the previously paused directory as a completed commit.
-    auto resumingPlan = committer.prepare(FileStagingCommitter::scan(committer.prepareScan(entries)));
+    auto resumingPlan = committer.plan(entries);
     repository->pausedVolumes.clear();
-    auto resumed = committer.beginCommit(std::move(resumingPlan));
+    auto resumed = committer.revalidate(resumingPlan);
     QCOMPARE(resumed.totalFiles(), static_cast<std::size_t>(source->files));
     while (!resumed.finished()) (void)resumed.advance();
     QVERIFY(resumed.result().succeeded());
@@ -331,15 +346,15 @@ class FileStagingPreparationTests final : public QObject {
     auto source = std::make_shared<BoundStagingSource>();
     auto repository = std::make_shared<RecordingStagingRepository>();
     FileStagingCommitter committer(repository, source);
-    auto operation = committer.beginCommit(
-        committer.prepare(FileStagingCommitter::scan(committer.prepareScan({{FileStagingKind::File, source->root + QStringLiteral("\\0.bin")}}))));
+    auto stagingPlan = committer.plan({{FileStagingKind::File, source->root + QStringLiteral("\\0.bin")}});
+    auto operation = committer.revalidate(stagingPlan);
     repository->pausedVolumes.insert(test::application::fixtureVolumeId);
     (void)operation.advance();
     QVERIFY(operation.finished());
     QVERIFY(operation.result().succeeded());
     QCOMPARE(operation.result().pausedFiles, std::size_t{1});
     QCOMPARE(operation.result().committedFiles, std::size_t{0});
-    QVERIFY(operation.result().automaticCommit.retainedOverlayPaused);
+    QVERIFY(operation.result().automaticCommit.retainedOverlayPaused());
     QVERIFY(repository->target->committed.empty());
   }
   void stagingPlansCheckGuidOnlyExclusionsInBothSessions_data() {
@@ -431,13 +446,13 @@ class FileStagingPreparationTests final : public QObject {
     FileStagingCommitter committer(repository, source);
     const auto selected = directory ? source->root : source->root + QStringLiteral("\\0.bin");
     auto plan =
-        committer.prepare(FileStagingCommitter::scan(committer.prepareScan({{directory ? FileStagingKind::Directory : FileStagingKind::File, selected}})));
+        committer.plan({{directory ? FileStagingKind::Directory : FileStagingKind::File, selected}});
     const auto count = directory ? static_cast<std::size_t>(source->files) : std::size_t{1};
     QCOMPARE(plan.fileCount(), count);
     // One selection admission, then one worker scan boundary; discovery of
     // already-bound children must not resolve their display paths again.
     QCOMPARE(source->resolvedPaths, (QStringList{selected, selected}));
-    auto operation = committer.beginCommit(std::move(plan));
+    auto operation = committer.revalidate(plan);
     QCOMPARE(source->resolvedPaths.size(), qsizetype{3});
     while (!operation.finished()) (void)operation.advance();
     QVERIFY(operation.result().succeeded());
@@ -481,7 +496,7 @@ class FileStagingPreparationTests final : public QObject {
     else
       fixture.state->beforeFilter = block;
     auto task = std::make_unique<FileStagingTask>(fixture.repository(), QList<FileStagingEntry>{{FileStagingKind::File, path}, {FileStagingKind::File, later}},
-                                                  UwfCapability::Available, uwf::windows::systemCommitTraversalSource());
+                                                  uwf::windows::systemCommitTraversalSource());
     QElapsedTimer elapsed;
     elapsed.start();
     QVERIFY(!task->pollPreparation());
@@ -560,7 +575,8 @@ class FileStagingPreparationTests final : public QObject {
     const QList<FileStagingEntry> entries{{FileStagingKind::Directory, nativePath(directory.path())},
                                           {FileStagingKind::File, nativePath(directory.filePath(QStringLiteral("saved.bin")))}};
     FileStagingCommitter committer(repository, uwf::windows::systemCommitTraversalSource());
-    auto operation = committer.beginCommit(committer.prepare(FileStagingCommitter::scan(committer.prepareScan(entries))));
+    auto stagingPlan = committer.plan(entries);
+    auto operation = committer.revalidate(stagingPlan);
     QStringList actual;
     while (!operation.finished()) actual.append(QDir(directory.path()).relativeFilePath(operation.advance()));
     std::ranges::sort(actual);
@@ -610,7 +626,7 @@ class FileStagingPreparationTests final : public QObject {
     fixture.state->exclusions = {path};
     const auto repository = fixture.repository();
     FileStagingCommitter committer(repository, systemCommitTraversalSource());
-    auto plan = committer.prepare(FileStagingCommitter::scan(committer.prepareScan({{FileStagingKind::File, path}})));
+    auto plan = committer.plan({{FileStagingKind::File, path}});
     QCOMPARE(plan.fileCount(), std::size_t{0});
     auto live = fixture.backend->snapshot();
     live.current.overlayFlags = currentRom ? compat::flags::readOnlyMedia : 0;
@@ -623,7 +639,7 @@ class FileStagingPreparationTests final : public QObject {
                                .kind = compat::ErrorKind::Unavailable,
                                .message = "Current flags became unavailable after scanning"});
     fixture.backend->clearTrace();
-    const auto operation = committer.beginCommit(std::move(plan));
+    const auto operation = committer.revalidate(plan);
     QVERIFY(operation.finished());
     QCOMPARE(operation.result().skippedEntries, std::size_t{1});
     QCOMPARE(operation.result().skippedFiles, std::size_t{0});
@@ -646,22 +662,20 @@ class FileStagingPreparationTests final : public QObject {
     UwfMaintenanceFixture fixture;
     (void)fixture.useFileSystemTarget(*systemCommitTraversalSource(), nativePath(directory.path()));
     fixture.state->exclusions = {path};
-    (void)fixture.repository();
-    const auto system = std::make_shared<PrecheckedUwf>(fixture.backend, UwfFactsSource{}, true, [](const compat::Uwf&, const compat::Context&) {
-      return compat::Response::fail(compat::ErrorKind::Unavailable, "Refresh failed");
-    });
-    FileStagingCommitter committer(uwfMaintenanceRepository(system), systemCommitTraversalSource());
-    auto plan = committer.prepare(FileStagingCommitter::scan(committer.prepareScan({{FileStagingKind::File, path}})));
+    FileStagingCommitter committer(fixture.repository(), systemCommitTraversalSource());
+    auto plan = committer.plan({{FileStagingKind::File, path}});
     QCOMPARE(plan.fileCount(), std::size_t{0});
-    auto published = system->state();
     if (refreshFailed) {
-      QVERIFY(system->refreshState().failure);
+      fixture.backend->inject(
+          {.request = compat::GetVolumes{compat::Session::Current}, .operation = {}, .kind = compat::ErrorKind::Unavailable, .message = "Volume query failed"});
+      QVERIFY(fixture.system->refreshState().failure);
     } else {
+      auto published = fixture.system->state();
       published.current.overlayFlags = {};
-      system->updateState(std::move(published));
+      fixture.system->updateState(std::move(published));
     }
     fixture.backend->clearTrace();
-    QVERIFY_THROWS_EXCEPTION(OperationError, (void)committer.beginCommit(std::move(plan)));
+    QVERIFY_THROWS_EXCEPTION(OperationError, (void)committer.revalidate(plan));
     QVERIFY(fixture.backend->trace().empty());
   }
   void largePreparationSnapshotsTargetsOnceAndRevalidatesBeforeExecution() {
@@ -684,7 +698,7 @@ class FileStagingPreparationTests final : public QObject {
       repository->target->patterns.push_back(source->resolveFileTarget(path).relativePath.toStdString());
     }
     QList<FileStagingEntry> entries{{FileStagingKind::Directory, source->root.path}};
-    FileStagingTask task(repository, entries, uwf::app::UwfCapability::Available, source);
+    FileStagingTask task(repository, entries, source);
     QVERIFY(!task.pollPreparation());
     entries.clear();
     QTRY_VERIFY_WITH_TIMEOUT(task.pollPreparation(), 20000);
@@ -705,6 +719,39 @@ class FileStagingPreparationTests final : public QObject {
     std::ranges::sort(actualCommits);
     std::ranges::sort(expectedCommits);
     QCOMPARE(actualCommits, expectedCommits);
+  }
+  void revalidateRejectsExclusionSkippedPlanWhenOverlayFlagsBecomeUnsupported() {
+    class DegradingRepository final : public UwfMaintenanceRepository {
+     public:
+      std::shared_ptr<RecordingStagingRepository::Target> target = std::make_shared<RecordingStagingRepository::Target>();
+      CommitRequirement requirement = CommitRequirement::requiresUwfCommit(true);
+      AutomaticCommitDisposition automaticFileCommitDisposition(const std::string&) const override { return AutomaticCommitDisposition::CheckDurability; }
+      CommitRequirement fileCommitRequirement(const std::string&) const override { return requirement; }
+      CommitRequirement registryCommitRequirement() const override { return requirement; }
+      CommitRequirement registryWriteRequirement() const override { return requirement; }
+      std::vector<std::shared_ptr<UwfVolumeTarget>> prepareVolumeTargets() const override { return {target}; }
+      std::shared_ptr<UwfRegistryMaintenanceTarget> prepareRegistryMaintenance() const override { throw std::logic_error("unused"); }
+      std::vector<std::string> nextRegistryExclusions() const override { return {}; }
+      void addNextRegistryExclusion(const std::string&) const override {}
+      std::function<void()> preparePowerAction(PowerAction) const override { return {}; }
+    };
+    const auto repo = std::make_shared<DegradingRepository>();
+    repo->target->patterns = {"\\Excluded"};
+    const auto source = std::make_shared<BoundStagingSource>();
+    FileStagingCommitter committer(repo, source);
+    auto plan = committer.plan({{FileStagingKind::File, QStringLiteral("C:\\Excluded\\note.txt")}});
+    QCOMPARE(plan.fileCount(), std::size_t{0});
+
+    // Degrade exclusionsBypassWrites from true -> false before revalidation:
+    // revalidate() must reject the previously exclusion-skipped volume.
+    repo->requirement = CommitRequirement::requiresUwfCommit(false);
+    bool rejected = false;
+    try {
+      (void)committer.revalidate(plan);
+    } catch (const OperationError& error) {
+      rejected = error.code() == std::make_error_code(std::errc::state_not_recoverable);
+    }
+    QVERIFY(rejected);
   }
 };
 }  // namespace

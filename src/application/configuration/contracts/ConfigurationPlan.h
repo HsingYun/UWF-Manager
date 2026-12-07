@@ -2,16 +2,23 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "application/configuration/contracts/ConfigurationChanges.h"
+#include "application/overlay/contracts/OverlayMaintenance.h"
+#include "application/overlay/contracts/OverlayPolicy.h"
 #include "application/staging/contracts/FileStagingTypes.h"
 #include "domain/uwf/model/UwfModel.h"
 
 namespace uwf::app {
+struct OverlayPolicyValidation;
+
 enum class ConfigurationOperationKind {
   Staging,
   Filter,
@@ -39,7 +46,7 @@ enum class ConfigurationOperationKind {
 };
 struct ConfigurationOperation {
   ConfigurationOperationKind kind;
-  std::string target;
+  std::string target{};
   bool operator==(const ConfigurationOperation&) const = default;
 };
 // Activation of the requested configuration, not the timing of every side
@@ -58,62 +65,80 @@ struct ConfigurationPlan {
   std::vector<ConfigurationOperation> stagingCompletionAlternatives{};
   OverlayPolicyDelta overlayPolicy{};
   OverlayPolicySnapshot policySnapshot{};
-  bool hasPolicyContext = false;
   OverlayMaintenanceChanges maintenance{};
-  std::optional<OverlayMaintenanceSnapshot> maintenanceSnapshot{};
+  std::optional<OverlayMaintenanceDetails> maintenanceSnapshot{};
+  std::vector<core::VolumeInfo> physicalVolumes{};
+  std::vector<std::string> autoAddedRegistryExclusions{};
+  std::vector<std::string> autoRemovedRegistryExclusions{};
+  void setOverlayObservations(OverlayPolicySnapshot policy, std::optional<OverlayMaintenanceSnapshot> maintenance);
+  [[nodiscard]] ConfigurationChanges userConfigurationChanges() const;
   [[nodiscard]] bool hasStagingChanges() const { return staging && staging->count() != 0; }
-  // Shared planning/execution footprint for explicit overlay operations.
-  [[nodiscard]] bool requiresOverlayFlagObservation() const;
+  [[nodiscard]] core::OverlayConfig overlayBaseline() const;
+  [[nodiscard]] std::optional<std::uint32_t> reviewedOverlayCapacity() const;
   [[nodiscard]] std::vector<ConfigurationOperation> operations() const;
+  [[nodiscard]] std::string volumeDriveLetter(std::string_view target) const;
+  [[nodiscard]] std::string displayFileExclusionPath(std::string_view target, std::string_view path) const;
   [[nodiscard]] ConfigurationActivationTiming activationTiming() const;
   [[nodiscard]] ConfigurationActivationTiming activationTiming(ConfigurationOperationKind operation) const;
-  [[nodiscard]] bool requiresPolicyContext() const {
-    return maintenance.storageVolume || !overlayPolicy.empty() ||
-           (hasPolicyContext && (changes.setOverlay.touchesTypeOrSize() || requiresOverlayFlagObservation()));
-  }
+  [[nodiscard]] bool requiresPolicyContext() const;
   [[nodiscard]] std::size_t count() const { return ConfigurationChanges{changes, overlayPolicy, maintenance}.count() + (staging ? staging->count() : 0); }
 };
-struct ConfigurationOverlayTarget {
-  core::OverlayConfig overlay;
-  std::optional<OverlayFlags> flags;
-  std::optional<std::int64_t> reset;
-  // Explicit options and bits normalized by this transition are final targets;
-  // unrelated provider-observed flags are not written back or overwritten.
-  std::uint32_t flagMask = 0;
+struct ConfigurationReviewInput {
+  ConfigurationChanges changes{};
+  core::UwfSnapshot snapshot{};
+  OverlayPolicySnapshot policy{};
+  std::optional<FileStagingChanges> staging{};
+  std::optional<OverlayMaintenanceSnapshot> maintenanceSnapshot{};
+  std::vector<core::VolumeInfo> physicalVolumes{};
 };
-// Independent published maintenance observations can supply fields that a
-// policy reader has not observed. Failed/unsupported policy fields stay so.
-[[nodiscard]] OverlayPolicySnapshot fillOverlayPolicyObservations(OverlayPolicySnapshot policy, const OverlayMaintenanceSnapshot& maintenance);
-[[nodiscard]] OverlayPolicySnapshot configurationOverlayBaseline(const ConfigurationPlan& plan);
+struct MaintenanceValidationContext {
+  const OverlayMaintenanceDetails* observed = nullptr;
+  const OverlayPolicySession& current;
+  core::IndividualCommitState runtime{};
+};
+// Single source of truth for preserving an unmodified Disk Passthrough=off
+// baseline when enabling or disabling the filter while Current UWF is off
+// (which otherwise enables Disk passthrough as a side effect).
+[[nodiscard]] bool preservesDiskPassthroughOffOnFilterChange(const ConfigurationPlan& plan, const OverlayPolicySnapshot& baseline);
 // The same successful-transition model drives validation, preview and final
 // target checks; explicit flag intent follows all type/storage side effects.
-[[nodiscard]] ConfigurationOverlayTarget configurationOverlayTarget(const ConfigurationPlan& plan);
+[[nodiscard]] OverlayConfigurationTarget configurationOverlayTarget(const ConfigurationPlan& plan);
+[[nodiscard]] OverlayConfigurationTarget configurationOverlayTarget(const ConfigurationPlan& plan, const OverlayPolicySnapshot& baseline);
+[[nodiscard]] OverlayPolicyValidation validateOverlayPolicyPlan(const ConfigurationPlan& plan);
+[[nodiscard]] OverlayPolicyValidation validateOverlayPolicyPlan(const ConfigurationPlan& plan, const OverlayPolicySnapshot& baseline);
 // Shared by editor availability and executable-plan admission. Review retains
 // invalid additions; execution must not invent a volume registration for them.
 [[nodiscard]] std::string fileExclusionTargetRequirement();
 [[nodiscard]] bool nextVolumeRegistrationExists(const core::SessionSnapshot& next, std::string_view target);
-void validateFileExclusionTargets(const core::PendingChanges& changes, const core::SessionSnapshot& next, bool bulkProtectionPrecedes = false);
+void validateFileExclusionTargets(const core::PendingChanges& changes, const core::SessionSnapshot& next, bool bulkProtectionPrecedes,
+                                  const std::optional<OverlayMaintenanceDetails>& maintenanceSnapshot);
 void validateFileStagingTarget(const ConfigurationPlan& plan);
-[[nodiscard]] ConfigurationPlan planConfiguration(core::PendingChanges changes, core::UwfSnapshot snapshot, std::optional<FileStagingChanges> staging = {});
-[[nodiscard]] ConfigurationPlan planApplicationConfiguration(ConfigurationChanges changes, core::UwfSnapshot snapshot, OverlayPolicySnapshot policy,
-                                                             std::optional<FileStagingChanges> staging = {},
-                                                             std::optional<OverlayMaintenanceSnapshot> maintenanceSnapshot = {});
+// Count pending changes (including synthesized staging registry exclusions)
+// without cloning the full UWF snapshot.
+[[nodiscard]] std::size_t pendingConfigurationCount(const ConfigurationChanges& changes, const core::UwfSnapshot& snapshot,
+                                                    std::optional<FileStagingChanges> staging = {}, const OverlayPolicySnapshot* policy = nullptr);
+[[nodiscard]] ConfigurationPlan planConfiguration(core::PendingChanges changes, core::UwfSnapshot snapshot, std::optional<FileStagingChanges> staging = {},
+                                                  const OverlayPolicySnapshot* policy = nullptr);
+[[nodiscard]] ConfigurationPlan planApplicationConfiguration(ConfigurationReviewInput input);
 // Review preserves contradictory drafts so the user can inspect and correct
 // them. Execution and executable command rendering always validate the plan.
-[[nodiscard]] ConfigurationPlan reviewApplicationConfiguration(ConfigurationChanges changes, core::UwfSnapshot snapshot, OverlayPolicySnapshot policy,
-                                                               std::optional<FileStagingChanges> staging = {},
-                                                               std::optional<OverlayMaintenanceSnapshot> maintenanceSnapshot = {});
+[[nodiscard]] ConfigurationPlan reviewApplicationConfiguration(ConfigurationReviewInput input);
 
 void validateOverlayMaintenancePlan(const ConfigurationPlan& plan);
+void validateOverlayMaintenancePlan(const ConfigurationPlan& plan, const MaintenanceValidationContext& context);
 
 struct ConfigurationSettingsPhase {
   core::PendingChanges settings{};
   std::optional<FileStagingChanges> staging{};
   std::vector<ConfigurationOperation> stagingCompletionAlternatives{};
   bool bulkProtectionPrecedes = false;
+  [[nodiscard]] std::vector<ConfigurationOperation> operations() const;
 };
+[[nodiscard]] std::vector<ConfigurationOperation> maintenanceOperations(const OverlayMaintenanceChanges& changes);
+enum class OverlayPolicyPhaseOrder { BeforeSettings, AfterSettings, AfterFilterEnable };
 struct ConfigurationOverlayPolicyPhase {
   OverlayPolicyDelta changes;
+  OverlayPolicyPhaseOrder order = OverlayPolicyPhaseOrder::AfterSettings;
 };
 struct ConfigurationBulkProtectionPhase {
   bool enabled;
@@ -123,7 +148,6 @@ struct ConfigurationMaintenancePhase {
 };
 using ConfigurationPhase =
     std::variant<ConfigurationSettingsPhase, ConfigurationOverlayPolicyPhase, ConfigurationBulkProtectionPhase, ConfigurationMaintenancePhase>;
-// Ordered executable phases, including explicitly requested flag removals before
-// changing overlay type. Throws before any execution if the target is invalid.
+// Execution and executable script rendering share one phase order and validation.
 [[nodiscard]] std::vector<ConfigurationPhase> configurationPhases(const ConfigurationPlan& plan);
 }  // namespace uwf::app

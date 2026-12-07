@@ -34,7 +34,12 @@ QString maintenanceValidationText(const app::MaintenanceValidationIssue& issue) 
     case app::MaintenancePlanIssue::FullCommitRequiresReadOnlyMedia:
       return PresentationText::tr("Full volume commit is available only while Read-Only Media mode is active.");
     case app::MaintenancePlanIssue::FullCommitFilterChange:
-      return PresentationText::tr("Apply the filter change and restart before requesting full volume commit.");
+      return PresentationText::tr("The UWF filter state already changed during this startup. Restart before using full volume commit.");
+    case app::MaintenancePlanIssue::FullCommitAndFilterChangeConflict:
+      return PresentationText::tr(
+          "Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.");
+    case app::MaintenancePlanIssue::HormAndFilterChangeConflict:
+      return PresentationText::tr("Enabling HORM and changing UWF protection cannot be applied together.");
     case app::MaintenancePlanIssue::StorageRequiresHormDisabled:
       return PresentationText::tr("Disable HORM and restart before configuring the storage location.");
     case app::MaintenancePlanIssue::FullCommitRequiresHormDisabled:

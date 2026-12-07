@@ -13,16 +13,20 @@
 #include <thread>
 #include <utility>
 
+#include "application/configuration/contracts/ConfigurationPlan.h"
+#include "application/configuration/editing/ConfigurationEditSession.h"
 #include "application/configuration/execution/ConfigurationExecutor.h"
 #include "application/staging/editing/FileStagingDraft.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "application/state/contracts/ApplicationStateSource.h"
 #include "application/uwf/adapters/UwfConfigurationRepository.h"
 #include "foundation/logging/Log.h"
 #include "presentation/viewmodels/configuration/ApplyPlanViewModel.h"
+#include "presentation/viewmodels/configuration/ImportViewModel.h"
 #include "presentation/viewmodels/overlay/OverlayViewModel.h"
 #include "presentation/viewmodels/shell/MainWindowViewModel.h"
 #include "simulation/app/ConfigurationState.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/ConfigurationFixture.h"
 #include "support/app/FileTargetFixture.h"
@@ -34,7 +38,8 @@ namespace {
 class StateSource final : public app::ApplicationStateSource {
  public:
   ReadOperation next;
-  ReadOperation readOperation(app::UwfCapability) override { return next; }
+  ReadOperation readOperation() override { return next; }
+  ReadOperation publishedOperation() override { return next; }
 };
 class UsageSource final : public app::OverlayUsageReader {
  public:
@@ -52,7 +57,7 @@ class Actions final : public app::ConfigurationActions {
   int outcome = 0;
   std::exception_ptr prepareFailure;
   std::exception_ptr workerFailure;
-  ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override {
+  ApplyOperation prepareApply(const app::ConfigurationPlan&) override {
     ++prepares;
     if (prepareFailure) std::rethrow_exception(prepareFailure);
     if (outcome == 3) throw std::runtime_error("prepare failed");
@@ -72,7 +77,7 @@ class ResultActions final : public app::ConfigurationActions {
  public:
   app::ConfigurationApplyResult result;
   bool logFailure = false;
-  ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override {
+  ApplyOperation prepareApply(const app::ConfigurationPlan&) override {
     return [result = result, logFailure = logFailure] {
       if (logFailure) UWF_LOG_E("test-backend") << "owned configuration failure";
       return result;
@@ -167,9 +172,9 @@ class ConfigurationAsyncTests final : public QObject {
     snapshot.current.registryExclusions = snapshot.next.registryExclusions = {std::string(app::kFileStagingRegistryRoot)};
     uwf::simulation::FakeUwfBackend::State backendState;
     backendState.current.registryExclusions = backendState.next.registryExclusions = snapshot.current.registryExclusions;
-    auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(backendState));
-    auto actions = std::make_shared<app::ConfigurationExecutor>(app::uwfConfigurationRepository(backend, draft));
-    presentation::ApplyPlanViewModel model({}, snapshot, actions, draft->changes());
+    auto system = uwf::simulation::makeSimulatedUwf(std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(backendState)));
+    auto actions = std::make_shared<app::ConfigurationExecutor>(app::uwfConfigurationRepository(system, draft));
+    presentation::ApplyPlanViewModel model(app::planConfiguration({}, snapshot, draft->changes()), actions);
     QVERIFY2(model.canApply(), qPrintable(model.warning()));
     QSignalSpy results(&model, &presentation::ApplyPlanViewModel::resultChanged);
     const auto unblock = qScopeGuard([&] {
@@ -214,8 +219,7 @@ class ConfigurationAsyncTests final : public QObject {
   void aFailedInitialReadDisablesWritesUntilARealSnapshotIsLoaded() {
     StateSource source;
     source.next = [](std::stop_token) -> app::ApplicationState { throw std::runtime_error("Temporarily offline"); };
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available);
-    model.initializeConfiguration(16384, QStringLiteral("C:"));
+    presentation::MainWindowViewModel model(source, {.totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
     QSignalSpy failures(&model, &presentation::MainWindowViewModel::refreshFailed);
     model.refresh();
     QTRY_COMPARE(failures.count(), 1);
@@ -249,8 +253,7 @@ class ConfigurationAsyncTests final : public QObject {
     const auto snapshot = uwf::simulation::application::editableSnapshot();
     const auto successfulRead = [snapshot](std::stop_token) { return app::ApplicationState{{}, snapshot, {}}; };
     source.next = successfulRead;
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available);
-    model.initializeConfiguration(16384, QStringLiteral("C:"));
+    presentation::MainWindowViewModel model(source, {.totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
     if (!initialRead) {
       model.refresh();
       QTRY_VERIFY(!model.refreshing());
@@ -320,7 +323,7 @@ class ConfigurationAsyncTests final : public QObject {
       state.snapshot.unavailableReason = reason.toStdString();
       return state;
     };
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available);
+    presentation::MainWindowViewModel model(source);
     bool committed = false;
     connect(&model, &presentation::MainWindowViewModel::stateCommitted, &model, [&] {
       committed = true;
@@ -381,7 +384,7 @@ class ConfigurationAsyncTests final : public QObject {
       actions->workerFailure = failure;
     core::PendingChanges changes;
     changes.setFilterEnabled = true;
-    presentation::ApplyPlanViewModel model(changes, {}, actions);
+    presentation::ApplyPlanViewModel model(app::planConfiguration(changes, {}), actions);
     QSignalSpy results(&model, &presentation::ApplyPlanViewModel::resultChanged);
     clearLogLines();
     model.apply();
@@ -411,7 +414,7 @@ class ConfigurationAsyncTests final : public QObject {
     actions->logFailure = true;
     core::PendingChanges changes;
     changes.setFilterEnabled = true;
-    presentation::ApplyPlanViewModel model(changes, {}, actions);
+    presentation::ApplyPlanViewModel model(app::planConfiguration(changes, {}), actions);
     QSignalSpy results(&model, &presentation::ApplyPlanViewModel::resultChanged);
     clearLogLines();
     model.apply();
@@ -430,10 +433,12 @@ class ConfigurationAsyncTests final : public QObject {
     QTest::newRow("all-applied") << 0 << true << true << false << true
                                  << QStringLiteral("The configuration has been written to the system.\nTakes effect after restart");
     QTest::newRow("partially-applied") << 1 << true << true << true << true
-                                       << QStringLiteral("Some changes may already have been written. Refresh the system state before retrying.");
+                                       << QStringLiteral(
+                                              "Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.");
     QTest::newRow("none-applied") << 1 << false << false << true << false << QStringLiteral("No configuration changes were written. You can retry.");
     QTest::newRow("write-uncertain") << 1 << false << true << true << false
-                                     << QStringLiteral("Some changes may already have been written. Refresh the system state before retrying.");
+                                     << QStringLiteral(
+                                            "Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.");
     QTest::newRow("no-write-needed") << 0 << false << false << false << false << QStringLiteral("No configuration changes were needed.");
     QTest::newRow("no-write-needed-with-refresh") << 0 << false << true << false << false << QStringLiteral("No configuration changes were needed.");
   }
@@ -458,7 +463,7 @@ class ConfigurationAsyncTests final : public QObject {
     core::PendingChanges changes;
     changes.setFilterEnabled = true;
     if (written && failures) changes.setOverlay.warningThresholdMb = 1024;
-    presentation::ApplyPlanViewModel model(changes, {}, actions);
+    presentation::ApplyPlanViewModel model(app::planConfiguration(changes, {}), actions);
     QSignalSpy results(&model, &presentation::ApplyPlanViewModel::resultChanged);
     model.apply();
     QTRY_COMPARE(results.count(), 1);
@@ -485,8 +490,7 @@ class ConfigurationAsyncTests final : public QObject {
     });
     test::application::MutableApplicationStateSource source;
     source.snapshot = uwf::simulation::application::editableSnapshot();
-    presentation::MainWindowViewModel owner(source, app::UwfCapability::Available);
-    owner.initializeConfiguration(16384, QStringLiteral("C:"));
+    presentation::MainWindowViewModel owner(source, {.totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
     owner.refresh();
     QTRY_VERIFY(!owner.refreshing());
     QVERIFY(owner.configurationWritesAllowed());
@@ -497,7 +501,7 @@ class ConfigurationAsyncTests final : public QObject {
     auto actions = std::make_shared<Actions>();
     actions->gate = gate;
     actions->outcome = outcome;
-    auto plan = std::make_shared<presentation::ApplyPlanViewModel>(changes, source.snapshot, actions);
+    auto plan = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(changes, source.snapshot), actions);
     owner.trackApplyPlan(plan);
     owner.setExternalOperationActive(true);
     QVERIFY(!plan->canApply());
@@ -507,12 +511,14 @@ class ConfigurationAsyncTests final : public QObject {
     QVERIFY(plan->canApply());
     bool busyObserved = false;
     bool resultObserved = false;
+    QSignalSpy availability(plan.get(), &presentation::ApplyPlanViewModel::availabilityChanged);
     connect(&owner, &presentation::MainWindowViewModel::configurationApplyingChanged, &owner, [&](bool applying) {
       if (!applying) return;
       busyObserved = true;
       QVERIFY(!owner.exitAllowed());
       QVERIFY(!owner.powerActionsAllowed());
       QVERIFY(!owner.configurationWritesAllowed());
+      QVERIFY(!owner.configuration()->global()->controlsEnabled());
       QVERIFY(!owner.discardPendingChanges());
       owner.refresh();
       QVERIFY(!owner.refreshing());
@@ -520,11 +526,15 @@ class ConfigurationAsyncTests final : public QObject {
     });
     connect(plan.get(), &presentation::ApplyPlanViewModel::resultChanged, &owner, [&] {
       resultObserved = true;
+      QCOMPARE(availability.count(), 2);
       QCOMPARE(owner.state().reconciliationRequired(), outcome == 0 || outcome == 2);
+      QCOMPARE(owner.configuration()->global()->controlsEnabled(), owner.configurationWritesAllowed());
+      if (outcome == 3) QVERIFY(plan->canApply());
     });
     if (reconciliationReadFails) source.failure = QStringLiteral("reconciliation read failed");
     plan->apply();
     QVERIFY(busyObserved);
+    QCOMPARE(availability.count(), outcome == 3 ? 2 : 1);
     QCOMPARE(actions->prepares, 1);
     if (outcome != 3) {
       QTRY_COMPARE(gate->started.load(), 1);
@@ -581,7 +591,7 @@ class ConfigurationAsyncTests final : public QObject {
       wrongThread |= QThread::currentThread() != thread();
     };
     if (operation == 0) {
-      auto value = std::make_unique<presentation::MainWindowViewModel>(source, app::UwfCapability::Available);
+      auto value = std::make_unique<presentation::MainWindowViewModel>(source);
       connect(value.get(), &presentation::MainWindowViewModel::stateCommitted, this, completed, Qt::DirectConnection);
       start = [target = value.get()] { target->refresh(); };
       model = std::move(value);
@@ -600,7 +610,7 @@ class ConfigurationAsyncTests final : public QObject {
       actions->gate = gate;
       core::PendingChanges changes;
       changes.setFilterEnabled = true;
-      auto value = std::make_unique<presentation::ApplyPlanViewModel>(changes, core::UwfSnapshot{}, actions);
+      auto value = std::make_unique<presentation::ApplyPlanViewModel>(app::planConfiguration(changes, core::UwfSnapshot{}), actions);
       connect(value.get(), &presentation::ApplyPlanViewModel::resultChanged, this, completed, Qt::DirectConnection);
       start = [target = value.get()] {
         target->apply();
@@ -640,7 +650,7 @@ class ConfigurationAsyncTests final : public QObject {
       gate->wait({}, false);
       return app::ApplicationState{};
     };
-    presentation::MainWindowViewModel model(source, app::UwfCapability::Available);
+    presentation::MainWindowViewModel model(source);
     QSignalSpy committed(&model, &presentation::MainWindowViewModel::stateCommitted);
     model.refresh();
     QTRY_COMPARE(gate->started.load(), 1);
@@ -657,6 +667,176 @@ class ConfigurationAsyncTests final : public QObject {
     QCoreApplication::sendPostedEvents();
     QCOMPARE(committed.size(), 1);
     QVERIFY(model.state().snapshot().uwfAvailable);
+  }
+  void asyncImportEvaluatesLargeBatchOffUiThreadAndHonorsCancellation() {
+    const auto uiThread = QThread::currentThread();
+    auto gate = std::make_shared<test::WorkerGate>();
+    std::atomic_int resolverCalls{0};
+    std::atomic_bool resolvedOffUiThread{false};
+    const auto unblock = qScopeGuard([&] {
+      gate->release();
+      QThreadPool::globalInstance()->waitForDone(2000);
+    });
+    app::ConfigurationEditSession session(16384, QStringLiteral("C:"), [&](const std::string& path) {
+      if (resolverCalls.fetch_add(1) == 0) {
+        resolvedOffUiThread.store(QThread::currentThread() != uiThread);
+        gate->wait({}, false);
+      }
+      return path.size() >= 2 && path[1] == ':' ? path.substr(0, 2) : std::string{};
+    });
+    const core::VolumeInfo volume{"C:", "Volume{11111111-2222-3333-4444-555555555555}", "NTFS", "System", 0, 0, core::VolumeSupport::Supported};
+    const auto volumeEditor = session.editVolume(volume, true);
+    auto snapshot = uwf::simulation::application::editableSnapshot();
+    snapshot.current.filter.enabled = false;
+    snapshot.next.filter.enabled = false;
+    snapshot.current.volumes = {{volume.volumeName, "C:", true, core::VolumeBinding::DriveLetter, std::string("C:")}};
+    snapshot.next = snapshot.current;
+    session.resetSnapshot(snapshot);
+    volumeEditor->applySnapshot(snapshot);
+
+    QString script;
+    script.reserve(80000);
+    script += QStringLiteral("uwfmgr file add-exclusion C:\\Batch\\Entry0\n");
+    for (int i = 1; i < 1500; ++i) script += QStringLiteral("uwfmgr registry add-exclusion HKLM\\SOFTWARE\\Batch\\Key%1\n").arg(i);
+
+    // 1. Destroying ImportViewModel while worker is running cancels cleanly without mutating live session.
+    {
+      auto canceled = std::make_unique<presentation::ImportViewModel>();
+      canceled->setImportSource([&] { return session.prepareImport(); });
+      canceled->importText(script);
+      QTRY_COMPARE(gate->started.load(), 1);
+      bool heartbeat = false;
+      QTimer::singleShot(0, this, [&] { heartbeat = true; });
+      QTRY_VERIFY(heartbeat);
+      QVERIFY(resolvedOffUiThread.load());
+      canceled.reset();
+      gate->release();
+      QThreadPool::globalInstance()->waitForDone(2000);
+      QCoreApplication::sendPostedEvents();
+      QVERIFY(session.pendingChanges().addFileExclusions.empty());
+      QVERIFY(session.pendingChanges().addRegistryExclusions.empty());
+    }
+
+    // 2. Full 1,500-command async batch resolves drive paths off the UI thread and commits atomically with one pendingChanged.
+    gate = std::make_shared<test::WorkerGate>();
+    resolverCalls.store(0);
+    resolvedOffUiThread.store(false);
+    presentation::ImportViewModel model;
+    model.setImportSource([&] { return session.prepareImport(); });
+    QSignalSpy pending(&session, &app::ConfigurationEditSession::pendingChanged);
+    QSignalSpy reports(&model, &presentation::ImportViewModel::reportAppended);
+    model.importText(script);
+    QTRY_COMPARE(gate->started.load(), 1);
+    bool heartbeat = false;
+    QTimer::singleShot(0, this, [&] { heartbeat = true; });
+    QTRY_VERIFY(heartbeat);
+    QVERIFY(resolvedOffUiThread.load());
+    QVERIFY(session.pendingChanges().addRegistryExclusions.empty());
+    // Flipping live commitEnabled while import evaluates off-thread must not be clobbered on commit.
+    volumeEditor->files()->setCommitEnabled(true);
+    gate->release();
+    QTRY_COMPARE(reports.count(), 1);
+    QCOMPARE(model.totals().success, 1500);
+    QCOMPARE(model.totals().failed, 0);
+    QCOMPARE(pending.count(), 1);
+    QVERIFY(volumeEditor->files()->commitEnabled());
+    QCOMPARE(volumeEditor->files()->pendingAdded(), QStringList{QStringLiteral("C:\\Batch\\Entry0")});
+    QCOMPARE(session.registryEditor()->pendingAdded().size(), qsizetype{1499});
+  }
+  void importAvailabilityNotifiesAfterTotalsUpdateAndOnAppendReport() {
+    auto env = uwf::simulation::application::editableSnapshot();
+    env.current.filter.enabled = false;
+    env.next.filter.enabled = false;
+    app::ConfigurationEditSession session(16384, QStringLiteral("C:"));
+    const core::VolumeInfo volume{"C:", "Volume{11111111-2222-3333-4444-555555555555}", "NTFS", "System", 0, 0, core::VolumeSupport::Supported};
+    session.editVolume(volume, true);
+    session.resetSnapshot(env);
+
+    presentation::ImportViewModel model;
+    model.setImportSource([&] { return session.prepareImport(); });
+    QList<bool> reviewStatesOnAvailability;
+    connect(&model, &presentation::ImportViewModel::availabilityChanged, this, [&] { reviewStatesOnAvailability.append(model.canReview()); });
+    model.importText(QStringLiteral("uwfmgr registry add-exclusion HKLM\\SOFTWARE\\AvailCheck\n"));
+    QTRY_COMPARE(reviewStatesOnAvailability.size(), 2);
+    QCOMPARE(reviewStatesOnAvailability[0], false);
+    QCOMPARE(reviewStatesOnAvailability[1], true);
+
+    presentation::ImportViewModel appended;
+    QSignalSpy availability(&appended, &presentation::ImportViewModel::availabilityChanged);
+    QVERIFY(!appended.canReview());
+    appended.appendReport({app::ImportResult{app::ImportResult::Status::Success, 1, QStringLiteral("uwfmgr filter enable"), QStringLiteral("ok")}});
+    QCOMPARE(availability.count(), 1);
+    QVERIFY(appended.canReview());
+  }
+  void reentrantResetSnapshotCopiesUsageByValue() {
+    presentation::ConfigurationViewModel model(16384, {}, QStringLiteral("C:"));
+    const auto first = uwf::simulation::application::editableSnapshot();
+    auto second = first;
+    second.next.filter.enabled = false;
+    bool triggered = false;
+    const std::string expectedError = "Queued usage error string long enough to allocate on heap cleanly";
+    connect(model.global().get(), &presentation::GlobalConfigurationViewModel::stateChanged, this, [&] {
+      if (std::exchange(triggered, true)) return;
+      // Pass a temporary SnapshotUsage that destructs immediately when resetSnapshot enqueues.
+      model.resetSnapshot(second, {}, app::ConfigurationEditSession::SnapshotMode::Discard,
+                          presentation::ConfigurationSnapshotUsage{.project = true, .sampled = false, .error = expectedError});
+    });
+    model.resetSnapshot(first, {}, app::ConfigurationEditSession::SnapshotMode::Discard,
+                        presentation::ConfigurationSnapshotUsage{.project = true, .sampled = true, .error = std::nullopt});
+    QVERIFY(triggered);
+    const auto usage = model.global()->usage();
+    QVERIFY(usage.stale);
+    QVERIFY2(usage.freshnessText.contains(QString::fromStdString(expectedError)), qPrintable(usage.freshnessText));
+  }
+  void largeBatchImportPrechecksStagingConflictsOffUiThread() {
+    const core::VolumeInfo volume{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 0, 0, core::VolumeSupport::Supported};
+    const auto volumeId = compat::normalizeVolumeId(volume.volumeName);
+    auto gate = std::make_shared<test::WorkerGate>();
+    const auto unblock = qScopeGuard([&] {
+      gate->release();
+      QThreadPool::globalInstance()->waitForDone(3000);
+    });
+    const auto uiThread = QThread::currentThread();
+    std::atomic<bool> resolvedOffUiThread{false};
+    app::ConfigurationEditSession session(16384, QStringLiteral("C:"), [&, uiThread](const std::string& path) -> std::string {
+      if (QThread::currentThread() != uiThread) resolvedOffUiThread.store(true);
+      if (path.find("Entry0") != std::string::npos) gate->wait({}, false);
+      return "C:";
+    });
+    const auto volumeEditor = session.editVolume(volume, true);
+    auto snapshot = uwf::simulation::application::editableSnapshot();
+    snapshot.current.filter.enabled = false;
+    snapshot.next.filter.enabled = false;
+    snapshot.current.volumes = {{volume.volumeName, "C:", true, core::VolumeBinding::DriveLetter, std::string("C:")}};
+    snapshot.next = snapshot.current;
+    session.resetSnapshot(snapshot);
+    volumeEditor->applySnapshot(snapshot);
+
+    QList<app::FileStagingEntry> staged;
+    staged.reserve(1000);
+    for (int i = 0; i < 999; ++i) {
+      const QString rel = QStringLiteral("\\Staged\\Item%1.dat").arg(i);
+      staged.append({app::FileStagingKind::File, QStringLiteral("C:") + rel, app::FileCommitTarget{volumeId, rel}});
+    }
+    staged.append({app::FileStagingKind::Directory, QStringLiteral("C:\\Batch\\Overlap"), app::FileCommitTarget{volumeId, QStringLiteral("\\Batch\\Overlap")}});
+    volumeEditor->fileConflicts().setStagedEntries(staged);
+
+    QString script;
+    script.reserve(60000);
+    for (int i = 0; i < 999; ++i) script += QStringLiteral("uwfmgr file add-exclusion C:\\Batch\\Entry%1\n").arg(i);
+    script += QStringLiteral("uwfmgr file add-exclusion C:\\Batch\\Overlap\\nested.log\n");
+
+    presentation::ImportViewModel model;
+    model.setImportSource([&] { return session.prepareImport(); });
+    QSignalSpy reports(&model, &presentation::ImportViewModel::reportAppended);
+    model.importText(script);
+    QTRY_COMPARE(gate->started.load(), 1);
+    QVERIFY(resolvedOffUiThread.load());
+    gate->release();
+    QTRY_COMPARE(reports.count(), 1);
+    QCOMPARE(model.totals().success, 999);
+    QCOMPARE(model.totals().failed, 1);
+    QCOMPARE(volumeEditor->files()->pendingAdded().size(), qsizetype{999});
   }
 };
 QTEST_GUILESS_MAIN(ConfigurationAsyncTests)

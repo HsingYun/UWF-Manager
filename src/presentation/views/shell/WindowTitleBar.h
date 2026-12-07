@@ -14,7 +14,12 @@ class WindowTitleBar final : public Surface {
   explicit WindowTitleBar(QWidget* parent);
   void addUtility(QAction* action);
 
+ protected:
+  void changeEvent(QEvent* event) override;
+
  private:
+  void syncDirectionalMargins();
+  QHBoxLayout* m_row = nullptr;
   QHBoxLayout* m_utilities;
   QList<QWidget*> m_focusOrder;
   QList<QWidget*> m_windowCommands;

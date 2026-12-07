@@ -2,7 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
-#include "presentation/dialogs/Dialogs.h"
+#include "presentation/dialogs/FileDialogProvider.h"
 
 namespace uwf::simulation {
 class FileDialogStub final : public ui::dialogs::FileDialogProvider {

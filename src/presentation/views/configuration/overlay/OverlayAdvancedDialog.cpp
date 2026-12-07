@@ -4,8 +4,6 @@
 
 #include <QBoxLayout>
 #include <QGridLayout>
-#include <QMenu>
-#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -17,22 +15,22 @@
 #include <utility>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/Notice.h"
+#include "presentation/controls/inputs/IconActionButton.h"
+#include "presentation/controls/inputs/LinkButton.h"
 #include "presentation/controls/inputs/SwitchButton.h"
 #include "presentation/controls/layout/AlignedGraphic.h"
 #include "presentation/controls/layout/FlexibleColumnLayout.h"
 #include "presentation/controls/layout/FlowLayout.h"
 #include "presentation/controls/layout/Surface.h"
+#include "presentation/controls/navigation/CommandMenu.h"
 #include "presentation/controls/navigation/TabView.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/design/controls/ControlAnimation.h"
-#include "presentation/design/controls/ControlShape.h"
-#include "presentation/design/painting/IconPainting.h"
-#include "presentation/design/theme/DesignSystem.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/dialogs/DialogAppearance.h"
 #include "presentation/dialogs/DialogLayout.h"
+#include "presentation/dialogs/ModalExecution.h"
 #include "presentation/views/configuration/overlay/OverlayAdvancedDetailsDialog.h"
 #include "presentation/views/configuration/overlay/OverlayMaintenanceDialogs.h"
 
@@ -47,7 +45,7 @@ constexpr int width = 660, minimumWidth = 360, narrowWidth = 560, compactWidth =
 constexpr int padding = 28, narrowPadding = 20, compactPadding = 16;
 constexpr int columnWidth = 104, narrowColumnWidth = 78, compactCurrentWidth = 64, compactNextWidth = 70;
 constexpr int rowHeight = 72, columnGap = 12, nameGap = 7, indicatorSize = 5;
-constexpr int actionSize = 26, narrowActionWidth = 22, actionIconSize = 15, controlWidth = 39, controlHeight = 21;
+constexpr int actionSize = 26, narrowActionWidth = 22, controlWidth = 39, controlHeight = 21;
 constexpr int footerHeight = 72, footerPadding = 16, footerGap = 18;
 }  // namespace metrics
 TextLabel* text(QWidget* owner, const int pixels, const Color color = Color::Muted, const QFont::Weight weight = QFont::Normal) {
@@ -70,47 +68,10 @@ QWidget* separator(QWidget* parent) {
   line->setFixedHeight(1);
   return line;
 }
-class FeatureActionButton final : public QPushButton {
- public:
-  enum class Tone { Information, Restriction };
-  FeatureActionButton(const Tone tone, QWidget* parent) : QPushButton(parent), m_tone(tone) {
-    setFixedSize(metrics::actionSize, metrics::actionSize);
-    setIconSize({metrics::actionIconSize, metrics::actionIconSize});
-    setAutoDefault(true);
-    setFocusPolicy(Qt::StrongFocus);
-    setCursor(Qt::PointingHandCursor);
-    ControlAnimation::attach(this);
-    connect(&DesignSystem::instance(), &DesignSystem::changed, this, qOverload<>(&QWidget::update));
-  }
-
- protected:
-  void paintEvent(QPaintEvent*) override {
-    const auto& colors = DesignSystem::instance();
-    QPainter painter(this);
-    const bool warning = m_tone == Tone::Restriction;
-    const qreal emphasis = isEnabled() ? std::max(ControlAnimation::hover(this, underMouse()), ControlAnimation::press(this, isDown())) : 0.0;
-    auto fill = colors.color(warning ? Color::WarningBg : Color::Selected);
-    fill.setAlpha(qRound(fill.alpha() * emphasis));
-    auto border = colors.color(Color::Warning);
-    constexpr qreal warningBorderOpacity = .25;
-    border.setAlpha(warning ? qRound(border.alpha() * warningBorderOpacity * emphasis) : 0);
-    constexpr int hoverRadius = 4;
-    paintControlShape(painter, rect(), hoverRadius, fill, border);
-    const auto ink = warning ? colors.color(Color::Warning) : DesignSystem::mix(colors.color(Color::Faint), colors.color(Color::Accent), emphasis);
-    if (!isEnabled()) painter.setOpacity(.42);
-    const auto iconBounds =
-        QRectF((width() - iconSize().width()) / 2.0, (height() - iconSize().height()) / 2.0 + property("designVerticalAlignmentOffset").toReal(),
-               iconSize().width(), iconSize().height());
-    paintIcon(painter, icon(), iconBounds, ink);
-  }
-
- private:
-  const Tone m_tone;
-};
 class OverlayControlCell final : public QWidget {
  public:
   explicit OverlayControlCell(QWidget* parent)
-      : QWidget(parent), control(new SwitchButton(this)), reason(new FeatureActionButton(FeatureActionButton::Tone::Restriction, this)) {
+      : QWidget(parent), control(new SwitchButton(this)), reason(new IconActionButton(IconActionButton::Tone::Restriction, this)) {
     control->setFixedSize(metrics::controlWidth, metrics::controlHeight);
   }
   [[nodiscard]] QSize sizeHint() const override { return {metrics::columnWidth, metrics::actionSize}; }
@@ -121,18 +82,22 @@ class OverlayControlCell final : public QWidget {
  protected:
   void resizeEvent(QResizeEvent* event) override {
     QWidget::resizeEvent(event);
+    layoutChildren();
+  }
+  void changeEvent(QEvent* event) override {
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::LayoutDirectionChange) layoutChildren();
+  }
+
+ private:
+  void layoutChildren() {
     control->move((width() - control->width()) / 2, (height() - control->height()) / 2);
-    reason->move(width() - reason->width(), (height() - reason->height()) / 2);
+    reason->move(layoutDirection() == Qt::RightToLeft ? 0 : width() - reason->width(), (height() - reason->height()) / 2);
   }
 };
 QPushButton* link(QWidget* parent, const QString& name) {
-  auto* button = new QPushButton(parent);
+  auto* button = createLinkButton({}, {}, parent, {.fontSize = 11, .iconSize = 0});
   button->setObjectName(name);
-  button->setProperty("designRole", "link");
-  auto font = button->font();
-  font.setPixelSize(11);
-  button->setFont(font);
-  button->setAutoDefault(true);
   return button;
 }
 Color foreground(const Model::ValueState state) {
@@ -146,7 +111,6 @@ bool distinctAlias(const QString& title, const QString& alias) {
 }
 }  // namespace
 
-OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, QWidget* parent) : OverlayAdvancedDialog(std::move(model), {}, parent) {}
 OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::shared_ptr<presentation::OverlayMaintenanceViewModel> maintenance,
                                              QWidget* parent)
     : PanelDialog(parent),
@@ -157,8 +121,7 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
   setHeaderStyle(HeaderStyle::Message);
   setHeaderMetrics({QMargins(metrics::padding, 26, metrics::padding, 20), 21, 1.5});
   m_frame = new DialogLayout(this, DialogContent::Scrollable, QSize(metrics::width, 0), QSize(metrics::minimumWidth, 240));
-  setMaximumHeight(std::max(240, std::min(720, screen()->availableGeometry().height() - 48)));
-  m_frame->setAutoSizeToContent(true);
+  if (const auto* display = screen()) setMaximumHeight(std::max(240, std::min(720, display->availableGeometry().height() - 48)));
   m_frame->setActionMetrics(metrics::padding, metrics::footerPadding, metrics::footerHeight);
   m_frame->setDividerColor(Color::LineSection);
   m_frame->body()->setContentsMargins(metrics::padding, 0, metrics::padding, 10);
@@ -173,11 +136,22 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
     m_tabs = new TabView(this);
     m_tabs->setObjectName(QStringLiteral("overlayAdvancedTabs"));
     m_tabs->setKind(TabView::Kind::Pages);
-    m_tabs->setMeasureCurrentPage(true);
+    m_tabs->setPageHeightMode(TabView::PageHeightMode::TallestPage);
     m_tabs->addTab(m_configurationPage, QString{});
     configurationBody->setContentsMargins(0, 20, 0, 0);
   }
 
+  buildContextBanner();
+  m_frame->body()->addWidget(m_tabs ? static_cast<QWidget*>(m_tabs) : m_configurationPage);
+  buildPolicyGrid(configurationBody);
+  if (m_maintenance) buildMaintenanceTab();
+  buildFooter();
+
+  connect(m_session.get(), &presentation::OverlaySettingsEditViewModel::stateChanged, this, &OverlayAdvancedDialog::render);
+  I18n::bind(this, [this] { render(); });
+}
+
+void OverlayAdvancedDialog::buildContextBanner() {
   auto* context = new Surface(Color::Surface, this);
   context->setObjectName(QStringLiteral("overlayAdvancedContext"));
   context->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 6);
@@ -201,7 +175,7 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
   m_typeLayout = typeFlow;
   typeFlow->setContentsMargins(0, 0, 0, 0);
   typeFlow->setSpacing(14);
-  auto* typeArrow = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/arrow.svg")), 14, Color::Faint, types);
+  auto* typeArrow = new IconView(QIcon(QStringLiteral(":/icons/arrow.svg")), 14, Color::Faint, types);
   typeArrow->setObjectName(QStringLiteral("overlayAdvancedTypeArrow"));
   for (std::size_t index = 0; index < m_contextKeys.size(); ++index) {
     auto* item = new QWidget(types);
@@ -222,8 +196,9 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
   m_frame->body()->addWidget(context);
   m_contextGap = new QSpacerItem(0, 22, QSizePolicy::Minimum, QSizePolicy::Fixed);
   m_frame->body()->addItem(m_contextGap);
-  m_frame->body()->addWidget(m_tabs ? static_cast<QWidget*>(m_tabs) : m_configurationPage);
+}
 
+void OverlayAdvancedDialog::buildPolicyGrid(QVBoxLayout* configurationBody) {
   auto* grid = new QWidget(this);
   m_grid = new QGridLayout(grid);
   m_grid->setContentsMargins(0, 0, 0, 0);
@@ -258,7 +233,8 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
     row.name->setObjectName(name + QStringLiteral("Name"));
     row.name->setWordWrap(true);
     titleRow->addWidget(row.name);
-    row.info = new FeatureActionButton(FeatureActionButton::Tone::Information, feature);
+    row.info = new IconActionButton(IconActionButton::Tone::Information, feature);
+    row.info->setIcon(QIcon(QStringLiteral(":/icons/info.svg")));
     row.info->setObjectName(name + QStringLiteral("Info"));
     titleRow->addWidget(new AlignedGraphic(row.info, row.name, feature));
     row.changed = dot(feature, Color::Accent);
@@ -288,6 +264,7 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
     row.control->setObjectName(name);
     row.control->setFixedSize(metrics::controlWidth, metrics::controlHeight);
     row.reason = controlCell->reason;
+    row.reason->setIcon(QIcon(QStringLiteral(":/icons/lock.svg")));
     row.reason->setObjectName(name + QStringLiteral("Reason"));
     m_grid->addWidget(row.controlColumn, gridRow, 2);
     row.name->setBuddy(row.control);
@@ -298,95 +275,118 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
   }
   configurationBody->addWidget(grid);
   configurationBody->addStretch(1);
+}
 
-  if (m_maintenance) {
-    m_maintenancePage = new QWidget(m_tabs);
-    m_maintenancePage->setObjectName(QStringLiteral("overlayMaintenancePage"));
-    auto* maintenanceBody = new FlexibleColumnLayout(m_maintenancePage);
-    maintenanceBody->setContentsMargins(0, 18, 0, 8);
-    maintenanceBody->setSpacing(0);
-    const auto maintenanceRow = [this, maintenanceBody](const QString& resource, const QString& name, TextLabel*& title, TextLabel*& description,
-                                                        TextLabel*& status, QPushButton*& action) {
-      auto* row = new QWidget(m_maintenancePage);
-      auto* layout = new QGridLayout(row);
-      layout->setContentsMargins(0, name == QStringLiteral("overlaySwap") ? 6 : 20, 0, 23);
-      layout->setHorizontalSpacing(14);
-      layout->setVerticalSpacing(10);
-      layout->setColumnStretch(1, 1);
-      m_maintenanceRows[name == QStringLiteral("overlaySwap") ? 0 : name == QStringLiteral("overlayHorm") ? 1 : 2] = layout;
-      auto* icon = new IconView(ThemeManager::instance().icon(resource), 23, Color::Muted, row);
-      icon->setObjectName(name + QStringLiteral("Icon"));
-      auto* copyWidget = new QWidget(row);
-      auto* copy = new FlexibleColumnLayout(copyWidget);
-      copy->setContentsMargins(0, 0, 0, 0);
-      copy->setSpacing(4);
-      title = text(row, 14, Color::Text, QFont::Medium);
-      title->setWordWrap(true);
-      title->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
-      title->setVerticalReference(TextVerticalReference::GlyphBounds);
-      title->setObjectName(name + QStringLiteral("Name"));
-      layout->addWidget(new AlignedGraphic(icon, title, row), 0, 0);
-      description = text(row, 12, Color::Muted);
-      description->setWordWrap(true);
-      description->setLineHeight(1.75);
-      status = text(row, 11, Color::Muted);
-      status->setWordWrap(true);
-      status->setObjectName(name + QStringLiteral("Status"));
-      auto* titleLine = new QWidget(copyWidget);
-      titleLine->setObjectName(name + QStringLiteral("TitleLine"));
-      auto* titleFlow = new FlowLayout(titleLine);
-      titleFlow->setSpacing(8);
-      titleFlow->addWidget(title);
-      if (name != QStringLiteral("overlayVolumes")) {
-        auto* alias = text(row, 11, Color::Muted);
-        alias->setObjectName(name + QStringLiteral("Alias"));
-        alias->setWordWrap(true);
-        alias->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
-        alias->setVerticalReference(TextVerticalReference::GlyphBounds);
-        alias->setText(name == QStringLiteral("overlayHorm") ? QStringLiteral("HORM") : QStringLiteral("create swapfile"));
-        titleFlow->addWidget(alias);
-      }
-      copy->addWidget(titleLine);
-      copy->addWidget(description);
-      copy->addSpacing(4);
-      copy->addWidget(status);
-      layout->addWidget(copyWidget, 0, 1);
-      action = new QPushButton(row);
-      action->setObjectName(name + QStringLiteral("Manage"));
-      action->setMinimumHeight(34);
-      action->setAutoDefault(false);
-      action->setMinimumWidth(72);
-      layout->addWidget(action, 0, 2, Qt::AlignTop);
-      maintenanceBody->addWidget(row);
-    };
-    maintenanceRow(QStringLiteral(":/icons/disk.svg"), QStringLiteral("overlaySwap"), m_swapName, m_swapDescription, m_swapStatus, m_swapConfigure);
-    maintenanceBody->addWidget(separator(m_maintenancePage));
-    maintenanceRow(QStringLiteral(":/icons/restart.svg"), QStringLiteral("overlayHorm"), m_hormName, m_hormDescription, m_hormStatus, m_hormManage);
-    maintenanceBody->addWidget(separator(m_maintenancePage));
-    maintenanceRow(QStringLiteral(":/icons/disk.svg"), QStringLiteral("overlayVolumes"), m_volumesName, m_volumesDescription, m_volumesStatus, m_volumesManage);
-    auto* volumeActions = new QMenu(m_volumesManage);
-    m_protectAll = volumeActions->addAction(QString{});
-    m_protectAll->setObjectName(QStringLiteral("protectAllVolumes"));
-    m_unprotectAll = volumeActions->addAction(QString{});
-    m_unprotectAll->setObjectName(QStringLiteral("unprotectAllVolumes"));
-    m_volumesManage->setMenu(volumeActions);
-    connect(m_protectAll, &QAction::triggered, this, [this] { m_maintenance->stageAllVolumesProtection(true); });
-    connect(m_unprotectAll, &QAction::triggered, this, [this] { m_maintenance->stageAllVolumesProtection(false); });
-    m_maintenanceIssue = new Notice(m_maintenancePage);
-    m_maintenanceIssue->setObjectName(QStringLiteral("overlayMaintenanceIssue"));
-    maintenanceBody->addSpacing(14);
-    maintenanceBody->addWidget(m_maintenanceIssue);
-    maintenanceBody->addStretch(1);
-    m_tabs->addTab(m_maintenancePage, QString{});
-    connect(m_tabs, &QTabWidget::currentChanged, this, [this] { render(); });
-    connect(m_swapConfigure, &QPushButton::clicked, this, &OverlayAdvancedDialog::showSwap);
-    connect(m_hormManage, &QPushButton::clicked, this, &OverlayAdvancedDialog::showHorm);
-    connect(m_maintenance.get(), &presentation::OverlayMaintenanceViewModel::stateChanged, this, &OverlayAdvancedDialog::render);
-    connect(m_maintenance.get(), &presentation::OverlayMaintenanceViewModel::pendingChanged, this, &OverlayAdvancedDialog::render);
-    if (!m_maintenance->busy() && !m_maintenance->snapshot().volumesReadable)
-      QTimer::singleShot(0, m_maintenance.get(), &presentation::OverlayMaintenanceViewModel::refresh);
-  }
+void OverlayAdvancedDialog::buildMaintenanceTab() {
+  struct MaintenanceRowSpec {
+    std::size_t slot;
+    QString icon;
+    QString objectPrefix;
+    QString aliasText;
+    int topMargin;
+    TextLabel*& title;
+    TextLabel** alias;
+    TextLabel*& description;
+    TextLabel*& status;
+    QPushButton*& action;
+  };
+  m_maintenancePage = new QWidget(m_tabs);
+  m_maintenancePage->setObjectName(QStringLiteral("overlayMaintenancePage"));
+  auto* maintenanceBody = new FlexibleColumnLayout(m_maintenancePage);
+  maintenanceBody->setContentsMargins(0, 18, 0, 8);
+  maintenanceBody->setSpacing(0);
+  const auto addMaintenanceRow = [this, maintenanceBody](const MaintenanceRowSpec& spec) {
+    auto* row = new QWidget(m_maintenancePage);
+    auto* layout = new QGridLayout(row);
+    layout->setContentsMargins(0, spec.topMargin, 0, 23);
+    layout->setHorizontalSpacing(14);
+    layout->setVerticalSpacing(10);
+    layout->setColumnStretch(1, 1);
+    m_maintenanceRows[spec.slot] = layout;
+    auto* icon = new IconView(QIcon(spec.icon), 23, Color::Muted, row);
+    icon->setObjectName(spec.objectPrefix + QStringLiteral("Icon"));
+    auto* copyWidget = new QWidget(row);
+    auto* copy = new FlexibleColumnLayout(copyWidget);
+    copy->setContentsMargins(0, 0, 0, 0);
+    copy->setSpacing(4);
+    spec.title = text(row, 14, Color::Text, QFont::Medium);
+    spec.title->setWordWrap(true);
+    spec.title->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
+    spec.title->setVerticalReference(TextVerticalReference::GlyphBounds);
+    spec.title->setObjectName(spec.objectPrefix + QStringLiteral("Name"));
+    layout->addWidget(new AlignedGraphic(icon, spec.title, row), 0, 0);
+    spec.description = text(row, 12, Color::Muted);
+    spec.description->setWordWrap(true);
+    spec.description->setLineHeight(1.75);
+    spec.status = text(row, 11, Color::Muted);
+    spec.status->setWordWrap(true);
+    spec.status->setObjectName(spec.objectPrefix + QStringLiteral("Status"));
+    auto* titleLine = new QWidget(copyWidget);
+    titleLine->setObjectName(spec.objectPrefix + QStringLiteral("TitleLine"));
+    auto* titleFlow = new FlowLayout(titleLine);
+    titleFlow->setSpacing(8);
+    titleFlow->addWidget(spec.title);
+    if (!spec.aliasText.isEmpty()) {
+      auto* alias = text(row, 11, Color::Muted);
+      alias->setObjectName(spec.objectPrefix + QStringLiteral("Alias"));
+      alias->setWordWrap(true);
+      alias->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
+      alias->setVerticalReference(TextVerticalReference::GlyphBounds);
+      alias->setText(spec.aliasText);
+      titleFlow->addWidget(alias);
+      if (spec.alias) *spec.alias = alias;
+    }
+    copy->addWidget(titleLine);
+    copy->addWidget(spec.description);
+    copy->addSpacing(4);
+    copy->addWidget(spec.status);
+    layout->addWidget(copyWidget, 0, 1);
+    spec.action = new QPushButton(row);
+    spec.action->setObjectName(spec.objectPrefix + QStringLiteral("Manage"));
+    spec.action->setMinimumHeight(34);
+    spec.action->setAutoDefault(false);
+    spec.action->setMinimumWidth(72);
+    layout->addWidget(spec.action, 0, 2, Qt::AlignTop);
+    maintenanceBody->addWidget(row);
+  };
+  addMaintenanceRow({0, QStringLiteral(":/icons/disk.svg"), QStringLiteral("overlaySwap"), QStringLiteral("create swapfile"), 6, m_swapName, &m_swapAlias,
+                     m_swapDescription, m_swapStatus, m_swapConfigure});
+  maintenanceBody->addWidget(separator(m_maintenancePage));
+  addMaintenanceRow({1, QStringLiteral(":/icons/restart.svg"), QStringLiteral("overlayHorm"), QStringLiteral("HORM"), 20, m_hormName, &m_hormAlias,
+                     m_hormDescription, m_hormStatus, m_hormManage});
+  maintenanceBody->addWidget(separator(m_maintenancePage));
+  addMaintenanceRow({2,
+                     QStringLiteral(":/icons/disk.svg"),
+                     QStringLiteral("overlayVolumes"),
+                     {},
+                     20,
+                     m_volumesName,
+                     nullptr,
+                     m_volumesDescription,
+                     m_volumesStatus,
+                     m_volumesManage});
+  auto* volumeActions = new CommandMenu(m_volumesManage);
+  m_protectAll = volumeActions->addAction(QString{});
+  m_protectAll->setObjectName(QStringLiteral("protectAllVolumes"));
+  m_unprotectAll = volumeActions->addAction(QString{});
+  m_unprotectAll->setObjectName(QStringLiteral("unprotectAllVolumes"));
+  m_volumesManage->setMenu(volumeActions);
+  connect(m_protectAll, &QAction::triggered, this, [this] { m_maintenance->stageAllVolumesProtection(true); });
+  connect(m_unprotectAll, &QAction::triggered, this, [this] { m_maintenance->stageAllVolumesProtection(false); });
+  m_maintenanceIssue = new Notice(m_maintenancePage);
+  m_maintenanceIssue->setObjectName(QStringLiteral("overlayMaintenanceIssue"));
+  maintenanceBody->addSpacing(14);
+  maintenanceBody->addWidget(m_maintenanceIssue);
+  maintenanceBody->addStretch(1);
+  m_tabs->addTab(m_maintenancePage, QString{});
+  connect(m_tabs, &QTabWidget::currentChanged, this, [this] { render(); });
+  connect(m_swapConfigure, &QPushButton::clicked, this, &OverlayAdvancedDialog::showSwap);
+  connect(m_hormManage, &QPushButton::clicked, this, &OverlayAdvancedDialog::showHorm);
+  if (!m_maintenance->busy() && !m_maintenance->snapshot().storage.volumes)
+    QTimer::singleShot(0, m_maintenance.get(), &presentation::OverlayMaintenanceViewModel::refresh);
+}
 
+void OverlayAdvancedDialog::buildFooter() {
   auto* footer = new QWidget(this);
   footer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   m_footerLayout = new QBoxLayout(QBoxLayout::LeftToRight, footer);
@@ -400,7 +400,7 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
   auto* hintRow = new QHBoxLayout(hintGroup);
   hintRow->setContentsMargins(0, 0, 0, 0);
   hintRow->setSpacing(7);
-  m_warning = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/status_warning.svg")), 15, Color::Warning, hintGroup);
+  m_warning = new IconView(QIcon(QStringLiteral(":/icons/status_warning.svg")), 15, Color::Warning, hintGroup);
   m_hint = text(hintGroup, 11);
   m_hint->setObjectName(QStringLiteral("overlayAdvancedHint"));
   m_hint->setWordWrap(true);
@@ -431,7 +431,7 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
   m_confirm->setAutoDefault(true);
   m_cancel->setDefault(true);
   m_footerLayout->addWidget(buttons, 0, Qt::AlignRight | Qt::AlignVCenter);
-  m_frame->setActions(static_cast<QWidget*>(nullptr), footer);
+  m_frame->setActions(nullptr, footer);
   connect(m_cancel, &QPushButton::clicked, this, &QDialog::reject);
   connect(m_confirm, &QPushButton::clicked, this, [this] {
     if (m_session->commit())
@@ -441,9 +441,6 @@ OverlayAdvancedDialog::OverlayAdvancedDialog(std::shared_ptr<Model> model, std::
   });
   connect(m_revert, &QPushButton::clicked, this, [this] { m_session->revert(); });
   connect(m_conflictDetails, &QPushButton::clicked, this, &OverlayAdvancedDialog::showConflicts);
-  connect(m_session.get(), &presentation::OverlaySettingsEditViewModel::stateChanged, this, &OverlayAdvancedDialog::render);
-  connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, &OverlayAdvancedDialog::render);
-  I18n::bind(this, [this] { render(); });
 }
 
 void OverlayAdvancedDialog::render() {
@@ -452,44 +449,43 @@ void OverlayAdvancedDialog::render() {
   const auto filterColor = foreground(m_model->currentFilterState());
   m_filterText->setColorRole(filterColor);
   m_filterIndicator->setColorRole(filterColor);
+  const auto edit = m_session->policyEdit();
   m_contextKeys[0]->setText(I18n::tr("Current overlay"));
   m_contextKeys[1]->setText(I18n::tr("Next overlay"));
   m_contextValues[0]->setText(m_model->currentTypeText());
-  m_contextValues[1]->setText(m_model->targetTypeText(m_session->policyEdit()));
+  m_contextValues[1]->setText(m_model->targetTypeText(edit));
   m_headings[0]->setText(I18n::tr("Feature"));
   m_headings[1]->setText(I18n::tr("Current session"));
   m_headings[2]->setText(I18n::tr("Next session"));
-  const auto& colors = DesignSystem::instance();
   for (auto& row : m_rows) {
     const auto name = Model::fieldName(row.field);
     row.name->setText(name);
-    row.info->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/info.svg")));
     row.info->setToolTip(I18n::tr("Feature details"));
-    row.reason->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/lock.svg")));
     row.reason->setToolTip(I18n::tr("View change requirements"));
     const auto state = m_model->currentState(row.field);
     row.currentBadge->setFill(background(state));
     row.currentIndicator->setColorRole(foreground(state));
     row.current->setColorRole(foreground(state));
     row.current->setText(m_model->currentText(row.field));
-    row.changed->setVisible(m_model->changed(m_session->policyEdit(), row.field));
-    const auto reason = m_model->disabledReason(m_session->policyEdit(), row.field);
-    const bool editable = m_model->canEditField(m_session->policyEdit(), row.field);
+    row.changed->setVisible(m_model->changed(edit, row.field));
+    const auto reason = m_model->disabledReason(edit, row.field);
+    const bool editable = reason.isEmpty();
     row.reason->setVisible(!editable);
     const QSignalBlocker blocked(row.control);
-    const auto value = Model::value(m_session->policyEdit(), row.field);
+    const auto value = Model::value(edit, row.field);
     row.control->setUnknown(!value.has_value());
-    row.control->setChecked(value.value_or(false));
+    // Leaving the saved reset mode selects Preserve first. It is also valid when Next no longer uses persistent Disk.
+    row.control->setChecked(value.value_or(row.field == Field::Reset && editable));
     row.control->setEnabled(editable);
     row.control->setCursor(editable ? Qt::PointingHandCursor : Qt::ForbiddenCursor);
     const auto currentDescription = I18n::tr("Current session") + QStringLiteral(": ") + m_model->currentText(row.field);
-    row.current->setProperty("accessibleName", currentDescription);
-    row.info->setProperty("accessibleName", I18n::tr("Learn about %1").arg(name));
-    row.reason->setProperty("accessibleName", I18n::tr("Why %1 cannot be changed").arg(name));
-    row.reason->setProperty("accessibleDescription", reason);
-    row.changed->setProperty("accessibleName", I18n::tr("Changed"));
-    row.control->setProperty("accessibleName", I18n::tr("%1 · Next session").arg(name));
-    row.control->setProperty("accessibleDescription", Model::description(row.field) + u'\n' + currentDescription + u'\n' + reason);
+    setAccessibleLabel(row.current, currentDescription);
+    setAccessibleLabel(row.info, I18n::tr("Learn about %1").arg(name));
+    setAccessibleLabel(row.reason, I18n::tr("Why %1 cannot be changed").arg(name));
+    setAccessibleDetails(row.reason, reason);
+    setAccessibleLabel(row.changed, I18n::tr("Changed"));
+    setAccessibleLabel(row.control, I18n::tr("%1 · Next session").arg(name));
+    setAccessibleDetails(row.control, Model::description(row.field) + u'\n' + currentDescription + u'\n' + reason);
   }
   const bool conflict = !m_session->conflicts().isEmpty();
   const auto count = m_session->pendingCount();
@@ -498,13 +494,14 @@ void OverlayAdvancedDialog::render() {
   m_hint->setVisible(conflict || m_model->readOnly());
   m_hint->setColorRole(conflict ? Color::Warning : Color::Muted);
   m_hint->setText(conflict ? I18n::tr("Configuration conflict") : m_model->readOnly() ? I18n::tr("View only") : QString{});
-  m_pendingCount->setText(I18n::tr("%1 changes").arg(count));
+  const int pendingCount = static_cast<int>(count);
+  m_pendingCount->setText(I18n::tr("%n change(s)", nullptr, pendingCount));
   m_pendingCount->setVisible(count > 0 && !conflict);
   m_conflictDetails->setText(I18n::tr("View details"));
-  m_conflictDetails->setProperty("designTextColor", colors.color(Color::Warning));
+  setButtonTextColorRole(m_conflictDetails, Color::Warning);
   m_conflictDetails->setVisible(conflict);
   m_revert->setText(I18n::tr("Revert"));
-  m_revert->setProperty("designTextColor", colors.color(conflict ? Color::Warning : Color::Accent));
+  setButtonTextColorRole(m_revert, conflict ? Color::Warning : Color::Accent);
   m_revert->setVisible(count > 0 && !m_model->readOnly());
   m_confirm->setText(I18n::tr("Save"));
   m_cancel->setText(I18n::tr(m_model->readOnly() ? "Close" : "Cancel"));
@@ -527,8 +524,8 @@ void OverlayAdvancedDialog::renderMaintenance() {
   m_swapConfigure->setText(I18n::tr("Configure…"));
   m_swapConfigure->setEnabled(!state.busy);
   m_hormName->setText(I18n::tr("Hibernate once / resume many"));
-  for (const auto& [name, title] : {std::pair{QStringLiteral("overlaySwap"), m_swapName}, std::pair{QStringLiteral("overlayHorm"), m_hormName}})
-    if (auto* alias = findChild<TextLabel*>(name + QStringLiteral("Alias"))) alias->setVisible(distinctAlias(title->text(), alias->text()));
+  if (m_swapAlias) m_swapAlias->setVisible(distinctAlias(m_swapName->text(), m_swapAlias->text()));
+  if (m_hormAlias) m_hormAlias->setVisible(distinctAlias(m_hormName->text(), m_hormAlias->text()));
   m_hormDescription->setText(I18n::tr("Restore the same desktop and running programs at every startup."));
   m_hormStatus->setText(state.hormStatus);
   m_hormStatus->setColorRole(state.hormActive ? Color::Success : Color::Muted);
@@ -544,25 +541,27 @@ void OverlayAdvancedDialog::renderMaintenance() {
   m_protectAll->setToolTip(state.protectReason);
   m_unprotectAll->setToolTip(state.unprotectReason);
   m_volumesManage->setEnabled(state.manageProtectionEnabled);
-  m_volumesManage->setToolTip(state.protectReason);
+  m_volumesManage->setToolTip(state.manageProtectionEnabled ? QString{} : (!state.protectReason.isEmpty() ? state.protectReason : state.unprotectReason));
   m_volumesStatus->setText(state.protectionStatus);
   m_maintenanceIssue->setText(state.readError);
   m_maintenanceIssue->setTone(Notice::Tone::Warning);
-  m_maintenanceIssue->setVisible(!state.readError.isEmpty() && !state.busy);
+  m_maintenanceIssue->setVisible(!state.readError.isEmpty());
 }
 void OverlayAdvancedDialog::showSwap() {
   if (!m_maintenance || m_maintenance->busy()) return;
   const QPointer<QPushButton> focus = m_swapConfigure;
-  SwapDialog dialog(m_maintenance, this);
-  dialog.exec();
+  OwnedModal<SwapDialog> dialog(m_maintenance, this);
+  dialog->exec();
+  if (!dialog) return;
   renderMaintenance();
   if (focus) focus->setFocus(Qt::OtherFocusReason);
 }
 void OverlayAdvancedDialog::showHorm() {
   if (!m_maintenance || m_maintenance->busy()) return;
   const QPointer<QPushButton> focus = m_hormManage;
-  HormDialog dialog(m_maintenance, this);
-  dialog.exec();
+  OwnedModal<HormDialog> dialog(m_maintenance, this);
+  dialog->exec();
+  if (!dialog) return;
   renderMaintenance();
   if (focus) focus->setFocus(Qt::OtherFocusReason);
 }
@@ -627,16 +626,17 @@ void OverlayAdvancedDialog::updateResponsiveLayout() {
 
 void OverlayAdvancedDialog::showFeatureDetails(const Field field, const bool restriction, QPushButton* origin) {
   const QPointer<QPushButton> focus = origin;
-  OverlayAdvancedDetailsDialog dialog(m_model, m_session->policyEdit(),
-                                      restriction ? OverlayAdvancedDetailsDialog::Purpose::Restriction : OverlayAdvancedDetailsDialog::Purpose::Feature, field,
-                                      this);
-  dialog.exec();
+  OwnedModal<OverlayAdvancedDetailsDialog> dialog(
+      m_model, m_session->policyEdit(), restriction ? OverlayAdvancedDetailsDialog::Purpose::Restriction : OverlayAdvancedDetailsDialog::Purpose::Feature,
+      field, this, m_session);
+  dialog->exec();
   if (focus) focus->setFocus(Qt::OtherFocusReason);
 }
 void OverlayAdvancedDialog::showConflicts() {
   const QPointer<QPushButton> focus = m_conflictDetails;
-  OverlayAdvancedDetailsDialog dialog(m_session, this);
-  dialog.exec();
+  OwnedModal<OverlayAdvancedDetailsDialog> dialog(m_model, m_session->policyEdit(), OverlayAdvancedDetailsDialog::Purpose::Conflicts, Field::Passthrough, this,
+                                                  m_session);
+  dialog->exec();
   if (focus) focus->setFocus(Qt::OtherFocusReason);
 }
 }  // namespace uwf::ui

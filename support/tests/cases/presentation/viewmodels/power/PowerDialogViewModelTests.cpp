@@ -36,6 +36,12 @@ class PowerDialogViewModelTests final : public QObject {
   void unknownFinalCapabilityCannotAcceptPower();
   void automaticCommitPresentationUsesActualPreparedFileCount_data();
   void automaticCommitPresentationUsesActualPreparedFileCount();
+  void finishTrueWhilePreparingCancelsInsteadOfAccepting();
+  void finishFalseWhileStagingCancelsCleanlyWithoutThrowing();
+  void presentationStateCoversEveryPhaseAndTracksProgress();
+  void directConfirmationTransitionsToDirectConfirmedState_data();
+  void directConfirmationTransitionsToDirectConfirmedState();
+  void unavailableAutomaticCommitRefusesConfirmationAndFinishTrue();
 };
 
 void PowerDialogViewModelTests::automaticCommitPresentationUsesActualPreparedFileCount_data() {
@@ -272,7 +278,6 @@ void PowerDialogViewModelTests::powerPreparationAndCommitRespectTimingAndCancelB
   model.confirmDirect();
   QCOMPARE(accepted.count(), 0);
   QCOMPARE(model.state(), presentation::PowerDialogState::State::Staging);
-  QVERIFY_THROWS_EXCEPTION(std::logic_error, static_cast<void>(model.finish(false)));
   QTRY_COMPARE(failed.count(), 1);
   QVERIFY(model.stagingStarted());
   QCOMPARE(steps, 2);
@@ -435,6 +440,137 @@ void PowerDialogViewModelTests::powerPreparationReentryKeepsTheDialogDecision() 
   QCOMPARE(failed.count(), decision == 2 && outcome != 0 ? 1 : 0);
   QCOMPARE(accepted.count(), decision == 1 ? 1 : 0);
   if (decision < 2) QCOMPARE(model->finish(true), decision == 0 ? app::PowerActionDialogOutcome::Canceled : app::PowerActionDialogOutcome::DirectConfirmed);
+}
+
+void PowerDialogViewModelTests::finishTrueWhilePreparingCancelsInsteadOfAccepting() {
+  app::PowerActionDialogRequest request(app::PowerAction::Restart, []() -> std::optional<app::PowerStagingPreparation> { return std::nullopt; });
+  presentation::PowerDialogViewModel model(std::move(request), std::chrono::milliseconds::zero());
+  model.start();
+  QCOMPARE(model.state(), presentation::PowerDialogState::State::Preparing);
+  QCOMPARE(model.finish(true), app::PowerActionDialogOutcome::Canceled);
+}
+
+void PowerDialogViewModelTests::finishFalseWhileStagingCancelsCleanlyWithoutThrowing() {
+  int steps = 0;
+  presentation::PowerDialogViewModel model(
+      {app::PowerAction::Restart,
+       [&]() -> std::optional<app::PowerStagingPreparation> {
+         return app::PowerStagingCommit{2, [&] {
+                                          ++steps;
+                                          return app::PowerStagingProgress{app::PowerStagingState::InProgress, 1, 2, QStringLiteral("C:\\file"), {}};
+                                        }};
+       }},
+      std::chrono::milliseconds::zero());
+  QSignalSpy ready(&model, &presentation::PowerDialogViewModel::preparationReady);
+  model.start();
+  QTRY_COMPARE(ready.count(), 1);
+  model.confirm();
+  QCOMPARE(model.state(), presentation::PowerDialogState::State::Staging);
+  QCOMPARE(model.finish(false), app::PowerActionDialogOutcome::Canceled);
+  QCOMPARE(model.state(), presentation::PowerDialogState::State::Canceled);
+  QTest::qWait(presentation::timing::kProgressUpdateInterval * 2);
+  QCOMPARE(steps, 0);
+}
+
+void PowerDialogViewModelTests::presentationStateCoversEveryPhaseAndTracksProgress() {
+  int steps = 0;
+  app::FileStagingCommitResult failureResult;
+  failureResult.failures.append({QStringLiteral("C:\\failed.bin"), app::FileStagingCommitFailureKind::ProviderFailure, QStringLiteral("denied")});
+  presentation::PowerDialogViewModel model(
+      {app::PowerAction::Shutdown,
+       [&]() -> std::optional<app::PowerStagingPreparation> {
+         return app::PowerStagingCommit{
+             2, [&] {
+               if (++steps == 1)
+                 return app::PowerStagingProgress{app::PowerStagingState::InProgress, 1, 2, QStringLiteral("C:\\staged\\one.txt"), {}};
+               return app::PowerStagingProgress{app::PowerStagingState::Failed, 1, 2, QStringLiteral("C:\\staged\\one.txt"), QStringLiteral("denied"),
+                                                failureResult};
+             }};
+       }},
+      std::chrono::milliseconds::zero());
+  const auto preparing = model.presentationState();
+  QVERIFY(preparing.spinnerVisible);
+  QVERIFY(preparing.totalMuted);
+  QVERIFY(!preparing.actionEnabled);
+
+  QSignalSpy ready(&model, &presentation::PowerDialogViewModel::preparationReady);
+  QSignalSpy progress(&model, &presentation::PowerDialogViewModel::progressChanged);
+  QSignalSpy failed(&model, &presentation::PowerDialogViewModel::failureObserved);
+  model.start();
+  QTRY_COMPARE(ready.count(), 1);
+  const auto confirmation = model.presentationState();
+  QVERIFY(!confirmation.spinnerVisible);
+  QVERIFY(confirmation.actionEnabled);
+  QVERIFY(confirmation.unitsVisible);
+  QCOMPARE(confirmation.totalEmphasis, presentation::PowerDialogViewModel::TotalEmphasis::Hero);
+
+  model.confirm();
+  const auto stagingStart = model.presentationState();
+  QVERIFY(stagingStart.progressVisible);
+  QVERIFY(!stagingStart.rejectionEnabled);
+  QVERIFY(!stagingStart.currentPathVisible);
+  QTRY_VERIFY(progress.count() >= 1);
+  QTRY_COMPARE(failed.count(), 1);
+  const auto failure = model.presentationState();
+  QVERIFY(failure.failureLayout);
+  QVERIFY(failure.failureDisclosureVisible);
+  QVERIFY(failure.actionDestructive);
+  QVERIFY(failure.actionEnabled);
+  QVERIFY(failure.rejectionEnabled);
+  QCOMPARE(model.finish(false), app::PowerActionDialogOutcome::CanceledAfterStagingFailure);
+}
+
+void PowerDialogViewModelTests::directConfirmationTransitionsToDirectConfirmedState_data() {
+  QTest::addColumn<bool>("afterReady");
+  QTest::addColumn<bool>("confirmFirst");
+  for (const bool afterReady : {false, true})
+    for (const bool confirmFirst : {false, true})
+      QTest::newRow(qUtf8Printable(QStringLiteral("ready-%1-confirm-%2").arg(afterReady).arg(confirmFirst))) << afterReady << confirmFirst;
+}
+
+void PowerDialogViewModelTests::directConfirmationTransitionsToDirectConfirmedState() {
+  QFETCH(bool, afterReady);
+  QFETCH(bool, confirmFirst);
+  app::PowerActionDialogRequest request(app::PowerAction::Shutdown, [afterReady]() -> std::optional<app::PowerStagingPreparation> {
+    if (!afterReady) return std::nullopt;
+    return app::PowerStagingNotRequired{};
+  });
+  presentation::PowerDialogViewModel model(std::move(request), std::chrono::milliseconds::zero());
+  QSignalSpy ready(&model, &presentation::PowerDialogViewModel::preparationReady);
+  QSignalSpy accepted(&model, &presentation::PowerDialogViewModel::accepted);
+  model.start();
+  if (afterReady) {
+    QTRY_COMPARE(ready.count(), 1);
+    QCOMPARE(model.state(), presentation::PowerDialogState::State::Confirmation);
+  } else {
+    QCOMPARE(model.state(), presentation::PowerDialogState::State::Preparing);
+  }
+  if (confirmFirst) {
+    model.confirmDirect();
+    QCOMPARE(model.state(), presentation::PowerDialogState::State::DirectConfirmed);
+    QCOMPARE(accepted.count(), 1);
+    QCOMPARE(model.finish(true), app::PowerActionDialogOutcome::DirectConfirmed);
+  } else {
+    QCOMPARE(model.finish(false), app::PowerActionDialogOutcome::Canceled);
+    QCOMPARE(model.state(), presentation::PowerDialogState::State::Canceled);
+  }
+}
+
+void PowerDialogViewModelTests::unavailableAutomaticCommitRefusesConfirmationAndFinishTrue() {
+  app::AutomaticCommitSummary summary;
+  summary.include(app::AutomaticCommitDisposition::Unavailable);
+  app::PowerActionDialogRequest request(app::PowerAction::Restart,
+                                        [summary]() -> std::optional<app::PowerStagingPreparation> { return app::PowerStagingNotRequired{summary}; });
+  presentation::PowerDialogViewModel model(std::move(request), std::chrono::milliseconds::zero());
+  QSignalSpy ready(&model, &presentation::PowerDialogViewModel::preparationReady);
+  QSignalSpy accepted(&model, &presentation::PowerDialogViewModel::accepted);
+  model.start();
+  QTRY_COMPARE(ready.count(), 1);
+  QVERIFY(model.automaticCommitPresentation().unavailable);
+  model.confirm();
+  QCOMPARE(accepted.count(), 0);
+  QCOMPARE(model.state(), presentation::PowerDialogState::State::Confirmation);
+  QCOMPARE(model.finish(true), app::PowerActionDialogOutcome::Canceled);
 }
 
 }  // namespace

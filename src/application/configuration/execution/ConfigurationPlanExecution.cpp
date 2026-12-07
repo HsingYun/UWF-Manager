@@ -8,17 +8,17 @@
 #include <type_traits>
 
 #include "application/configuration/execution/ConfigurationResult.h"
-#include "application/configuration/overlay/OverlayPolicyConstraints.h"
-#include "application/localization/ApplicationText.h"
-#include "domain/uwf/policies/OverlayWritePlan.h"
+#include "application/overlay/policy/OverlayPolicyConstraints.h"
+#include "domain/uwf/contracts/Types.h"
+#include "domain/uwf/policies/OverlayPolicy.h"
 #include "foundation/logging/Log.h"
 
 namespace uwf::app {
 namespace {
 template <typename T>
-T require(const PolicyObservation<T>& field, OverlayProperty node) {
-  if (field.status == PolicyObservationStatus::Available && field.value) return *field.value;
-  if (field.failure) throw OverlayPolicyError(*field.failure);
+const T& require(const PolicyObservation<T>& field, OverlayProperty node) {
+  if (const auto* value = field.valuePtr()) return *value;
+  if (const auto* failure = field.failure()) throw OverlayPolicyError(*failure);
   throw OverlayPolicyError({.origin = OverlayPolicyFailureOrigin::Protocol,
                             .kind = OperationFailureKind::Protocol,
                             .node = node,
@@ -31,70 +31,77 @@ void match(bool equal, OverlayProperty node) {
                               .kind = OperationFailureKind::Conflict,
                               .node = node,
                               .operation = "VerifyConfiguration",
-                              .message = "Configuration differs from the reviewed target or baseline"});
+                              .message = "Configuration differs from the reviewed target"});
+}
+bool filterChangeVerifiesOverlayType(const ConfigurationPlan& plan, const OverlayPolicySnapshot& baseline) {
+  return baseline.next.overlayType.isAvailable() && plan.changes.setFilterEnabled.has_value() && baseline.current.filterEnabled.observedValue() != true &&
+         plan.overlayPolicy.passthrough == false;
 }
 void verifyPolicy(const ConfigurationPlan& plan, const OverlayPolicySnapshot& state) {
   const auto& delta = plan.overlayPolicy;
-  const auto baseline = configurationOverlayBaseline(plan);
-  if (plan.requiresOverlayFlagObservation()) {
-    const auto flags = require(state.next.flags, OverlayProperty::NextOverlayFlags).raw;
-    match(flags == require(baseline.next.flags, OverlayProperty::NextOverlayFlags).raw, OverlayProperty::NextOverlayFlags);
-    match(require(state.next.overlayType, OverlayProperty::NextOverlayType) == require(baseline.next.overlayType, OverlayProperty::NextOverlayType),
-          OverlayProperty::NextOverlayType);
+  const auto& baseline = plan.policySnapshot;
+  const bool preservesPassthroughOff = preservesDiskPassthroughOffOnFilterChange(plan, baseline);
+  validateOverlayPolicyPlan(plan, state).requireValid();
+  if (preservesPassthroughOff) validateOverlayPolicyUpdate(state, {.passthrough = false}).requireValid();
+  const bool verifiesOverlayType =
+      plan.maintenance.storageVolume || plan.changes.setOverlay.type || preservesPassthroughOff || filterChangeVerifiesOverlayType(plan, baseline);
+  if (verifiesOverlayType) {
+    requireOverlayBaseline(OverlayProperty::NextOverlayType, require(state.next.overlayType, OverlayProperty::NextOverlayType),
+                           require(baseline.next.overlayType, OverlayProperty::NextOverlayType));
   }
-  if (plan.maintenance.storageVolume || plan.changes.setOverlay.touchesTypeOrSize() || overlayOptionsRequireCurrentFilterOff(baseline, delta))
-    match(!require(state.current.filterEnabled, OverlayProperty::CurrentFilterEnabled), OverlayProperty::CurrentFilterEnabled);
+  const auto target = configurationOverlayTarget(plan, baseline);
+  if (target.flagMask != 0) {
+    const bool baselineExempt = target.allowUnsupportedFlags && baseline.next.flags.isUnsupported();
+    const bool stateExempt = target.allowUnsupportedFlags && state.next.flags.isUnsupported();
+    if (baselineExempt != stateExempt) {
+      throw OverlayPolicyError({.origin = OverlayPolicyFailureOrigin::Conflict,
+                                .kind = OperationFailureKind::Conflict,
+                                .node = OverlayProperty::NextOverlayFlags,
+                                .operation = "VerifyConfiguration",
+                                .message = "UWF overlay flags availability changed since the reviewed baseline"});
+    }
+    if (!baselineExempt) {
+      requireOverlayBaseline(OverlayProperty::NextOverlayFlags, require(state.next.flags, OverlayProperty::NextOverlayFlags).raw,
+                             require(baseline.next.flags, OverlayProperty::NextOverlayFlags).raw);
+    }
+  }
   if (delta.reset) {
-    match(require(state.resetPersistentState, OverlayProperty::ResetPersistentState) ==
-              require(baseline.resetPersistentState, OverlayProperty::ResetPersistentState),
-          OverlayProperty::ResetPersistentState);
+    requireOverlayBaseline(OverlayProperty::ResetPersistentState, require(state.resetPersistentState, OverlayProperty::ResetPersistentState),
+                           require(baseline.resetPersistentState, OverlayProperty::ResetPersistentState));
   }
 }
 void verifyTarget(const ConfigurationPlan& plan, const OverlayPolicySnapshot& state) {
-  const auto target = configurationOverlayTarget(plan);
-  if (plan.maintenance.storageVolume || plan.changes.setOverlay.type)
+  const auto& baseline = plan.policySnapshot;
+  const auto target = configurationOverlayTarget(plan, baseline);
+  if (plan.maintenance.storageVolume || plan.changes.setOverlay.type || preservesDiskPassthroughOffOnFilterChange(plan, baseline) ||
+      filterChangeVerifiesOverlayType(plan, baseline))
     match(require(state.next.overlayType, OverlayProperty::NextOverlayType) == static_cast<std::int64_t>(target.overlay.type),
           OverlayProperty::NextOverlayType);
-  if (plan.requiresOverlayFlagObservation() && target.flagMask != 0) {
+  const bool flagsExempt = target.allowUnsupportedFlags && baseline.next.flags.isUnsupported() && state.next.flags.isUnsupported();
+  if (target.flagMask != 0 && !flagsExempt) {
     const auto flags = require(state.next.flags, OverlayProperty::NextOverlayFlags);
     if (target.flags) match((flags.raw & target.flagMask) == (target.flags->raw & target.flagMask), OverlayProperty::NextOverlayFlags);
-    if (target.overlay.type == core::OverlayType::Disk) match(!flags.readOnlyMedia(), OverlayProperty::NextOverlayFlags);
+    if ((plan.maintenance.storageVolume || plan.changes.setOverlay.type) && target.overlay.type == core::OverlayType::Disk)
+      match(!flags.readOnlyMedia(), OverlayProperty::NextOverlayFlags);
   }
   if (plan.overlayPolicy.reset)
     match(require(state.resetPersistentState, OverlayProperty::ResetPersistentState) == *target.reset, OverlayProperty::ResetPersistentState);
+  if (clearRequiresNextPersistence(baseline, plan.overlayPolicy, target.flagMask)) {
+    match(require(state.next.overlayType, OverlayProperty::NextOverlayType) == static_cast<std::int64_t>(core::OverlayType::Disk),
+          OverlayProperty::NextOverlayType);
+    match(require(state.next.flags, OverlayProperty::NextOverlayFlags).persistent(), OverlayProperty::NextOverlayFlags);
+  }
 }
-void verifyStorageTarget(const ConfigurationPlan& plan, const std::optional<OverlayMaintenanceSnapshot>& state) {
+void verifyStorageTarget(const ConfigurationPlan& plan, const OverlayMaintenanceSnapshot* state) {
   if (!plan.maintenance.storageVolume) return;
-  const auto mismatch = [] {
+  const auto target = configurationOverlayTarget(plan);
+  if (!state || state->storage.maximumOverlaySize != target.overlay.maximumSizeMb || !storageTargetSatisfied(*state, *plan.maintenance.storageVolume))
     throw OperationError(std::make_error_code(std::errc::state_not_recoverable),
                          "Published overlay storage differs from the reviewed target or is unavailable");
-  };
-  const auto target = configurationOverlayTarget(plan);
-  if (!state || !state->volumesReadable || state->nextOverlayType != static_cast<std::int64_t>(target.overlay.type) ||
-      state->maximumOverlaySize != target.overlay.maximumSizeMb)
-    mismatch();
-  bool selected = false;
-  for (const auto& volume : state->volumes) {
-    if (volume.id == *plan.maintenance.storageVolume) {
-      if (volume.nextMarker != 1) mismatch();
-      selected = true;
-    } else if (volume.nextMarker && *volume.nextMarker != 0) {
-      mismatch();
-    }
-    // Physical volumes outside the configured Next inventory have no marker.
-  }
-  if (!selected) mismatch();
 }
 bool succeeded(const ConfigurationApplyResult& result, const ConfigurationOperationKind kind) {
   return std::ranges::any_of(
       result.steps, [kind](const auto& step) { return step.operation && step.operation->kind == kind && step.outcome == ConfigurationStepOutcome::Succeeded; });
-}
-void projectMaintenance(OverlayPolicySnapshot& state, const OverlayMaintenanceSnapshot& receipt) {
-  if (receipt.filterEnabled) state.current.filterEnabled = {PolicyObservationStatus::Available, receipt.filterEnabled};
-  if (receipt.currentOverlayType) state.current.overlayType = {PolicyObservationStatus::Available, receipt.currentOverlayType};
-  if (receipt.nextOverlayType) state.next.overlayType = {PolicyObservationStatus::Available, receipt.nextOverlayType};
-  if (receipt.currentFlags) state.current.flags = {PolicyObservationStatus::Available, receipt.currentFlags};
-  if (receipt.nextFlags) state.next.flags = {PolicyObservationStatus::Available, receipt.nextFlags};
 }
 void projectPhase(OverlayPolicySnapshot& state, const ConfigurationPhase& phase, const ConfigurationApplyResult& result) {
   if (result.observedOverlayPolicy) {
@@ -105,38 +112,47 @@ void projectPhase(OverlayPolicySnapshot& state, const ConfigurationPhase& phase,
       [&](const auto& payload) {
         using R = std::decay_t<decltype(payload)>;
         if constexpr (std::is_same_v<R, ConfigurationSettingsPhase>) {
-          if (payload.settings.setFilterEnabled && succeeded(result, ConfigurationOperationKind::Filter))
-            state.next.filterEnabled = {PolicyObservationStatus::Available, payload.settings.setFilterEnabled};
+          if (payload.settings.setFilterEnabled && succeeded(result, ConfigurationOperationKind::Filter)) {
+            const bool filterChanged = state.next.filterEnabled.observedValue() != *payload.settings.setFilterEnabled;
+            state.next.filterEnabled = PolicyObservation<bool>::available(*payload.settings.setFilterEnabled);
+            // Enabling or disabling UWF while Current UWF is off forces
+            // OverlayFlags::Passthrough on for Disk overlays.
+            if (filterChanged && state.current.filterEnabled.observedValue() != true &&
+                core::overlayTypeFromValue(state.next.overlayType.observedValue()) == core::OverlayType::Disk) {
+              if (auto* flags = state.next.flags.valuePtr()) flags->raw |= OverlayFlags::Passthrough;
+            }
+          }
           if (payload.settings.setOverlay.type && succeeded(result, ConfigurationOperationKind::OverlayType)) {
             const auto type = static_cast<std::int64_t>(*payload.settings.setOverlay.type);
-            if (state.next.flags.status == PolicyObservationStatus::Available && state.next.flags.value) {
-              auto& flags = state.next.flags.value->raw;
-              const auto previous = state.next.overlayType.value ? core::overlayTypeFromValue(*state.next.overlayType.value) : core::OverlayType::Unknown;
-              flags = core::overlayFlagsAfterTypeChange(previous, *payload.settings.setOverlay.type, flags);
+            if (auto* flags = state.next.flags.valuePtr()) {
+              const auto previous = core::overlayTypeFromValue(state.next.overlayType.observedValue());
+              flags->raw = core::overlayFlagsAfterTypeChange(previous, *payload.settings.setOverlay.type, flags->raw);
             }
-            state.next.overlayType = {PolicyObservationStatus::Available, type};
+            state.next.overlayType = PolicyObservation<std::int64_t>::available(type);
           }
         } else if constexpr (std::is_same_v<R, ConfigurationOverlayPolicyPhase>) {
           const auto option = [&](const std::optional<bool> value, const ConfigurationOperationKind kind, const std::uint32_t mask) {
-            if (value && succeeded(result, kind) && state.next.flags.status == PolicyObservationStatus::Available && state.next.flags.value) {
-              auto& flags = state.next.flags.value->raw;
-              flags = *value ? flags | mask : flags & ~mask;
+            if (value && succeeded(result, kind)) {
+              if (auto* flags = state.next.flags.valuePtr()) flags->raw = *value ? flags->raw | mask : flags->raw & ~mask;
             }
           };
           option(payload.changes.passthrough, ConfigurationOperationKind::OverlayPassthrough, OverlayFlags::Passthrough);
           option(payload.changes.persistent, ConfigurationOperationKind::OverlayPersistent, OverlayFlags::Persistent);
           option(payload.changes.readOnlyMedia, ConfigurationOperationKind::OverlayReadOnlyMedia, OverlayFlags::ReadOnlyMedia);
           if (payload.changes.reset && succeeded(result, ConfigurationOperationKind::ResetPersistentState))
-            state.resetPersistentState = {PolicyObservationStatus::Available, static_cast<std::int64_t>(*payload.changes.reset)};
+            state.resetPersistentState = PolicyObservation<std::int64_t>::available(static_cast<std::int64_t>(*payload.changes.reset));
         }
       },
       phase);
   if (result.observedOverlayMaintenance) {
     if (const auto* maintenance = std::get_if<ConfigurationMaintenancePhase>(&phase); maintenance && maintenance->changes.storageVolume) {
-      state.next.overlayType = {};
-      state.next.flags = {};
+      state.next.overlayType = PolicyObservation<std::int64_t>::unobserved();
+      state.next.flags = PolicyObservation<OverlayFlags>::unobserved();
     }
-    projectMaintenance(state, *result.observedOverlayMaintenance);
+    auto observed = result.observedOverlayMaintenance->policy;
+    observed.transportAvailable = state.transportAvailable;
+    observed.fillUnobserved(state);
+    state = std::move(observed);
   }
 }
 }  // namespace
@@ -181,24 +197,36 @@ void logConfigurationException(const std::string_view context, const std::except
 }
 
 ConfigurationApplyResult executeConfigurationPlan(const ConfigurationPlan& plan, const std::vector<PreparedConfigurationPhase>& phases,
-                                                  const OverlayPolicySnapshot& published,
-                                                  const std::function<ConfigurationObservations()>& publishedAfterExecution) {
+                                                  ConfigurationObservations published, const std::function<ConfigurationObservations(bool)>& readPublished) {
   ConfigurationApplyResult result;
   bool invoked = false;
   auto failureOutcome = ConfigurationStepOutcome::AdmissionFailed;
   const bool observe = plan.requiresPolicyContext();
-  auto baseline = plan.requiresPolicyContext() ? published : plan.policySnapshot;
+  auto baseline = observe ? published.policy : plan.policySnapshot;
   try {
     if (observe) {
       result.observedOverlayPolicy = baseline;
       verifyPolicy(plan, baseline);
     }
+    bool settingsChangedPolicyBaseline = false;
     for (const auto& prepared : phases) {
+      if (settingsChangedPolicyBaseline && std::holds_alternative<ConfigurationOverlayPolicyPhase>(prepared.phase)) {
+        // A completed settings command can change options or the live reset selector.
+        // Keep its receipts before reading the publication used by the next writer.
+        failureOutcome = ConfigurationStepOutcome::VerificationFailed;
+        baseline = readPublished(false).policy;
+        result.observedOverlayPolicy = baseline;
+        settingsChangedPolicyBaseline = false;
+      }
       // Each successful receipt advances the reviewed baseline for the next phase.
       invoked = true;
       failureOutcome = ConfigurationStepOutcome::ExecutionFailed;
       auto phaseResult = prepared.write(baseline);
       const bool failed = phaseResult.failed();
+      if (phaseResult.observedOverlayPolicy)
+        settingsChangedPolicyBaseline = false;
+      else if (std::holds_alternative<ConfigurationSettingsPhase>(prepared.phase) && phaseResult.anyWriteConfirmed())
+        settingsChangedPolicyBaseline = true;
       if (observe) projectPhase(baseline, prepared.phase, phaseResult);
       mergeConfigurationResult(result, std::move(phaseResult));
       if (observe) {
@@ -212,46 +240,40 @@ ConfigurationApplyResult executeConfigurationPlan(const ConfigurationPlan& plan,
         break;
       }
     }
-    if (!result.failed()) {
+    const bool verifyFinal = !result.failed();
+    const bool verifyCompletedStorage = result.failed() && plan.maintenance.storageVolume && succeeded(result, ConfigurationOperationKind::OverlayStorage);
+    if (verifyFinal || verifyCompletedStorage) {
       failureOutcome = ConfigurationStepOutcome::VerificationFailed;
-      if (publishedAfterExecution) {
-        auto observed = publishedAfterExecution();
-        if (observe) baseline = std::move(observed.policy);
-        if (!plan.maintenance.empty() || observed.maintenance) result.observedOverlayMaintenance = std::move(observed.maintenance);
-      }
-      if (observe) {
-        result.observedOverlayPolicy = baseline;
-        verifyTarget(plan, baseline);
-      }
-      verifyStorageTarget(plan, result.observedOverlayMaintenance);
+      auto finalState = readPublished(verifyCompletedStorage || !plan.maintenance.empty());
+      if (observe) result.observedOverlayPolicy = finalState.policy;
+      const bool maintenancePublished = finalState.maintenance.has_value();
+      if (maintenancePublished) result.observedOverlayMaintenance = std::move(finalState).takeMaintenance();
+      if (verifyFinal && observe) verifyTarget(plan, *result.observedOverlayPolicy);
+      // A command receipt survives a missing final observation. Only the final
+      // publication can independently verify the configured storage location.
+      verifyStorageTarget(plan, maintenancePublished ? &*result.observedOverlayMaintenance : nullptr);
     }
   } catch (const std::exception& error) {
-    auto effect = invoked ? WriteEffect::Uncertain : WriteEffect::None;
+    auto effect = failureOutcome == ConfigurationStepOutcome::ExecutionFailed ? WriteEffect::Uncertain : WriteEffect::None;
     if (const auto* operation = dynamic_cast<const OperationError*>(&error)) effect = operation->writeEffect();
     ConfigurationStepResult failure{error.what(), failureOutcome, effect};
     if (const auto* validation = dynamic_cast<const MaintenanceValidationError*>(&error)) {
       failure.description.clear();
-      failure.validationIssue = validation->issue();
-    }
-    if (const auto* configuration = dynamic_cast<const OverlayPolicyError*>(&error)) {
-      failure.policyFailure = configuration->failure();
+      failure.failure = MaintenanceStepFailure{validation->issue(), operationFailure(*validation)};
+    } else if (const auto* configuration = dynamic_cast<const OverlayPolicyError*>(&error)) {
+      failure.failure = configuration->failure();
     }
     recordConfigurationStep(result, std::move(failure));
     logConfigurationException("execute", std::current_exception(), result);
   } catch (...) {
-    const auto message = ApplicationText::tr(": unknown error").toStdString();
-    recordConfigurationStep(result, {message, failureOutcome, invoked ? WriteEffect::Uncertain : WriteEffect::None});
+    const auto effect = failureOutcome == ConfigurationStepOutcome::ExecutionFailed ? WriteEffect::Uncertain : WriteEffect::None;
+    ConfigurationStepResult failure{"The operation failed with an unknown error.", failureOutcome, effect};
+    failure.message = ConfigurationStepMessage{.kind = ConfigurationStepTextKind::UnknownError};
+    recordConfigurationStep(result, std::move(failure));
     logConfigurationException("execute", std::current_exception(), result);
   }
-  if (observe && result.observedOverlayPolicy && result.observedOverlayMaintenance) {
-    const auto& policy = *result.observedOverlayPolicy;
-    auto& maintenance = *result.observedOverlayMaintenance;
-    maintenance.filterEnabled = policy.current.filterEnabled.value;
-    maintenance.currentOverlayType = policy.current.overlayType.value;
-    maintenance.nextOverlayType = policy.next.overlayType.value;
-    maintenance.currentFlags = policy.current.flags.status == PolicyObservationStatus::Available ? policy.current.flags.value : std::nullopt;
-    maintenance.nextFlags = policy.next.flags.status == PolicyObservationStatus::Available ? policy.next.flags.value : std::nullopt;
-  }
+  if (!invoked && !result.observedOverlayMaintenance) result.observedOverlayMaintenance = std::move(published).takeMaintenance();
+  if (result.observedOverlayPolicy && result.observedOverlayMaintenance) result.observedOverlayMaintenance->policy = *result.observedOverlayPolicy;
   completeConfigurationResult(result, plan);
   return result;
 }

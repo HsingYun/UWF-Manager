@@ -2,10 +2,10 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
-#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <variant>
 
 #include "application/configuration/editing/EditorUpdate.h"
 #include "application/overlay/contracts/OverlayMaintenance.h"
@@ -14,58 +14,54 @@ namespace uwf::app {
 class OverlayMaintenanceEditor final : public QObject {
   Q_OBJECT
  public:
-  enum class Issue {
-    None,
+  // Editor/session-specific restrictions not represented by MaintenanceValidationIssue.
+  enum class EditIssue {
     DraftChanged,
-    Busy,
     AdministratorRequired,
     SnapshotRequired,
     WritesBlocked,
     FullCommitStarted,
-    FullCommitUnsupported,
     ProtectionUnknown,
-    FullCommitRequiresRom,
-    FullCommitRequiresRestart,
     CommitStateUnknown,
-    StorageUnsupported,
-    FilterUnknown,
-    StorageRequiresFilterDisabled,
-    StorageRequiresRestart,
-    HormUnknown,
-    StorageInventoryUnavailable,
+    NoEligibleStorageVolume,
     HormRequiresRestart,
-    BulkProtectionUnsupported,
     BulkProtectionRequiresRestart,
     ConfigurationNotPersistent,
-    StorageVolumeUnavailable,
-    HormRequirement
+    ConfigurationPersistenceUnverifiable
   };
   struct Restriction {
-    Issue issue = Issue::None;
-    HormIssue horm = HormIssue::None;
-    Restriction(Issue value = Issue::None, HormIssue requirement = HormIssue::None) : issue(value), horm(requirement) {}
-    [[nodiscard]] bool empty() const { return issue == Issue::None; }
+    std::variant<std::monostate, EditIssue, MaintenancePlanIssue, HormIssue> reason{};
+    Restriction() = default;
+    Restriction(EditIssue value) : reason(value) {}
+    Restriction(MaintenancePlanIssue value) : reason(value) {}
+    Restriction(HormIssue value) : reason(value) {}
+    Restriction(MaintenanceValidationIssue value) : reason(std::visit([](const auto issue) -> decltype(reason) { return issue; }, value)) {}
+    [[nodiscard]] bool empty() const { return std::holds_alternative<std::monostate>(reason); }
+    template <typename T>
+    [[nodiscard]] bool is(T expected) const {
+      const auto* held = std::get_if<T>(&reason);
+      return held && *held == expected;
+    }
+    bool operator==(const Restriction&) const = default;
   };
   explicit OverlayMaintenanceEditor(QObject* parent = nullptr) : QObject(parent) {}
-  // Explicit publication keeps bulk-protection effects inside the outer update.
-  class Update : public EditorUpdate<OverlayMaintenanceEditor> {
-   public:
-    explicit Update(OverlayMaintenanceEditor& editor);
-    Update(Update&& other) noexcept = default;
-    Update(const Update&) = delete;
-    Update& operator=(const Update&) = delete;
-    [[nodiscard]] bool publishSnapshot(const std::function<bool()>& continuePublishing = {});
-  };
-  [[nodiscard]] Update beginUpdate() { return Update(*this); }
+  using Update = EditorUpdate<OverlayMaintenanceEditor>;
+  [[nodiscard]] Update beginUpdate();
   [[nodiscard]] static std::shared_ptr<OverlayMaintenanceEditor> editDraft(std::shared_ptr<OverlayMaintenanceEditor> source);
-  [[nodiscard]] const OverlayMaintenanceSnapshot& snapshot() const { return m_observation->snapshot; }
-  [[nodiscard]] bool busy() const { return m_observation->busy; }
-  [[nodiscard]] bool hasSnapshot() const { return m_observation->hasSnapshot; }
+  [[nodiscard]] const OverlayMaintenanceSnapshot& snapshot() const {
+    static const OverlayMaintenanceSnapshot kEmpty{};
+    return m_observation->snapshot ? *m_observation->snapshot : kEmpty;
+  }
+  [[nodiscard]] bool hasSnapshot() const { return m_observation->snapshot.has_value(); }
+  [[nodiscard]] bool observationFailed() const {
+    return hasSnapshot() && (!snapshot().readError.isEmpty() ||
+                             (!snapshot().policy.current.filterEnabled.observedValue().has_value() && !snapshot().runtime.hormEnabled.has_value()));
+  }
   [[nodiscard]] const OverlayMaintenanceChanges& draft() const { return m_draft; }
   [[nodiscard]] bool restartRequired() const { return m_observation->restartRequired; }
   [[nodiscard]] bool swapRestartRequired() const;
   [[nodiscard]] bool currentRomLoaded() const;
-  [[nodiscard]] bool hormActive() const { return snapshot().hormEnabled == true; }
+  [[nodiscard]] bool hormActive() const { return snapshot().runtime.hormEnabled == true; }
   [[nodiscard]] bool draftEdited() const;
   [[nodiscard]] bool draftConflicted() const;
   [[nodiscard]] Restriction draftCommitRestriction() const;
@@ -73,10 +69,14 @@ class OverlayMaintenanceEditor final : public QObject {
   bool commitDraft();
   [[nodiscard]] Restriction fullCommitRestriction() const;
   [[nodiscard]] Restriction storageRestriction() const;
+  struct HormEvaluation {
+    HormEligibility eligibility;
+    Restriction restriction;
+  };
+  [[nodiscard]] HormEvaluation evaluateHorm(bool enabled) const;
   [[nodiscard]] Restriction hormRestriction(bool enabled) const;
   [[nodiscard]] Restriction allVolumesProtectionRestriction(bool enabled) const;
   [[nodiscard]] HormEligibility hormEligibility(bool enabled) const;
-  [[nodiscard]] bool hormRestrictionCoveredByChecklist() const;
   [[nodiscard]] bool canFullCommit() const { return fullCommitRestriction().empty(); }
   [[nodiscard]] bool canCreateSwap() const { return storageRestriction().empty(); }
   [[nodiscard]] bool canSetHorm(bool enabled) const { return hormRestriction(enabled).empty(); }
@@ -84,38 +84,26 @@ class OverlayMaintenanceEditor final : public QObject {
   bool stageFullCommit();
   bool unstageFullCommit();
   bool stageStorageLocation(const QString& volume);
+  bool unstageStorageLocation();
   bool stageHorm(bool enabled);
+  bool unstageHorm();
   bool stageAllVolumesProtection(bool enabled);
   void discardDraft();
   void replaceDraft(const OverlayMaintenanceChanges& draft);
   void reconcileAppliedDraft(const OverlayMaintenanceChanges& confirmed, const OverlayMaintenanceSnapshot& observed);
-  [[nodiscard]] std::optional<std::uint64_t> beginObservation();
-  void finishObservation(std::uint64_t generation, OverlayMaintenanceSnapshot observed);
-  class BatchUpdate {
-   public:
-    explicit BatchUpdate(OverlayMaintenanceEditor& editor);
-    BatchUpdate(BatchUpdate&& other) noexcept;
-    BatchUpdate(const BatchUpdate&) = delete;
-    BatchUpdate& operator=(const BatchUpdate&) = delete;
-    ~BatchUpdate();
-
-   private:
-    QPointer<OverlayMaintenanceEditor> m_editor;
-  };
+  void applySnapshot(OverlayMaintenanceSnapshot observed, const std::function<void()>& afterInstall = {});
+  using BatchUpdate = BatchGuard<OverlayMaintenanceEditor>;
   [[nodiscard]] BatchUpdate beginBatch() { return BatchUpdate(*this); }
  signals:
   void stateChanged();
-  void busyChanged();
   void pendingChanged();
   // Semantic target changes are immediate, also inside notification batches.
   void bulkProtectionChanged(bool resetOverrides);
-  void refreshFinished(bool succeeded);
+  void receiptApplied();
 
  private:
   struct Observation {
-    OverlayMaintenanceSnapshot snapshot;
-    bool hasSnapshot = false;
-    bool busy = false;
+    std::optional<OverlayMaintenanceSnapshot> snapshot;
     bool elevated = false;
     bool writesBlocked = false;
     bool restartRequired = false;
@@ -126,18 +114,16 @@ class OverlayMaintenanceEditor final : public QObject {
   void rebaseDraft();
   [[nodiscard]] Restriction commonRestriction() const;
   [[nodiscard]] bool storageVolumeEligible(const QString& volume) const;
-  [[nodiscard]] static bool storageMatches(const OverlayMaintenanceSnapshot& observed, const QString& volume);
   void adoptObservation(OverlayMaintenanceSnapshot observed, bool reconcileFullCommit);
-  void publishDraft(const OverlayMaintenanceChanges& before);
-  void setBusy(bool busy);
+  void publishDraft(const OverlayMaintenanceChanges& before, bool observedScope = false);
   void notifyDraftChanged();
+  friend class BatchGuard<OverlayMaintenanceEditor>;
+  void beginBatchScope() { m_batch.begin(); }
   void finishBatch();
   std::shared_ptr<Observation> m_observation = std::make_shared<Observation>();
   std::shared_ptr<OverlayMaintenanceEditor> m_source;
   OverlayMaintenanceChanges m_origin;
   OverlayMaintenanceChanges m_draft;
-  std::uint64_t m_observationGeneration = 0;
-  int m_batchDepth = 0;
-  bool m_batchChanged = false;
+  BatchState m_batch;
 };
 }  // namespace uwf::app

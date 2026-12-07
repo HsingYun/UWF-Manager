@@ -7,14 +7,14 @@
 
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
+#include "presentation/platform/TrayController.h"
 #include "presentation/views/overlay/coordination/OverlayHub.h"
-#include "presentation/views/overlay/coordination/OverlayHubFactory.h"
-#include "presentation/views/shell/TrayController.h"
 
 namespace uwf::ui {
 
-OverlayPresentationController::OverlayPresentationController(std::shared_ptr<presentation::OverlayViewModel> viewModel, TrayController& tray, QObject* parent)
-    : QObject(parent), m_tray(tray), m_hub(createDefaultOverlayHub()), m_viewModel(std::move(viewModel)) {
+OverlayPresentationController::OverlayPresentationController(std::shared_ptr<presentation::OverlayViewModel> viewModel, TrayController& tray,
+                                                             std::unique_ptr<OverlayHub> hub, QObject* parent)
+    : QObject(parent), m_tray(tray), m_hub(std::move(hub)), m_viewModel(std::move(viewModel)) {
   connect(m_hub.get(), &OverlayHub::showMainWindowRequested, this, &OverlayPresentationController::activateMainWindowRequested);
   connect(m_hub.get(), &OverlayHub::safeShutdownRequested, this, &OverlayPresentationController::safeShutdownRequested);
   connect(m_hub.get(), &OverlayHub::safeRestartRequested, this, &OverlayPresentationController::safeRestartRequested);
@@ -62,6 +62,7 @@ void OverlayPresentationController::refreshActionIcon() {
 }
 
 void OverlayPresentationController::refreshUsage() { m_viewModel->refreshUsage(); }
+void OverlayPresentationController::requestFreshUsage() { m_viewModel->requestFreshUsage(); }
 
 void OverlayPresentationController::publishUsageState(const app::OverlayUsageState& state) {
   m_hub->applyUsageState(state);

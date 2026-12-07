@@ -5,19 +5,25 @@
 #include <windows.h>
 
 #include <array>
-#include <memory>
 
+#include "domain/uwf/contracts/Backend.h"
 #include "foundation/text/StringUtil.h"
 #include "infrastructure/uwf/errors/WindowsUwfError.h"
+#include "infrastructure/windows/resources/UniqueHandle.h"
 #include "infrastructure/windows/text/UnicodeConversion.h"
 
 namespace uwf::windows {
 namespace {
 constexpr std::size_t maximumPathUnits = 32768;
-bool isAsciiAlpha(const char value) { return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z'); }
+bool isVolumeGuidPrefix(const std::string_view lower) noexcept { return lower.starts_with(R"(\\?\volume{)") || lower.starts_with(R"(\\.\volume{)"); }
+std::string canonicalVolumeGuidPrefix(std::string operand) {
+  if (operand.size() >= 4 && operand[0] == '\\' && operand[1] == '\\' && operand[2] == '.' && operand[3] == '\\') operand[2] = '?';
+  return operand;
+}
 std::optional<std::string> volumeIdentity(const std::string& operand) {
-  if (const auto identity = compat::parseVolumeId(operand)) return identity;
-  if (toLowerAscii(operand).starts_with(R"(\\?\volume{)") && operand.ends_with('}')) return compat::parseVolumeId(operand + '\\');
+  const auto normalized = canonicalVolumeGuidPrefix(operand);
+  if (const auto identity = compat::parseVolumeId(normalized)) return identity;
+  if (isVolumeGuidPrefix(toLowerAscii(normalized)) && normalized.ends_with('}')) return compat::parseVolumeId(normalized + '\\');
   return std::nullopt;
 }
 [[noreturn]] void invalid(const char* message) { throw compat::Error({compat::ErrorKind::InvalidArgument, compat::Effect::None, message, {}}); }
@@ -38,9 +44,9 @@ std::wstring checkedPath(const std::string& operand) {
 }
 std::string driveRoot(std::string operand) {
   if (operand.starts_with(R"(\\?\)") || operand.starts_with(R"(\\.\)")) operand.erase(0, 4);
-  if (operand.size() == 1 && isAsciiAlpha(operand[0])) operand += ':';
+  if (operand.size() == 1 && isAsciiLetter(operand[0])) operand += ':';
   if (operand.size() == 3 && operand.back() == '\\') operand.pop_back();
-  if (operand.size() != 2 || !isAsciiAlpha(operand[0]) || operand[1] != ':') return {};
+  if (operand.size() != 2 || !isAsciiLetter(operand[0]) || operand[1] != ':') return {};
   return toUpperAscii(operand);
 }
 std::string mountedVolume(const std::wstring& root) {
@@ -61,20 +67,23 @@ std::string deviceVolume(const std::string& operand) {
   auto requested = checkedPath(operand);
   if (!requested.empty() && requested.back() == L'\\') requested.pop_back();
   std::array<wchar_t, MAX_PATH + 1> volume{};
-  const auto handle = FindFirstVolumeW(volume.data(), static_cast<DWORD>(volume.size()));
-  if (handle == INVALID_HANDLE_VALUE) failWindows(GetLastError(), "Enumerate volume identities");
-  const std::unique_ptr<void, decltype(&FindVolumeClose)> enumeration(handle, &FindVolumeClose);
+  const UniqueVolumeFindHandle enumeration(FindFirstVolumeW(volume.data(), static_cast<DWORD>(volume.size())));
+  if (!enumeration.valid()) failWindows(GetLastError(), "Enumerate volume identities");
+  std::wstring devices(maximumPathUnits, L'\0');
   do {
     const auto identity = compat::parseVolumeId(wideToUtf8(volume.data()));
     if (!identity) protocol("Windows volume enumeration returned an invalid identity");
     auto name = utf8ToWide(compat::volumePath(*identity));
     name = name.substr(4, name.size() - 5);
-    std::array<wchar_t, maximumPathUnits> devices{};
     const auto length = QueryDosDeviceW(name.c_str(), devices.data(), static_cast<DWORD>(devices.size()));
-    if (!length) failWindows(GetLastError(), "Resolve volume device path");
+    if (!length) {
+      const DWORD queryError = GetLastError();
+      if (queryError == ERROR_FILE_NOT_FOUND || queryError == ERROR_PATH_NOT_FOUND || queryError == ERROR_DEV_NOT_EXIST) continue;
+      failWindows(queryError, "Resolve volume device path");
+    }
     // QueryDosDevice can include previous mappings; only the first is current.
     if (CompareStringOrdinal(requested.c_str(), -1, devices.data(), -1, TRUE) == CSTR_EQUAL) return *identity;
-  } while (FindNextVolumeW(handle, volume.data(), static_cast<DWORD>(volume.size())));
+  } while (FindNextVolumeW(enumeration.get(), volume.data(), static_cast<DWORD>(volume.size())));
   const auto error = GetLastError();
   if (error != ERROR_NO_MORE_FILES) failWindows(error, "Enumerate volume identities");
   throw compat::Error({compat::ErrorKind::NotFound, compat::Effect::None, "The device path does not identify a mounted local volume", {}});
@@ -95,7 +104,7 @@ app::ConsoleFileTarget WindowsConsoleEnvironment::resolveFile(const std::string&
   // exclusion target into a different, whole-volume exclusion pattern.
   if (!driveRoot(operand).empty() || volumeIdentity(operand)) return {resolveVolume(operand).id, operand.ends_with('\\') ? "\\" : ""};
   const auto lower = toLowerAscii(operand);
-  if (lower.starts_with(R"(\\?\volume{)")) {
+  if (isVolumeGuidPrefix(lower)) {
     const auto end = operand.find('}');
     if (end == std::string::npos || end + 1 == operand.size() || operand[end + 1] != '\\') invalid("Invalid volume GUID file path");
     const auto volume = resolveVolume(operand.substr(0, end + 2));
@@ -111,7 +120,7 @@ app::ConsoleFileTarget WindowsConsoleEnvironment::resolveFile(const std::string&
   // descendant mount points; do not expand against the working directory.
   auto body = operand;
   if (body.starts_with(R"(\\?\)") || body.starts_with(R"(\\.\)")) body.erase(0, 4);
-  if (body.size() < 3 || !isAsciiAlpha(body[0]) || body[1] != ':' || body[2] != '\\') invalid("Expected an absolute local file path");
+  if (body.size() < 3 || !isAsciiLetter(body[0]) || body[1] != ':' || body[2] != '\\') invalid("Expected an absolute local file path");
   return {resolveVolume(body.substr(0, 2)).id, body.substr(2)};
 }
 }  // namespace uwf::windows

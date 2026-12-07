@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 #include "application/enhanced/contracts/EnhancedModeActions.h"
@@ -25,7 +26,8 @@ class EnhancedModeViewModel final : public QObject {
     FeedbackTone tone = FeedbackTone::Neutral;
   };
   struct StatusText {
-    QString label, action, actionIcon, service, staging, stagingDescription, account, startup, agent, issues, issueHeading, icon, details;
+    QString label, action, actionIcon, service, staging, stagingDescription, serviceName, account, startup, executablePath, agent, issues, issueHeading, icon,
+        details;
     FeedbackTone statusTone = FeedbackTone::Neutral;
     FeedbackTone issueTone = FeedbackTone::Neutral;
     bool primaryAction = true;
@@ -35,8 +37,9 @@ class EnhancedModeViewModel final : public QObject {
     bool showFallbackCommitHint = false;
   };
 
-  explicit EnhancedModeViewModel(app::EnhancedModeActions& actions);
-  [[nodiscard]] bool busy() const { return m_manager.operationInProgress(); }
+  explicit EnhancedModeViewModel(std::shared_ptr<app::EnhancedModeActions> actions);
+  [[nodiscard]] bool busy() const { return m_pendingStatusRead.has_value() || m_manager->operationInProgress(); }
+  [[nodiscard]] bool operationInProgress() const { return m_manager->operationInProgress(); }
   [[nodiscard]] const std::optional<app::EnhancedModeStatus>& status() const { return m_status; }
   [[nodiscard]] const std::optional<OperationFeedback>& operationFeedback() const { return m_operationFeedback; }
   [[nodiscard]] StatusText statusText() const;
@@ -53,19 +56,21 @@ class EnhancedModeViewModel final : public QObject {
   void operationStarted();
 
  private:
-  void finishOperation(const app::EnhancedModeChangeResult& result, std::exception_ptr failure);
-  bool m_removing = false;
+  void finishOperation(app::EnhancedModeAction action, const app::EnhancedModeChangeResult& result, std::exception_ptr failure);
   void updateStatus(const app::EnhancedModeStatus& status);
   void updateStatusUnavailable(const QString& detail);
   void publishStatus(std::optional<app::EnhancedModeStatus> status, QString failure, std::optional<OperationFeedback> feedback);
-  void recoverAfterOperationFailure(const QString& detail);
+  void requestStatus(QString operationFailure);
+  void statusReadFailed(std::exception_ptr failure);
   void clearOperationFeedback();
-  app::EnhancedModeActions& m_manager;
+  std::shared_ptr<app::EnhancedModeActions> m_manager;
   std::optional<app::EnhancedModeStatus> m_status;
   QString m_statusFailure;
   app::RuntimeWriteRestriction m_writeRestriction = app::RuntimeWriteRestriction::None;
-  app::AutomaticCommitSummary m_automaticCommitSummary{.unavailable = true};
+  app::AutomaticCommitSummary m_automaticCommitSummary{app::AutomaticCommitDisposition::Unavailable};
   std::optional<OperationFeedback> m_operationFeedback;
+  // An ordinary read has an empty message. Recovery keeps the failed operation visible with the new status.
+  std::optional<QString> m_pendingStatusRead;
   std::uint64_t m_revision = 0;
 };
 }  // namespace uwf::presentation

@@ -9,9 +9,9 @@
 
 #include "presentation/controls/feedback/BusyIndicator.h"
 #include "presentation/controls/layout/FlexibleColumnLayout.h"
+#include "presentation/controls/layout/VerticalScrollArea.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/controls/layout/VerticalScrollArea.h"
 
 namespace uwf::ui {
 ContentState::ContentState(QWidget* parent, const ScrollMode mode)
@@ -29,7 +29,6 @@ ContentState::ContentState(QWidget* parent, const ScrollMode mode)
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     auto* scroll = new VerticalScrollArea(this);
-    scroll->setProperty("designTransparent", true);
     m_layoutHost = new QWidget(scroll);
     m_layoutHost->setLayout(m_layout);
     scroll->setWidget(m_layoutHost);
@@ -43,7 +42,7 @@ ContentState::ContentState(QWidget* parent, const ScrollMode mode)
   m_layout->setContentsMargins(24, 36, 24, 36);
   m_layout->setSpacing(0);
   m_layout->addStretch();
-  auto* symbols = new QWidget(this);
+  auto* symbols = new QWidget(m_layoutHost);
   auto* symbolLayout = new QVBoxLayout(symbols);
   symbolLayout->setContentsMargins(0, 0, 0, 16);
   symbolLayout->setSpacing(0);
@@ -98,19 +97,17 @@ void ContentState::setAction(const QString& text, const QIcon& icon) {
   m_action->setVisible(!text.isEmpty());
 }
 void ContentState::setDetails(QWidget* details) {
-  if (m_details == details) return;
-  if (m_detailsRow) {
-    m_layout->removeWidget(m_detailsRow);
-    m_detailsRow->hide();
-    m_detailsRow->deleteLater();
-    m_detailsRow = nullptr;
-  }
+  if (m_details == details && (details != nullptr || !m_detailsRow)) return;
+  const QPointer self(this);
+  const QPointer previousRow(m_detailsRow);
   m_details = details;
+  m_detailsRow = nullptr;
+  // Adopt the new details first so a descendant of the retired row survives replacement.
   if (details) {
     details->setContentsMargins(0, 24, 0, 0);
     details->setMaximumWidth(460);
-    m_detailsRow = new QWidget(m_layoutHost);
-    auto* row = new QHBoxLayout(m_detailsRow);
+    auto* detailsRow = new QWidget(m_layoutHost);
+    auto* row = new QHBoxLayout(detailsRow);
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(0);
     row->addStretch();
@@ -118,7 +115,14 @@ void ContentState::setDetails(QWidget* details) {
     // Keeping the minimum width free lets the scroll host shrink and remeasure wrapping.
     row->addWidget(details, 1);
     row->addStretch();
-    m_layout->insertWidget(m_layout->count() - 1, m_detailsRow);
+    m_detailsRow = detailsRow;
+    m_layout->insertWidget(m_layout->count() - 1, detailsRow);
+    if (!self) return;
+  }
+  if (previousRow && previousRow != m_detailsRow) {
+    m_layout->removeWidget(previousRow);
+    previousRow->hide();
+    if (self && previousRow && previousRow != m_detailsRow) previousRow->deleteLater();
   }
 }
 bool ContentState::hasHeightForWidth() const { return m_scrollMode == ScrollMode::HostManaged; }

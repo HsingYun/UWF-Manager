@@ -9,6 +9,8 @@
 #include <QScrollBar>
 #include <algorithm>
 
+#include "presentation/design/theme/DesignProperties.h"
+
 namespace uwf::ui {
 
 VerticalScrollArea::VerticalScrollArea(QWidget* parent) : QScrollArea(parent) {
@@ -17,8 +19,7 @@ VerticalScrollArea::VerticalScrollArea(QWidget* parent) : QScrollArea(parent) {
   // minimumSizeHint reports width requirements without transient horizontal scrollbars.
   setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
-  setStyleSheet("QScrollArea { background: transparent; border: none; }");
-  viewport()->setAutoFillBackground(false);
+  setTransparentSurface(this, true);
 }
 
 void VerticalScrollArea::setWidget(QWidget* content) {
@@ -30,7 +31,10 @@ void VerticalScrollArea::setWidget(QWidget* content) {
 
 QSize VerticalScrollArea::minimumSizeHint() const {
   QSize size = QScrollArea::minimumSizeHint();
-  if (widget()) size.setWidth(widget()->minimumSizeHint().width() + verticalScrollBar()->sizeHint().width() + 2 * frameWidth());
+  if (widget()) {
+    const int contentMin = std::max(widget()->minimumWidth(), widget()->minimumSizeHint().width());
+    size.setWidth(contentMin + verticalScrollBar()->sizeHint().width() + 2 * frameWidth());
+  }
   return size;
 }
 
@@ -71,8 +75,13 @@ void VerticalScrollArea::updateScrollPolicy() {
   // content shrinks, even though the complete viewport would fit it.
   const auto* layout = widget()->layout();
   const bool wraps = layout ? layout->hasHeightForWidth() : widget()->sizePolicy().hasHeightForWidth();
-  const bool fits = wraps && std::max(widget()->minimumHeight(), widget()->heightForWidth(available.width())) <= available.height();
+  const int minWidth = std::max(widget()->minimumWidth(), widget()->minimumSizeHint().width());
+  const int maxWidth = widget()->maximumWidth();
+  const int clampedWidth = std::min(std::max(available.width(), minWidth), maxWidth);
+  const bool fits = wraps && std::max(widget()->minimumHeight(), widget()->heightForWidth(clampedWidth)) <= available.height();
   setVerticalScrollBarPolicy(fits ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
 }
 
 }  // namespace uwf::ui
+
+#include "moc_VerticalScrollArea.cpp"

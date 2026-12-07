@@ -1,29 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
-#include "presentation/appearance/WindowAppearance.h"
+#include "presentation/platform/WindowAppearance.h"
 
 #include <dwmapi.h>
 #include <windows.h>
 
-#include <QAbstractButton>
-#include <QAbstractItemView>
 #include <QAbstractNativeEventFilter>
 #include <QApplication>
 #include <QCursor>
 #include <QEvent>
-#include <QLayout>
 #include <QPointer>
-#include <QScopeGuard>
 #include <QSettings>
 #include <QTimer>
 #include <QWidget>
 #include <QWindow>
 #include <algorithm>
 
-#include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
-#include "presentation/controls/navigation/CommandMenu.h"
-#include "presentation/controls/pagination/PagedWindowLayout.h"
+#include "presentation/design/theme/DesignProperties.h"
+#include "presentation/design/theme/DesignSystem.h"
+#include "presentation/platform/WindowAppearanceCommon.h"
 
 namespace uwf::ui {
 namespace {
@@ -69,7 +64,7 @@ class BackdropEvents final : public QObject, public QAbstractNativeEventFilter {
     if (object != m_window) return QObject::eventFilter(object, event);
     switch (event->type()) {
       case QEvent::WinIdChange:
-        m_window->setProperty("systemBackdropConfiguredType", 0);
+        setSystemBackdropConfiguredType(m_window, 0);
         [[fallthrough]];
       case QEvent::Show:
         if (auto* nativeWindow = m_window->windowHandle(); nativeWindow != m_nativeWindow) {
@@ -79,22 +74,24 @@ class BackdropEvents final : public QObject, public QAbstractNativeEventFilter {
         }
         // Prepare the redirected surface before the first visible frame.
         // DWM handles active/inactive material transitions itself.
-        refreshWindowBackdrop(m_window);
+        if (m_window->isVisible() && !systemBackdropConfiguredType(m_window)) refreshWindowBackdrop(m_window);
         break;
       default:
         break;
     }
     return QObject::eventFilter(object, event);
   }
-  bool nativeEventFilter(const QByteArray&, void* message, qintptr* result) override {
+  bool nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) override {
     if (!m_window || !message) return false;
+    if (eventType != "windows_generic_MSG" && eventType != "windows_dispatcher_MSG") return false;
     const auto* native = static_cast<const MSG*>(message);
     if (native->message == WM_NCACTIVATE && native->hwnd == reinterpret_cast<HWND>(m_window->effectiveWinId())) {
       // Qt 6.12 consumes WM_NCACTIVATE for frameless windows without notifying
       // DefWindowProc. DWM then keeps Mica's inactive, solid fallback even when
       // the HWND has keyboard focus. Forward activation with -1 to suppress
       // native frame repaint while preserving the system material's state.
-      *result = DefWindowProcW(native->hwnd, WM_NCACTIVATE, native->wParam, -1);
+      const auto handled = DefWindowProcW(native->hwnd, WM_NCACTIVATE, native->wParam, -1);
+      if (result) *result = handled;
       return true;
     }
     if (native->message != WM_SETTINGCHANGE && native->message != WM_THEMECHANGED && native->message != WM_DWMCOMPOSITIONCHANGED &&
@@ -103,7 +100,7 @@ class BackdropEvents final : public QObject, public QAbstractNativeEventFilter {
     // Native filters also run during CreateWindowEx, before Qt assigns its HWND.
     // effectiveWinId never creates a window or re-enters platform initialization.
     if (native->hwnd != reinterpret_cast<HWND>(m_window->effectiveWinId())) return false;
-    if (native->message == WM_DWMCOMPOSITIONCHANGED) m_window->setProperty("systemBackdropConfiguredType", 0);
+    if (native->message == WM_DWMCOMPOSITIONCHANGED) setSystemBackdropConfiguredType(m_window, 0);
     scheduleRefresh();
     return false;
   }
@@ -132,7 +129,7 @@ COLORREF nativeColor(const QColor& color) { return RGB(color.red(), color.green(
 
 }  // namespace
 
-void applyWindowAppearance(QWidget* window, const Sem caption) {
+void applyWindowAppearance(QWidget* window, const design::Color caption) {
   if (!window->testAttribute(Qt::WA_WState_Created)) return;
   const auto handle = reinterpret_cast<HWND>(window->winId());
   if (window->windowFlags().testFlag(Qt::FramelessWindowHint)) {
@@ -142,7 +139,7 @@ void applyWindowAppearance(QWidget* window, const Sem caption) {
     const auto style = GetWindowLongPtrW(handle, GWL_STYLE);
     const bool resizable = window->minimumWidth() < window->maximumWidth() || window->minimumHeight() < window->maximumHeight();
     auto updated = resizable ? style | WS_THICKFRAME : style & ~WS_THICKFRAME;
-    if (window->property("nativeCaptionCommands").toBool()) {
+    if (detail::isNativeCaptionCommandsEnabled(window)) {
       // Snap Layouts requires a system-menu-capable HWND. Keep its sizing and
       // minimize/maximize styles, but suppress the native caption so DWM does
       // not draw a second set of buttons through the custom title bar.
@@ -155,26 +152,25 @@ void applyWindowAppearance(QWidget* window, const Sem caption) {
       SetWindowPos(handle, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
   }
-  const auto& theme = ThemeManager::instance();
-  const BOOL dark = !theme.isLight();
+  const auto& design = DesignSystem::instance();
+  const BOOL dark = !design.isLight();
   // Attribute numbers also compile against SDKs predating Windows 11. Older
   // Windows versions ignore attributes they do not support.
   setAttribute(handle, kDarkModeAttribute, dark);
   setAttribute(handle, kCornerPreferenceAttribute, kRoundedCorners);
-  setAttribute(handle, kBorderColorAttribute, nativeColor(theme.color(Sem::Border)));
+  setAttribute(handle, kBorderColorAttribute, nativeColor(design.color(design::Color::Line)));
   // A fixed caption color would mask Mica in a title-height strip even when
   // the client content is transparent. Let DWM use the material there too.
-  const COLORREF captionColor = window->property("systemBackdropRequested").toBool() ? 0xFFFFFFFF : nativeColor(theme.color(caption));
+  const COLORREF captionColor = isSystemBackdropRequested(window) ? 0xFFFFFFFF : nativeColor(design.color(caption));
   setAttribute(handle, kCaptionColorAttribute, captionColor);
-  setAttribute(handle, kTextColorAttribute, nativeColor(theme.color(Sem::Fg)));
-  refreshWindowBackdrop(window);
+  setAttribute(handle, kTextColorAttribute, nativeColor(design.color(design::Color::Text)));
 }
 
-void applyWindowAppearance(QWidget* window) { applyWindowAppearance(window, Sem::Surface); }
+void applyWindowAppearance(QWidget* window) { applyWindowAppearance(window, design::Color::Surface); }
 
 void prepareWindowBackdrop(QWidget* window) {
-  if (window->property("systemBackdropRequested").toBool()) return;
-  window->setProperty("systemBackdropRequested", true);
+  if (isSystemBackdropRequested(window)) return;
+  setSystemBackdropRequested(window, true);
   // Keep an alpha backing store, but present it through the ordinary DWM
   // redirection surface (see refreshWindowBackdrop), never a layered window.
   window->setAttribute(Qt::WA_TranslucentBackground);
@@ -183,20 +179,20 @@ void prepareWindowBackdrop(QWidget* window) {
 }
 
 void refreshWindowBackdrop(QWidget* window) {
-  if (!window->property("systemBackdropRequested").toBool() || !window->testAttribute(Qt::WA_WState_Created)) return;
+  if (!isSystemBackdropRequested(window) || !window->testAttribute(Qt::WA_WState_Created)) return;
   const auto handle = reinterpret_cast<HWND>(window->effectiveWinId());
   if (!handle) return;
-  const BOOL dark = !ThemeManager::instance().isLight();
+  const BOOL dark = !DesignSystem::instance().isLight();
   setAttribute(handle, kDarkModeAttribute, dark);
-  const bool permitted = materialAllowed() && !window->property("systemBackdropForceSolid").toBool();
+  const bool permitted = materialAllowed() && !isSystemBackdropForceSolid(window);
   const int material = permitted ? kMicaBackdrop : kNoBackdrop;
-  const bool materialChanged = window->property("systemBackdropConfiguredType").toInt() != material;
-  const bool previouslyActive = window->property("systemBackdropActive").toBool();
+  const bool materialChanged = systemBackdropConfiguredType(window) != material;
+  const bool previouslyActive = isSystemBackdropActive(window);
   bool active = previouslyActive;
   if (materialChanged) {
     const bool supported = SUCCEEDED(DwmSetWindowAttribute(handle, kSystemBackdropAttribute, &material, sizeof(material)));
     active = permitted && supported;
-    window->setProperty("systemBackdropConfiguredType", material);
+    setSystemBackdropConfiguredType(window, material);
   }
   // Compatibility layers may report successful setters without implementing
   // the material. Keep painting solid until the requested backdrop reads back.
@@ -224,98 +220,73 @@ void refreshWindowBackdrop(QWidget* window) {
   const BOOL useAlpha = composited;
   setAttribute(handle, kRedirectionBitmapAlphaAttribute, useAlpha);
   if (previouslyActive != composited) {
-    window->setProperty("systemBackdropActive", composited);
+    setSystemBackdropActive(window, composited);
     window->update();
   }
 }
 
-void startWindowDrag(QWidget* window, const QPoint& globalPosition) {
+void startWindowDrag(QWidget* window) {
+  POINT cursor;
+  if (!GetCursorPos(&cursor)) return;
   ReleaseCapture();
-  SendMessageW(reinterpret_cast<HWND>(window->winId()), WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(globalPosition.x(), globalPosition.y()));
+  SendMessageW(reinterpret_cast<HWND>(window->winId()), WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(cursor.x, cursor.y));
 }
+
 void showWindowMenu(QWidget* window, const QPoint& position) {
-  CommandMenu menu(window);
-  const QPointer<QWidget> owner(window);
-  const auto add = [&](const QString& text, const QString& icon, const UINT command, const bool enabled) {
-    auto* action = menu.addAction(ThemeManager::instance().icon(icon), text, &menu, [owner, command] {
-      if (owner)
-        QTimer::singleShot(0, owner, [owner, command] {
-          if (!owner) return;
-          switch (command) {
-            case SC_RESTORE:
-              owner->showNormal();
-              break;
-            case SC_MINIMIZE:
-              owner->showMinimized();
-              break;
-            case SC_MAXIMIZE:
-              owner->showMaximized();
-              break;
-            case SC_CLOSE:
-              owner->close();
-              break;
-            default:
-              ReleaseCapture();
-              // Enter Windows' keyboard move/resize loop after the custom menu releases its grab.
-              DefWindowProcW(reinterpret_cast<HWND>(owner->winId()), WM_SYSCOMMAND, command, 0);
-              break;
-          }
-        });
-    });
-    action->setEnabled(enabled);
-  };
-  const bool normal = !window->isMaximized() && !window->isMinimized() && !window->isFullScreen();
-  add(I18n::tr("Restore"), QStringLiteral(":/icons/restore.svg"), SC_RESTORE, !normal);
-  add(I18n::tr("Move"), QStringLiteral(":/icons/move.svg"), SC_MOVE, normal);
-  add(I18n::tr("Size"), QStringLiteral(":/icons/resize.svg"), SC_SIZE,
-      normal && (window->minimumWidth() < window->maximumWidth() || window->minimumHeight() < window->maximumHeight()));
-  add(I18n::tr("Minimize"), QStringLiteral(":/icons/minimize.svg"), SC_MINIMIZE,
-      window->windowFlags().testFlag(Qt::WindowMinimizeButtonHint) && !window->isMinimized());
-  add(I18n::tr("Maximize"), QStringLiteral(":/icons/maximize.svg"), SC_MAXIMIZE,
-      window->windowFlags().testFlag(Qt::WindowMaximizeButtonHint) && !window->isMaximized());
-  menu.addSeparator();
-  const auto* close = window->findChild<QAbstractButton*>(QStringLiteral("dialogCloseButton"));
-  add(I18n::tr("Close"), QStringLiteral(":/icons/close.svg"), SC_CLOSE, window->isEnabled() && (!close || close->isEnabled()));
-  menu.exec(position);
+  detail::presentWindowMenu(window, position, [](QWidget* target, const WindowSystemCommand command) {
+    ReleaseCapture();
+    // Enter Windows' keyboard move/resize loop after the custom menu releases its grab.
+    DefWindowProcW(reinterpret_cast<HWND>(target->winId()), WM_SYSCOMMAND, command == WindowSystemCommand::Move ? SC_MOVE : SC_SIZE, 0);
+  });
 }
+
 bool handleWindowMenu(QWidget* window, void* message, qintptr* result) {
+  if (!message) return false;
   const auto* native = static_cast<const MSG*>(message);
   if ((native->message == WM_NCRBUTTONUP && (native->wParam == HTCAPTION || native->wParam == HTSYSMENU)) ||
       (native->message == WM_SYSCOMMAND && (native->wParam & 0xfff0) == SC_KEYMENU && native->lParam == VK_SPACE)) {
     const auto position = QCursor::pos();
-    QTimer::singleShot(0, window, [window, position] { showWindowMenu(window, position); });
-    *result = 0;
+    const QPointer<QWidget> target(window);
+    QTimer::singleShot(0, window, [target, position] {
+      if (target) showWindowMenu(target, position);
+    });
+    if (result) *result = 0;
     return true;
   }
   return false;
 }
 
 bool handleWindowResize(QWidget* window, void* message, qintptr* result) {
+  if (!message) return false;
   const auto* native = static_cast<const MSG*>(message);
-  auto& layout = PagedWindowLayout::forWindow(window);
-  if (native->message == WM_EXITSIZEMOVE) layout.endNativeResize();
-  if (native->message == WM_SIZING && !window->isMaximized() && !window->isFullScreen()) {
-    if (layout.hasPageHeightConstraint()) {
-      auto* requested = reinterpret_cast<RECT*>(native->lParam);
-      RECT outer{}, client{};
-      if (GetWindowRect(native->hwnd, &outer) && GetClientRect(native->hwnd, &client)) {
-        const auto scale = window->devicePixelRatioF();
-        const int frame = (outer.bottom - outer.top) - (client.bottom - client.top);
-        const int height = qRound((requested->bottom - requested->top - frame) / scale);
-        const int frameWidth = (outer.right - outer.left) - (client.right - client.left);
-        const int width = qRound((requested->right - requested->left - frameWidth) / scale);
-        const int edge = static_cast<int>(native->wParam);
-        const bool anchorBottom = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
-        const auto fitted = layout.constrainNativeResize(QSize(width, height), anchorBottom);
-        const int aligned = qRound(fitted.height() * scale) + frame;
-        if (edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT)
-          requested->top = requested->bottom - aligned;
-        else
-          requested->bottom = requested->top + aligned;
-        *result = TRUE;
-        return true;
+  if (native->message == WM_EXITSIZEMOVE || (native->message == WM_SIZING && !window->isMaximized() && !window->isFullScreen())) {
+    if (const auto provider = detail::windowResizeConstraintProvider()) {
+      const auto constraint = provider(window);
+      if (native->message == WM_EXITSIZEMOVE) {
+        if (constraint.endResize) constraint.endResize();
+      } else if (constraint.active && constraint.active() && constraint.constrain) {
+        auto* requested = reinterpret_cast<RECT*>(native->lParam);
+        RECT outer{}, client{};
+        if (GetWindowRect(native->hwnd, &outer) && GetClientRect(native->hwnd, &client)) {
+          const auto scale = window->devicePixelRatioF();
+          const int frame = (outer.bottom - outer.top) - (client.bottom - client.top);
+          const int height = qRound((requested->bottom - requested->top - frame) / scale);
+          const int frameWidth = (outer.right - outer.left) - (client.right - client.left);
+          const int width = qRound((requested->right - requested->left - frameWidth) / scale);
+          const int edge = static_cast<int>(native->wParam);
+          const bool anchorBottom = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
+          const auto fitted = constraint.constrain(QSize(width, height), anchorBottom);
+          const int aligned = qRound(fitted.height() * scale) + frame;
+          if (anchorBottom)
+            requested->top = requested->bottom - aligned;
+          else
+            requested->bottom = requested->top + aligned;
+          if (result) *result = TRUE;
+          return true;
+        }
       }
     }
+    return false;
   }
   if (native->message == WM_NCCALCSIZE && native->wParam && IsZoomed(native->hwnd) && !window->isFullScreen()) {
     // WS_THICKFRAME maximization includes an invisible sizing border outside
@@ -324,14 +295,14 @@ bool handleWindowResize(QWidget* window, void* message, qintptr* result) {
     MONITORINFO monitor{sizeof(MONITORINFO), {}, {}, 0};
     if (GetMonitorInfoW(MonitorFromWindow(native->hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) {
       reinterpret_cast<NCCALCSIZE_PARAMS*>(native->lParam)->rgrc[0] = monitor.rcWork;
-      *result = 0;
+      if (result) *result = 0;
       return true;
     }
   }
   if (native->message == WM_NCCALCSIZE && native->wParam && window->windowFlags().testFlag(Qt::FramelessWindowHint)) {
     // A top/left resize must repaint the client surface instead of blitting
     // the old client pixels into its new origin.
-    *result = WVR_REDRAW;
+    if (result) *result = WVR_REDRAW;
     return true;
   }
   if (native->message != WM_NCHITTEST || window->isMaximized() || window->isFullScreen()) return false;
@@ -365,7 +336,7 @@ bool handleWindowResize(QWidget* window, void* message, qintptr* result) {
                   : bottom          ? HTBOTTOM
                                     : HTCLIENT;
   if (hit == HTCLIENT) return false;
-  *result = hit;
+  if (result) *result = hit;
   return true;
 }
 

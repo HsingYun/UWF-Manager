@@ -15,9 +15,9 @@
 #include "application/configuration/contracts/ConfigurationPlan.h"
 #include "application/configuration/editing/ConfigurationEditSession.h"
 #include "application/configuration/editing/GlobalConfigurationEditor.h"
-#include "application/configuration/importing/ConfigurationImporter.h"
 #include "application/configuration/planning/ConfigurationScript.h"
 #include "application/configuration/volumes/VolumeConfigurationEditor.h"
+#include "domain/uwf/policies/UwfConstraints.h"
 
 namespace {
 using namespace uwf;
@@ -55,16 +55,18 @@ struct OverlayImportFixture {
     snapshot.current.overlay.type = snapshot.next.overlay.type = type;
     snapshot.current.filter.enabled = currentFilter;
     snapshot.runtime.hormEnabled = false;
-    snapshot.runtime.currentOverlayFlags = flags;
+    snapshot.runtime.currentOverlayFlags = uwf::core::ObservedOverlayFlags::observed(flags);
     snapshot.runtime.systemVolumeProtected = false;
     snapshot.runtime.romDisposition = 0;
     snapshot.runtime.fullCommit = false;
     policy.transportAvailable = true;
-    policy.current.filterEnabled = {app::PolicyObservationStatus::Available, currentFilter};
-    policy.current.overlayType = policy.next.overlayType = {app::PolicyObservationStatus::Available, static_cast<std::int64_t>(type)};
-    policy.current.flags = policy.next.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{flags}};
-    policy.resetPersistentState = {app::PolicyObservationStatus::Available, 0};
-    session.resetSnapshot(snapshot, policy, false);
+    policy.current.filterEnabled.setValue(currentFilter);
+    policy.current.overlayType.setValue(static_cast<std::int64_t>(type));
+    policy.next.overlayType.setValue(static_cast<std::int64_t>(type));
+    policy.current.flags.setValue(app::OverlayFlags{flags});
+    policy.next.flags.setValue(app::OverlayFlags{flags});
+    policy.resetPersistentState.setValue(0);
+    session.resetSnapshot(snapshot, policy);
   }
 };
 
@@ -83,28 +85,32 @@ struct MaintenanceImportFixture {
     snapshot.current.filter.enabled = snapshot.next.filter.enabled = filter;
     snapshot.current.overlay.type = snapshot.next.overlay.type = core::OverlayType::RAM;
     snapshot.runtime.hormEnabled = activeHorm;
-    snapshot.runtime.currentOverlayFlags = flags;
+    snapshot.runtime.currentOverlayFlags = uwf::core::ObservedOverlayFlags::observed(flags);
     snapshot.runtime.systemVolumeProtected = true;
     snapshot.runtime.romDisposition = activeHorm ? 2u : 0u;
     snapshot.runtime.fullCommit = false;
     policy.transportAvailable = true;
-    policy.current.filterEnabled = policy.next.filterEnabled = {app::PolicyObservationStatus::Available, filter};
-    policy.current.overlayType = policy.next.overlayType = {app::PolicyObservationStatus::Available, 0};
-    policy.current.flags = policy.next.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{flags}};
-    policy.resetPersistentState = {app::PolicyObservationStatus::Available, 0};
-    observed.filterEnabled = filter;
+    policy.current.filterEnabled.setValue(filter);
+    policy.next.filterEnabled.setValue(filter);
+    policy.current.overlayType.setValue(0);
+    policy.next.overlayType.setValue(0);
+    policy.current.flags.setValue(app::OverlayFlags{flags});
+    policy.next.flags.setValue(app::OverlayFlags{flags});
+    policy.resetPersistentState.setValue(0);
+    observed.policy.current.filterEnabled.setValue(filter);
     observed.systemVolumeProtected = true;
-    observed.hormEnabled = activeHorm;
-    observed.overlayCommit = false;
-    observed.currentOverlayType = observed.nextOverlayType = 0;
-    observed.currentFlags = observed.nextFlags = app::OverlayFlags{flags};
-    observed.maximumOverlaySize = snapshot.next.overlay.maximumSizeMb;
-    observed.romDisposition = activeHorm ? 2u : 0u;
-    observed.hibernationAvailable = observed.allVolumesProtected = true;
-    observed.volumesReadable = true;
-    observed.volumes = {{QString::fromLatin1(storageId), QStringLiteral("D:"), {}, 16ULL << 30, true, 0, 0}};
-    observed.hormCapability.support = observed.fullCommitCapability.support = observed.swapCapability.support = app::OverlayMaintenanceSupport::Supported;
-    session.resetSnapshot(snapshot, policy, activeHorm);
+    observed.runtime.hormEnabled = activeHorm;
+    observed.runtime.fullCommit = false;
+    observed.policy.next.overlayType.setValue(0);
+    observed.policy.current.overlayType.setValue(0);
+    observed.policy.next.flags.setValue(app::OverlayFlags{flags});
+    observed.policy.current.flags.setValue(app::OverlayFlags{flags});
+    observed.storage.maximumOverlaySize = snapshot.next.overlay.maximumSizeMb;
+    observed.runtime.romDisposition = activeHorm ? 2u : 0u;
+    observed.horm.hibernationAvailable = observed.horm.allVolumesProtected = true;
+    observed.storage.volumes = std::vector<app::OverlaySwapVolume>{{QString::fromLatin1(storageId), QStringLiteral("D:"), {}, 16ULL << 30, true, 0, 0}};
+    observed.capabilities.horm.support = observed.capabilities.fullCommit.support = observed.capabilities.swap.support = app::OverlayMaintenanceSupport::Supported;
+    session.resetSnapshot(snapshot, policy);
     session.maintenanceEditor()->setInteractionContext(true, false);
     session.maintenanceEditor()->reconcileAppliedDraft({}, observed);
   }
@@ -112,7 +118,7 @@ struct MaintenanceImportFixture {
     app::ConfigurationPlan result;
     result.snapshot = snapshot;
     result.policySnapshot = policy;
-    result.maintenanceSnapshot = observed;
+    result.setOverlayObservations(result.policySnapshot, observed);
     if (operation < 2)
       result.maintenance.hormEnabled = operation == 1;
     else if (operation == 2)
@@ -123,26 +129,16 @@ struct MaintenanceImportFixture {
   }
 };
 
-class MemoryVolumeEditor final : public app::VolumeConfigurationEditing {
- public:
-  bool protectedVolume = false;
-  QStringList added;
-  [[nodiscard]] QString volumeIdentity() const override { return QStringLiteral("11111111-1111-1111-1111-111111111111"); }
-  [[nodiscard]] QString configurationVolumeId() const override { return volumeIdentity(); }
-  [[nodiscard]] QString driveLetter() const override { return QStringLiteral("Z:"); }
-  [[nodiscard]] bool editingAllowed() const override { return true; }
-  [[nodiscard]] bool protectionEditingAllowed() const override { return true; }
-  bool importProtect(const bool value, const QString&) override {
-    const bool changed = protectedVolume != value;
-    protectedVolume = value;
-    return changed;
-  }
-  app::ExclusionImportOutcome importAddFileExclusion(const QString& path) override {
-    added.append(path);
-    return app::ExclusionImportOutcome::Applied;
-  }
-  app::ExclusionImportOutcome importRemoveFileExclusion(const QString&) override { throw std::logic_error("unexpected exclusion removal"); }
-};
+std::shared_ptr<app::VolumeConfigurationEditor> registeredVolume(app::ConfigurationEditSession& session, bool protectedVolume = false) {
+  const core::VolumeInfo info{"Z:", "Volume{11111111-1111-1111-1111-111111111111}", "NTFS", "Data", 0, 0, core::VolumeSupport::Supported};
+  auto editor = session.editVolume(info, false);
+  core::UwfSnapshot snapshot;
+  snapshot.uwfAvailable = snapshot.elevated = true;
+  snapshot.current.volumes = {{info.volumeName, info.driveLetter, protectedVolume, core::VolumeBinding::VolumeId, info.driveLetter}};
+  snapshot.next = snapshot.current;
+  editor->applySnapshot(snapshot);
+  return editor;
+}
 
 class ConfigurationImportTests final : public QObject {
   Q_OBJECT
@@ -159,9 +155,9 @@ class ConfigurationImportTests final : public QObject {
     snapshot.current.volumes.push_back({identity, "C:", true, core::VolumeBinding::DriveLetter, std::string{"C:"}});
     snapshot.next.volumes = snapshot.current.volumes;
     snapshot.runtime.hormEnabled = false;
-    snapshot.runtime.currentOverlayFlags = 0;
+    snapshot.runtime.currentOverlayFlags = uwf::core::ObservedOverlayFlags::observed(0);
     for (int index = 0; index < count; ++index) snapshot.next.fileExclusions[identity].push_back("\\Data\\saved-" + std::to_string(index) + ".bin");
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     volume->fileConflicts().setStagedEntries({{app::FileStagingKind::File, QStringLiteral("C:\\Blocked\\state.bin")}});
     std::string text;
     for (int index = 0; index < count; ++index) text += "uwfmgr file add-exclusion C:\\Data\\new-" + std::to_string(index) + ".bin\n";
@@ -218,9 +214,9 @@ class ConfigurationImportTests final : public QObject {
     QCOMPARE(duplicate.front().status, app::ImportResult::Status::Duplicate);
     QCOMPARE(fixture.session.pendingConfiguration().maintenance, requested.maintenance);
     // Import only stages intent; it cannot acknowledge a runtime transition.
-    QCOMPARE(fixture.session.maintenanceEditor()->snapshot().hormEnabled, fixture.observed.hormEnabled);
-    QCOMPARE(fixture.session.maintenanceEditor()->snapshot().overlayCommit, std::optional{false});
-    QCOMPARE(fixture.session.maintenanceEditor()->snapshot().volumes.front().nextMarker, std::optional<std::uint32_t>{0});
+    QCOMPARE(fixture.session.maintenanceEditor()->snapshot().runtime.hormEnabled, fixture.observed.runtime.hormEnabled);
+    QCOMPARE(fixture.session.maintenanceEditor()->snapshot().runtime.fullCommit, std::optional{false});
+    QCOMPARE(fixture.session.maintenanceEditor()->snapshot().storage.volumes->front().nextMarker, std::optional<std::uint32_t>{0});
   }
   void maintenanceImportHonorsTheExternalSessionWriteGate_data() { exportedMaintenanceCommandsRoundTripIntoDraftsWithoutExecution_data(); }
   void maintenanceImportHonorsTheExternalSessionWriteGate() {
@@ -249,7 +245,7 @@ class ConfigurationImportTests final : public QObject {
     QVERIFY(!pending.maintenance.fullCommit);
     QVERIFY(pending.settings.empty());
     QVERIFY(pending.overlayPolicy.empty());
-    QCOMPARE(fixture.session.maintenanceEditor()->snapshot().hormEnabled, std::optional{true});
+    QCOMPARE(fixture.session.maintenanceEditor()->snapshot().runtime.hormEnabled, std::optional{true});
   }
   void nativeMaintenanceImportDoesNotBroadenUnsupportedCliScopes() {
     MaintenanceImportFixture fixture(3);
@@ -269,8 +265,8 @@ class ConfigurationImportTests final : public QObject {
     QCOMPARE(unchanged.front().status, app::ImportResult::Status::Duplicate);
     QVERIFY(active.session.pendingConfiguration().empty());
     MaintenanceImportFixture committed(2);
-    committed.observed.overlayCommit = true;
-    committed.observed.romDisposition = 4;
+    committed.observed.runtime.fullCommit = true;
+    committed.observed.runtime.romDisposition = 4;
     committed.session.maintenanceEditor()->reconcileAppliedDraft({}, committed.observed);
     const auto repeated = committed.session.importCommands(commands("uwfmgr overlay commit"));
     QCOMPARE(repeated.front().status, app::ImportResult::Status::Failed);
@@ -284,11 +280,11 @@ class ConfigurationImportTests final : public QObject {
     snapshot.current.filter.enabled = true;
     snapshot.next = snapshot.current;
     snapshot.runtime.hormEnabled = false;
-    snapshot.runtime.currentOverlayFlags = 0;
+    snapshot.runtime.currentOverlayFlags = uwf::core::ObservedOverlayFlags::observed(0);
     snapshot.runtime.systemVolumeProtected = false;
     snapshot.runtime.romDisposition = 0;
     snapshot.runtime.fullCommit = false;
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     const auto editor = session.globalEditor();
     QVERIFY(editor->editingAllowed());
     QVERIFY(!editor->overlayStorageEditingAllowed());
@@ -316,12 +312,12 @@ class ConfigurationImportTests final : public QObject {
     QCOMPARE(changes.settings.setOverlay.warningThresholdMb, std::optional<uint32_t>{500});
     app::OverlayPolicySnapshot policy;
     policy.transportAvailable = true;
-    const auto plan = app::planApplicationConfiguration(changes, snapshot, policy);
+    const auto plan = app::planApplicationConfiguration({changes, snapshot, policy});
     QVERIFY(!app::configurationChangeScript(plan).commands.empty());
     QVERIFY(!app::configurationTargetScript(plan).commands.empty());
     snapshot.current.filter.enabled = false;
     snapshot.next.filter.enabled = false;
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     QVERIFY(editor->overlayStorageEditingAllowed());
     QVERIFY(editor->overlayStorageRestriction().isEmpty());
     QCOMPARE(editor->importOverlayType(core::OverlayType::RAM).outcome, app::GlobalEditOutcome::Applied);
@@ -331,14 +327,14 @@ class ConfigurationImportTests final : public QObject {
     QCOMPARE(editor->importOverlayMaxMb(8192).outcome, app::GlobalEditOutcome::Rejected);
   }
   void zeroCapacityImportFailsWithoutNormalizingObservedStateOrUnlockingDependents() {
-    app::GlobalConfigurationEditor editor;
+    app::ConfigurationEditSession session;
+    auto& editor = *session.globalEditor();
     auto state = baseline();
     state.overlay.type = core::OverlayType::RAM;
     state.overlay.maximumSizeMb = 0;  // Preserve an abnormal raw observation.
     editor.reset(state);
-    const auto report = app::applyImportCommands(commands("uwfmgr overlay set-size 0 && uwfmgr filter enable\n"
-                                                          "uwfmgr overlay set-warningthreshold 0\nuwfmgr overlay set-criticalthreshold 0"),
-                                                 &editor, {}, nullptr, noDriveResolution());
+    const auto report = session.importCommands(commands("uwfmgr overlay set-size 0 && uwfmgr filter enable\n"
+                                                          "uwfmgr overlay set-warningthreshold 0\nuwfmgr overlay set-criticalthreshold 0"));
     QCOMPARE(report.size(), 4);
     QCOMPARE(report.at(0).status, app::ImportResult::Status::Failed);
     QCOMPARE(report.at(1).status, app::ImportResult::Status::Failed);
@@ -347,7 +343,7 @@ class ConfigurationImportTests final : public QObject {
     QVERIFY(!editor.pendingOverlay().maximumSizeMb);
     QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{0});
     QCOMPARE(editor.draft().overlay.criticalThresholdMb, uint32_t{0});
-    const auto repaired = app::applyImportCommands(commands("uwfmgr overlay set-size 1"), &editor, {}, nullptr, noDriveResolution());
+    const auto repaired = session.importCommands(commands("uwfmgr overlay set-size 1"));
     QCOMPARE(repaired.front().status, app::ImportResult::Status::Success);
     QCOMPARE(editor.pendingOverlay().maximumSizeMb, std::optional<uint32_t>{1});
   }
@@ -356,10 +352,10 @@ class ConfigurationImportTests final : public QObject {
     session.globalEditor()->reset(baseline());
     const auto editor = session.maintenanceEditor();
     app::OverlayMaintenanceSnapshot observed;
-    observed.filterEnabled = observed.hormEnabled = observed.overlayCommit = false;
-    const auto ticket = editor->beginObservation();
-    QVERIFY(ticket);
-    editor->finishObservation(*ticket, observed);
+    observed.runtime.fullCommit = false;
+    observed.runtime.hormEnabled = false;
+    observed.policy.current.filterEnabled.setValue(false);
+    editor->applySnapshot(observed);
     editor->setInteractionContext(true, false);
     const auto result =
         session.importCommands(commands("uwfmgr volume protect all && uwfmgr filter enable\nuwfmgr volume protect all\n"
@@ -383,32 +379,32 @@ class ConfigurationImportTests final : public QObject {
     QCOMPARE(session.pendingConfiguration().maintenance.allVolumesProtected, std::optional<bool>{true});
   }
   void guidImportUsesConfigurationIdentityWithoutResolvingADrive() {
-    auto editor = std::make_shared<MemoryVolumeEditor>();
-    editor->protectedVolume = true;
+    app::ConfigurationEditSession session(0, {}, noDriveResolution());
+    const auto editor = registeredVolume(session, true);
     app::UwfmgrCommand command;
     command.kind = app::UwfmgrKind::VolumeUnprotect;
     command.args = {R"(\\?\Volume{11111111-1111-1111-1111-111111111111}\)"};
-    const auto report = app::applyImportCommands(commands(app::renderUwfmgrCommand(command)), nullptr, {editor}, nullptr, noDriveResolution());
+    const auto report = session.importCommands(commands(app::renderUwfmgrCommand(command)));
     QCOMPARE(report[0].status, app::ImportResult::Status::Success);
-    QVERIFY(!editor->protectedVolume);
+    QVERIFY(!editor->status()->draft().protectedVolume());
   }
   void exportedUnprotectAllRoundTripsMountedAndOfflineRegistrations() {
     constexpr auto mounted = "11111111-2222-3333-4444-555555555555";
     constexpr auto offline = "22222222-2222-3333-4444-555555555555";
     core::UwfSnapshot snapshot;
+    snapshot.runtime.hormEnabled = false;
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.current = snapshot.next = baseline();
     snapshot.next.volumes = {{compat::volumePath(mounted), "C:", true, core::VolumeBinding::VolumeId, std::string("C:")},
                              {compat::volumePath(offline), "D:", true, core::VolumeBinding::VolumeId, std::string{}}};
     app::ConfigurationEditSession session(16384, {}, noDriveResolution());
     const auto page = session.editVolume({.driveLetter = "C:", .volumeName = compat::volumePath(mounted), .fileSystem = "NTFS", .label = {}}, false);
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     app::ConfigurationPlan plan;
     plan.snapshot = snapshot;
     plan.maintenance.allVolumesProtected = false;
     plan.maintenanceSnapshot.emplace();
-    plan.maintenanceSnapshot->unprotectScopeConfirmed = true;
-    plan.maintenanceSnapshot->unprotectTargetVolumes = {QString::fromLatin1(mounted), QString::fromLatin1(offline)};
+    plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes = std::vector<QString>{QString::fromLatin1(mounted), QString::fromLatin1(offline)};
     const auto script = app::configurationChangeScript(plan);
     QVERIFY(script.exportSupported);
     std::string text;
@@ -423,15 +419,15 @@ class ConfigurationImportTests final : public QObject {
     QCOMPARE(pending.volumeProtect.at(mounted), false);
     QCOMPARE(pending.volumeProtect.at(offline), false);
     QCOMPARE(pending.setFilterEnabled, std::optional{true});
-    QVERIFY(changed.size() >= 2);
-    QVERIFY(!page->status()->draft().protectedVolume);
+    QCOMPARE(changed.size(), 1);
+    QVERIFY(!page->status()->draft().protectedVolume());
     session.setEditingAllowed(false);
     const auto rejected = session.importCommands(commands(protectionCommand(true, offline) + " && uwfmgr filter disable"));
     QCOMPARE(rejected.size(), 2);
     QCOMPARE(rejected[0].status, app::ImportResult::Status::Failed);
     QCOMPARE(rejected[1].status, app::ImportResult::Status::Failed);
     QCOMPARE(session.pendingChanges().volumeProtect.at(offline), false);
-    session.discardChanges(snapshot, {}, false);
+    session.discardChanges(snapshot);
     QVERIFY(session.pendingChanges().volumeProtect.empty());
   }
   void physicalPagesKeepTheirOwnCurrentStateAndUseNextBindingTargets_data() {
@@ -449,6 +445,7 @@ class ConfigurationImportTests final : public QObject {
     const auto d =
         session.editVolume({.driveLetter = "D:", .volumeName = compat::volumePath(b), .fileSystem = "NTFS", .label = {}, .physical = {true, true}}, false);
     core::UwfSnapshot snapshot;
+    snapshot.runtime.hormEnabled = false;
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.current = snapshot.next = baseline();
     snapshot.current.volumes = {{compat::volumePath(a), "D:", true, core::VolumeBinding::VolumeId, std::string("E:")},
@@ -457,11 +454,11 @@ class ConfigurationImportTests final : public QObject {
     snapshot.next = snapshot.current;
     snapshot.next.volumes.front().binding = loose ? core::VolumeBinding::DriveLetter : core::VolumeBinding::VolumeId;
     snapshot.next.fileExclusions[compat::volumePath(a)] = {"\\NextA"};
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     QVERIFY(e->status()->currentProtection() == true);
-    QVERIFY(e->status()->draft().baselineProtected);
+    QCOMPARE(e->status()->draft().baselineProtected, std::optional{true});
     QVERIFY(d->status()->currentProtection() == false);
-    QVERIFY(!d->status()->draft().baselineProtected);
+    QCOMPARE(d->status()->draft().baselineProtected, std::optional{false});
     QCOMPARE(e->files()->draft().current(), QStringList{"E:\\A"});
     QCOMPARE(e->files()->draft().next(), QStringList{"E:\\NextA"});
     QVERIFY(d->files()->draft().current().isEmpty());
@@ -470,7 +467,7 @@ class ConfigurationImportTests final : public QObject {
     QCOMPARE(result.size(), 2);
     for (const auto& row : result) QCOMPARE(row.status, app::ImportResult::Status::Success);
     QCOMPARE(session.pendingChanges().volumeProtect, (std::map<std::string, bool>{{a, false}, {b, true}}));
-    session.discardChanges(snapshot, {}, false);
+    session.discardChanges(snapshot);
     const auto unchanged = session.importCommands(commands("uwfmgr volume unprotect D:"));
     QCOMPARE(unchanged.front().status, app::ImportResult::Status::Duplicate);
     QVERIFY(session.pendingChanges().empty());
@@ -490,9 +487,10 @@ class ConfigurationImportTests final : public QObject {
     const auto editor =
         session.editVolume({.driveLetter = "C:", .volumeName = compat::volumePath(a), .fileSystem = "NTFS", .label = {}, .physical = {true, true}}, false);
     core::UwfSnapshot snapshot;
+    snapshot.runtime.hormEnabled = false;
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.current = snapshot.next = baseline();
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     const auto text = byGuid ? protectionCommand(true, a) : std::string("uwfmgr volume protect C:");
     const auto result = session.importCommands(commands(text));
     QCOMPARE(result.front().status, app::ImportResult::Status::Success);
@@ -508,12 +506,12 @@ class ConfigurationImportTests final : public QObject {
     QCOMPARE(editor->status()->draft().protectionTarget, target);
     QCOMPARE(editor->status()->draft().binding, binding);
     QVERIFY(session.pendingChanges().volumeBindings.empty());
-    const auto plan = app::reviewApplicationConfiguration(session.pendingConfiguration(), snapshot, {});
+    const auto plan = app::reviewApplicationConfiguration({session.pendingConfiguration(), snapshot, {}});
     const auto script = app::configurationChangeScript(plan);
     QVERIFY(script.exportSupported);
     QCOMPARE(script.commands.size(), std::size_t{1});
     QCOMPARE(script.commands.front().args.front(), byGuid ? compat::volumePath(a) : std::string("C:"));
-    session.discardChanges(snapshot, {}, false);
+    session.discardChanges(snapshot);
     QVERIFY(session.pendingChanges().empty());
     QCOMPARE(editor->status()->draft().protectionTarget, std::string("C:"));
   }
@@ -529,43 +527,43 @@ class ConfigurationImportTests final : public QObject {
     const auto editor =
         session.editVolume({.driveLetter = "C:", .volumeName = compat::volumePath(a), .fileSystem = "NTFS", .label = {}, .physical = {true, true}}, false);
     core::UwfSnapshot snapshot;
+    snapshot.runtime.hormEnabled = false;
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.current = snapshot.next = baseline();
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     const auto result = session.importCommands(commands(byGuid ? protectionCommand(true, a) : "uwfmgr volume protect C:"));
     QCOMPARE(result.front().status, app::ImportResult::Status::Success);
     if (byGuid) QVERIFY(editor->status()->editBinding(core::VolumeBinding::DriveLetter));
     const auto maintenance = session.maintenanceEditor();
     app::OverlayMaintenanceSnapshot observed;
-    observed.filterEnabled = observed.hormEnabled = observed.overlayCommit = false;
-    observed.protectScopeConfirmed = true;
-    observed.protectTargetVolumes = {QString::fromLatin1(a)};
-    const auto ticket = maintenance->beginObservation();
-    QVERIFY(ticket);
-    maintenance->finishObservation(*ticket, observed);
+    observed.runtime.fullCommit = false;
+    observed.runtime.hormEnabled = false;
+    observed.policy.current.filterEnabled.setValue(false);
+    observed.bulkProtection.protectAll.targetVolumes = std::vector<QString>{QString::fromLatin1(a)};
+    maintenance->applySnapshot(observed);
     maintenance->setInteractionContext(true, false);
     QVERIFY(maintenance->stageAllVolumesProtection(true));
     QCOMPARE(editor->status()->draft().binding, core::VolumeBinding::DriveLetter);
     const auto pending = session.pendingChanges();
     QVERIFY(pending.volumeProtect.empty());
-    QCOMPARE(pending.volumeBindings, (std::map<std::string, core::VolumeBinding>{{byGuid ? a : "C:", core::VolumeBinding::DriveLetter}}));
+    QCOMPARE(pending.volumeBindings, (std::map<std::string, core::VolumeBinding>{{a, core::VolumeBinding::DriveLetter}}));
   }
   void bulkImportReportsResettingAHiddenGuidOverrideAsAChange() {
     constexpr auto hidden = "22222222-2222-3333-4444-555555555555";
     core::UwfSnapshot snapshot;
+    snapshot.runtime.hormEnabled = false;
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.current = snapshot.next = baseline();
     snapshot.next.volumes = {{compat::volumePath(hidden), "D:", true, core::VolumeBinding::VolumeId, std::string{}}};
     app::ConfigurationEditSession session;
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     const auto maintenance = session.maintenanceEditor();
     app::OverlayMaintenanceSnapshot observed;
-    observed.filterEnabled = observed.hormEnabled = observed.overlayCommit = false;
-    observed.protectScopeConfirmed = true;
-    observed.protectTargetVolumes = {QString::fromLatin1(hidden)};
-    const auto ticket = maintenance->beginObservation();
-    QVERIFY(ticket);
-    maintenance->finishObservation(*ticket, observed);
+    observed.runtime.fullCommit = false;
+    observed.runtime.hormEnabled = false;
+    observed.policy.current.filterEnabled.setValue(false);
+    observed.bulkProtection.protectAll.targetVolumes = std::vector<QString>{QString::fromLatin1(hidden)};
+    maintenance->applySnapshot(observed);
     maintenance->setInteractionContext(true, false);
     auto result = session.importCommands(commands("uwfmgr volume protect all"));
     QCOMPARE(result.front().status, app::ImportResult::Status::Success);
@@ -583,20 +581,61 @@ class ConfigurationImportTests final : public QObject {
     const auto hidden = session.editVolume({.driveLetter = {}, .volumeName = compat::volumePath(a), .fileSystem = "NTFS", .label = {}}, false);
     const auto d = session.editVolume({.driveLetter = "D:", .volumeName = compat::volumePath(b), .fileSystem = "NTFS", .label = {}}, false);
     core::UwfSnapshot snapshot;
+    snapshot.runtime.hormEnabled = false;
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.current = snapshot.next = baseline();
     snapshot.current.volumes = {{compat::volumePath(a), "D:", true, core::VolumeBinding::VolumeId, std::string{}}};
     snapshot.next.volumes = {{compat::volumePath(a), "D:", true, core::VolumeBinding::DriveLetter, std::string{}}};
-    session.resetSnapshot(snapshot, {}, false);
+    session.resetSnapshot(snapshot);
     QVERIFY(hidden->status()->currentProtection() == true);
     QVERIFY(hidden->status()->draft().hasConfiguration);
     QCOMPARE(hidden->status()->draft().baselineBinding, core::VolumeBinding::DriveLetter);
     QVERIFY(!d->status()->draft().hasConfiguration);
     const auto result = session.importCommands(commands(protectionCommand(false, a)));
     QCOMPARE(result.front().status, app::ImportResult::Status::Success);
-    QVERIFY(!hidden->status()->draft().protectedVolume);
-    QVERIFY(!d->status()->draft().protectedVolume);
+    QVERIFY(!hidden->status()->draft().protectedVolume());
+    QVERIFY(!d->status()->draft().protectedVolume());
     QCOMPARE(session.pendingChanges().volumeProtect, (std::map<std::string, bool>{{a, false}}));
+  }
+  void fileExclusionsRoundTripOnARegistrationWithoutAMount() {
+    constexpr auto id = "11111111-2222-3333-4444-555555555555";
+    const auto volume = compat::volumePath(id);
+    core::UwfSnapshot snapshot;
+    snapshot.uwfAvailable = snapshot.elevated = true;
+    snapshot.current = snapshot.next = baseline();
+    snapshot.next.volumes = {{volume, "", true, core::VolumeBinding::VolumeId, std::string{}}};
+    snapshot.next.fileExclusions[volume] = {"\\Previous"};
+    app::ConfigurationEditSession session(0, {}, noDriveResolution());
+    session.resetSnapshot(snapshot);
+    const auto invalidReport = session.importCommands(commands("uwfmgr file add-exclusion " + volume.substr(0, volume.size() - 1)));
+    QCOMPARE(invalidReport.front().status, app::ImportResult::Status::Failed);
+    QVERIFY(session.pendingChanges().empty());
+    app::ConfigurationPlan plan;
+    plan.snapshot = snapshot;
+    plan.changes.addFileExclusions[id] = {volume + "New\\Entry"};
+    plan.changes.removeFileExclusions[id] = {volume + "Previous"};
+    const auto script = app::configurationChangeScript(plan);
+    QVERIFY(script.exportSupported);
+    const auto report = session.importCommands(commands(app::renderConfigurationScript(script)));
+    QCOMPARE(report.size(), 2);
+    for (const auto& row : report) QCOMPARE(row.status, app::ImportResult::Status::Success);
+    QCOMPARE(session.pendingChanges().addFileExclusions, plan.changes.addFileExclusions);
+    QCOMPARE(session.pendingChanges().removeFileExclusions, plan.changes.removeFileExclusions);
+  }
+  void matchingThresholdsNeedNoRestrictedWrite() {
+    MaintenanceImportFixture fixture(1);
+    const auto editor = fixture.session.globalEditor();
+    QVERIFY(editor->editingAllowed());
+    QVERIFY(!editor->thresholdEditingAllowed());
+    const auto report = fixture.session.importCommands(commands("uwfmgr overlay set-warningthreshold 1000\nuwfmgr overlay set-criticalthreshold 3000\n"
+                                                               "uwfmgr overlay set-warningthreshold 500"));
+    QCOMPARE(report.size(), 3);
+    QCOMPARE(report[0].status, app::ImportResult::Status::Duplicate);
+    QCOMPARE(report[1].status, app::ImportResult::Status::Duplicate);
+    QCOMPARE(report[2].status, app::ImportResult::Status::Failed);
+    QVERIFY(!report[2].detail.isEmpty());
+    fixture.session.setEditingAllowed(false);
+    QVERIFY(!editor->thresholdRestriction().isEmpty());
   }
   void reportsNormalizedThresholds_data();
   void reportsNormalizedThresholds();
@@ -619,7 +658,6 @@ class ConfigurationImportTests final : public QObject {
   void unreadablePolicyTypesDoNotReplaceAGlobalTypeReport_data();
   void unreadablePolicyTypesDoNotReplaceAGlobalTypeReport();
   void acceptedPolicyCommandsRetainTheirOwnFinalStateWhenGlobalAdmissionCloses();
-  void unavailableGlobalRejectsCommandsAndTheirDependents_data();
   void unavailableGlobalRejectsCommandsAndTheirDependents();
   void parseFailuresAndNoOpsKeepDependencySemantics();
   void fileRoutingUsesTheInjectedResolver();
@@ -629,6 +667,9 @@ class ConfigurationImportTests final : public QObject {
   void importingAnOriginalExclusionRestoresAManualDraft();
   void fileImportRejectsInvalidAddWithoutRewritingRawRemoval_data();
   void fileImportRejectsInvalidAddWithoutRewritingRawRemoval();
+  void unsupportedCommitResetBaselineRejectsResetModeImport();
+  void unprotectImportStagesChangeWhenNextVolumeBaselineIsUnknown();
+  void implicitOverlayAdjustmentsAreReportedOnCausingRow();
 };
 
 void ConfigurationImportTests::fileImportRejectsInvalidAddWithoutRewritingRawRemoval_data() {
@@ -651,7 +692,13 @@ void ConfigurationImportTests::fileImportRejectsInvalidAddWithoutRewritingRawRem
   info.driveLetter = "Z:";
   info.volumeName = "Volume{11111111-2222-3333-4444-555555555555}";
   info.support = core::VolumeSupport::Supported;
-  const auto volume = std::make_shared<app::VolumeConfigurationEditor>(info, false);
+  QStringList resolved;
+  const app::DriveResolver resolve = [&](const std::string& path) {
+    resolved.append(QString::fromStdString(path));
+    return std::string("Z:");
+  };
+  app::ConfigurationEditSession session(0, {}, resolve);
+  const auto volume = session.editVolume(info, false);
   core::UwfSnapshot snapshot;
   snapshot.uwfAvailable = true;
   snapshot.elevated = true;
@@ -661,14 +708,9 @@ void ConfigurationImportTests::fileImportRejectsInvalidAddWithoutRewritingRawRem
   if (existing) observed.push_back(pattern.mid(2).toStdString());
   snapshot.next = snapshot.current;
   volume->applySnapshot(snapshot);
-  QStringList resolved;
-  const app::DriveResolver resolve = [&](const std::string& path) {
-    resolved.append(QString::fromStdString(path));
-    return std::string("Z:");
-  };
   const auto script = QStringLiteral("uwfmgr file %1 \"%2\" && uwfmgr volume unprotect Z:\nuwfmgr file add-exclusion \"Z:\\Data\\Allowed\"")
                           .arg(adding ? QStringLiteral("add-exclusion") : QStringLiteral("remove-exclusion"), pattern);
-  const auto report = app::applyImportCommands(commands(script.toStdString()), nullptr, {volume}, nullptr, resolve);
+  const auto report = session.importCommands(commands(script.toStdString()));
   QCOMPARE(report.size(), 3);
   if (adding) {
     QCOMPARE(report.front().status, app::ImportResult::Status::Failed);
@@ -698,12 +740,13 @@ void ConfigurationImportTests::reportsNormalizedThresholds_data() {
 
 void ConfigurationImportTests::reportsNormalizedThresholds() {
   QFETCH(bool, criticalFirst);
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline());
   const auto warning = std::string("uwfmgr overlay set-warningthreshold 500");
   const auto critical = std::string("uwfmgr overlay set-criticalthreshold 400");
   const auto input = commands(criticalFirst ? critical + "\n" + warning : warning + "\n" + critical);
-  const auto report = app::applyImportCommands(input, &editor, {}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(input);
 
   QCOMPARE(report.size(), 2);
   QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{399});
@@ -732,17 +775,20 @@ void ConfigurationImportTests::importsFullUint32SizesAndReportsRepeatedNoOps() {
   QFETCH(uint32_t, maximumSize);
   const auto command = "uwfmgr overlay set-size " + std::to_string(maximumSize);
   const auto finalValue = QString::number(maximumSize) + QStringLiteral(" MB");
-  app::GlobalConfigurationEditor editor;
-  editor.reset(baseline());
-  const auto initial = app::applyImportCommands(commands(command), &editor, {}, nullptr, noDriveResolution());
+  auto ramBaseline = baseline();
+  ramBaseline.overlay.type = core::OverlayType::RAM;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
+  editor.reset(ramBaseline);
+  const auto initial = session.importCommands(commands(command));
   QCOMPARE(initial.size(), 1);
   QCOMPARE(initial.at(0).status, app::ImportResult::Status::Success);
   QVERIFY(initial.at(0).detail.contains(QStringLiteral("→ ") + finalValue));
   QVERIFY(!initial.at(0).detail.contains(QStringLiteral("requested"), Qt::CaseInsensitive));
   QCOMPARE(editor.draft().overlay.maximumSizeMb, maximumSize);
 
-  editor.reset(baseline());
-  const auto report = app::applyImportCommands(commands(command + '\n' + command), &editor, {}, nullptr, noDriveResolution());
+  editor.reset(ramBaseline);
+  const auto report = session.importCommands(commands(command + '\n' + command));
 
   QCOMPARE(report.size(), 2);
   QCOMPARE(editor.draft().overlay.maximumSizeMb, maximumSize);
@@ -753,15 +799,26 @@ void ConfigurationImportTests::importsFullUint32SizesAndReportsRepeatedNoOps() {
   QVERIFY(report.at(1).detail.contains(QStringLiteral("→ ") + finalValue));
   QVERIFY(!report.at(1).detail.contains(QStringLiteral("requested"), Qt::CaseInsensitive));
   QCOMPARE((editor.importOverlayMaxMb(maximumSize)).outcome, uwf::app::GlobalEditOutcome::Unchanged);
+
+  // Disk overlay capacity is bounded to kDiskOverlayMaxSizeMb; values above it
+  // normalize to kDiskOverlayMaxSizeMb cleanly.
+  editor.reset(baseline());
+  const auto diskReport = session.importCommands(commands(command));
+  QCOMPARE(diskReport.size(), 1);
+  const uint32_t expectedDiskSize = std::min(maximumSize, core::kDiskOverlayMaxSizeMb);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, expectedDiskSize);
+  QVERIFY(diskReport.at(0).detail.contains(QString::number(expectedDiskSize) + QStringLiteral(" MB")));
+  QCOMPARE(diskReport.at(0).detail.contains(QStringLiteral("requested"), Qt::CaseInsensitive), maximumSize > core::kDiskOverlayMaxSizeMb);
 }
 
 void ConfigurationImportTests::repeatedFieldsReportTheirFinalValueWithoutReordering() {
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline());
   const auto input = commands(
       "uwfmgr overlay set-warningthreshold 500\nuwfmgr overlay set-criticalthreshold 800\n"
       "uwfmgr overlay set-warningthreshold 600\nuwfmgr overlay set-warningthreshold 600");
-  const auto report = app::applyImportCommands(input, &editor, {}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(input);
 
   QCOMPARE(report.size(), 4);
   QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{600});
@@ -780,9 +837,10 @@ void ConfigurationImportTests::repeatedFieldsReportTheirFinalValueWithoutReorder
 }
 
 void ConfigurationImportTests::normalizationBackToTheOriginalValueIsANoOp() {
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline(399, 400));
-  const auto report = app::applyImportCommands(commands("uwfmgr overlay set-warningthreshold 500"), &editor, {}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(commands("uwfmgr overlay set-warningthreshold 500"));
 
   QCOMPARE(report.size(), 1);
   QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{399});
@@ -803,10 +861,11 @@ void ConfigurationImportTests::reverseCommandsReportNoNetChange_data() {
 
 void ConfigurationImportTests::reverseCommandsReportNoNetChange() {
   QFETCH(QString, text);
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline());
   const auto input = commands(text.toStdString());
-  const auto report = app::applyImportCommands(input, &editor, {}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(input);
 
   QCOMPARE(report.size(), 2);
   QCOMPARE(report.at(0).status, app::ImportResult::Status::Success);
@@ -849,10 +908,11 @@ void ConfigurationImportTests::oneUnchangedSettingDoesNotHideOtherPendingChanges
 void ConfigurationImportTests::oneUnchangedSettingDoesNotHideOtherPendingChanges() {
   QFETCH(QString, script);
   QFETCH(bool, changesCritical);
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline());
   const auto input = commands(script.toStdString());
-  const auto report = app::applyImportCommands(input, &editor, {}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(input);
   QCOMPARE(report.size(), 3);
   QVERIFY(!editor.pendingOverlay().empty());
   QCOMPARE(editor.draft().overlay.warningThresholdMb, changesCritical ? uint32_t{1000} : uint32_t{500});
@@ -876,15 +936,16 @@ void ConfigurationImportTests::oneUnchangedSettingDoesNotHideOtherPendingChanges
 }
 
 void ConfigurationImportTests::supersededGlobalCommandsKeepTheirAcceptedDependencies() {
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline());
-  auto volume = std::make_shared<MemoryVolumeEditor>();
+  const auto volume = registeredVolume(session);
   const auto input = commands(
       "uwfmgr overlay set-warningthreshold 500 && uwfmgr volume protect Z:\n"
       "uwfmgr overlay set-warningthreshold 1000\nuwfmgr overlay set-criticalthreshold 2000");
-  const auto report = app::applyImportCommands(input, &editor, {volume}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(input);
   QCOMPARE(report.size(), 4);
-  QVERIFY(volume->protectedVolume);
+  QVERIFY(volume->status()->draft().protectedVolume());
   QCOMPARE(report[0].status, app::ImportResult::Status::Success);
   QCOMPARE(report[1].status, app::ImportResult::Status::Success);
   QCOMPARE(report[2].status, app::ImportResult::Status::Duplicate);
@@ -896,10 +957,10 @@ void ConfigurationImportTests::supersededGlobalCommandsKeepTheirAcceptedDependen
 }
 
 void ConfigurationImportTests::unchangedCommandRemainsANoOpWhenAnotherFieldNormalizesIt() {
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline(500, 1000));
-  const auto report = app::applyImportCommands(commands("uwfmgr overlay set-warningthreshold 500\nuwfmgr overlay set-criticalthreshold 400"), &editor, {},
-                                               nullptr, noDriveResolution());
+  const auto report = session.importCommands(commands("uwfmgr overlay set-warningthreshold 500\nuwfmgr overlay set-criticalthreshold 400"));
 
   QCOMPARE(report.size(), 2);
   QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{399});
@@ -915,21 +976,20 @@ void ConfigurationImportTests::policyReportsUseTheFinalStructuralTarget_data() {
   QTest::addColumn<int>("reportIndex");
   QTest::addColumn<bool>("target");
   QTest::addColumn<bool>("targetRam");
-  QTest::addColumn<bool>("changedAtCommand");
   QTest::newRow("passthrough-between-type-commands") << app::OverlayFlags::Passthrough
                                                      << QStringLiteral(
                                                             "uwfmgr overlay set-type RAM\nuwfmgr overlay set-passthrough off\nuwfmgr overlay set-type Disk")
-                                                     << int(app::OverlayPolicyField::Passthrough) << 1 << false << false << false;
+                                                     << int(app::OverlayPolicyField::Passthrough) << 1 << false << false;
   QTest::newRow("persistent-between-type-commands") << app::OverlayFlags::Persistent
                                                     << QStringLiteral(
                                                            "uwfmgr overlay set-type RAM\nuwfmgr overlay set-persistent off\nuwfmgr overlay set-type Disk")
-                                                    << int(app::OverlayPolicyField::Persistent) << 1 << false << false << false;
+                                                    << int(app::OverlayPolicyField::Persistent) << 1 << false << false;
   QTest::newRow("same-value-intent-before-type-change")
       << app::OverlayFlags::Passthrough << QStringLiteral("uwfmgr overlay set-passthrough on\nuwfmgr overlay set-type RAM")
-      << int(app::OverlayPolicyField::Passthrough) << 0 << true << true << false;
+      << int(app::OverlayPolicyField::Passthrough) << 0 << true << true;
   QTest::newRow("restore-value-after-type-change") << app::OverlayFlags::Passthrough
                                                    << QStringLiteral("uwfmgr overlay set-type RAM\nuwfmgr overlay set-passthrough on")
-                                                   << int(app::OverlayPolicyField::Passthrough) << 1 << true << true << true;
+                                                   << int(app::OverlayPolicyField::Passthrough) << 1 << true << true;
 }
 
 void ConfigurationImportTests::policyReportsUseTheFinalStructuralTarget() {
@@ -939,13 +999,12 @@ void ConfigurationImportTests::policyReportsUseTheFinalStructuralTarget() {
   QFETCH(int, reportIndex);
   QFETCH(bool, target);
   QFETCH(bool, targetRam);
-  QFETCH(bool, changedAtCommand);
   OverlayImportFixture fixture(core::OverlayType::Disk, flags);
   const auto input = commands(script.toStdString());
   const auto report = fixture.session.importCommands(input);
   QCOMPARE(report.size(), input.size());
   const auto& row = report.at(reportIndex);
-  QCOMPARE(row.status, changedAtCommand ? app::ImportResult::Status::Success : app::ImportResult::Status::Duplicate);
+  QCOMPARE(row.status, app::ImportResult::Status::Success);
   QVERIFY(row.detail.startsWith(QStringLiteral("Final draft ")));
   QVERIFY(row.detail.contains(target ? QStringLiteral("→ Enabled") : QStringLiteral("→ Disabled")));
   QVERIFY(!row.detail.contains(QStringLiteral("no-op")));
@@ -956,7 +1015,7 @@ void ConfigurationImportTests::policyReportsUseTheFinalStructuralTarget() {
   const auto changes = fixture.session.pendingConfiguration();
   const auto option = static_cast<app::OverlayPolicyField>(field);
   QCOMPARE(app::OverlayPolicyEditor::value(changes.overlayPolicy, option), std::optional{target});
-  const auto plan = app::planApplicationConfiguration(changes, fixture.snapshot, fixture.policy);
+  const auto plan = app::planApplicationConfiguration({changes, fixture.snapshot, fixture.policy});
   QCOMPARE(app::configurationOverlayTarget(plan).overlay.type, targetRam ? core::OverlayType::RAM : core::OverlayType::Disk);
   const auto changeScript = app::configurationChangeScript(plan);
   const auto kind = input.at(reportIndex).kind;
@@ -971,17 +1030,13 @@ void ConfigurationImportTests::repeatedPolicyCommandsReportTheirFinalValue_data(
   QTest::addColumn<int>("type");
   QTest::addColumn<uint32_t>("flags");
   QTest::addColumn<bool>("currentFilter");
-  QTest::addColumn<bool>("withGlobal");
-  for (const bool withGlobal : {false, true}) {
-    const auto add = [&](const char* name, const char* verb, const core::OverlayType type, const uint32_t flags = 0, const bool currentFilter = false) {
-      QTest::newRow(qPrintable(QStringLiteral("%1-global-%2").arg(QString::fromLatin1(name)).arg(withGlobal)))
-          << QString::fromLatin1(verb) << int(type) << flags << currentFilter << withGlobal;
-    };
-    add("passthrough", "set-passthrough", core::OverlayType::Disk);
-    add("persistent", "set-persistent", core::OverlayType::Disk);
-    add("read-only-media", "set-rom-mode", core::OverlayType::RAM);
-    add("reset", "reset-persistentstate", core::OverlayType::Disk, app::OverlayFlags::Persistent, true);
-  }
+  const auto add = [&](const char* name, const char* verb, const core::OverlayType type, const uint32_t flags = 0, const bool currentFilter = false) {
+    QTest::newRow(name) << QString::fromLatin1(verb) << int(type) << flags << currentFilter;
+  };
+  add("passthrough", "set-passthrough", core::OverlayType::Disk);
+  add("persistent", "set-persistent", core::OverlayType::Disk);
+  add("read-only-media", "set-rom-mode", core::OverlayType::RAM);
+  add("reset", "reset-persistentstate", core::OverlayType::Disk, app::OverlayFlags::Persistent, true);
 }
 
 void ConfigurationImportTests::repeatedPolicyCommandsReportTheirFinalValue() {
@@ -989,11 +1044,9 @@ void ConfigurationImportTests::repeatedPolicyCommandsReportTheirFinalValue() {
   QFETCH(int, type);
   QFETCH(uint32_t, flags);
   QFETCH(bool, currentFilter);
-  QFETCH(bool, withGlobal);
   OverlayImportFixture fixture(static_cast<core::OverlayType>(type), flags, currentFilter);
   const auto input = commands(QStringLiteral("uwfmgr overlay %1 on\nuwfmgr overlay %1 off\nuwfmgr overlay %1 off").arg(verb).toStdString());
-  const auto report = app::applyImportCommands(input, withGlobal ? fixture.session.globalEditor().get() : nullptr, {}, nullptr, noDriveResolution(),
-                                               fixture.session.overlayPolicyEditor().get());
+  const auto report = fixture.session.importCommands(input);
   QCOMPARE(report.size(), 3);
   for (int index : {0, 1}) {
     QCOMPARE(report.at(index).status, app::ImportResult::Status::Success);
@@ -1009,6 +1062,10 @@ void ConfigurationImportTests::repeatedPolicyCommandsReportTheirFinalValue() {
     QCOMPARE(report.at(index).lineNo, input.at(index).sourceLineNo);
     QCOMPARE(report.at(index).lineText, QString::fromStdString(input.at(index).rawLine));
   }
+  OverlayImportFixture unchanged(static_cast<core::OverlayType>(type), flags, currentFilter);
+  const auto noOpFirst = unchanged.session.importCommands(commands(QStringLiteral("uwfmgr overlay %1 off\nuwfmgr overlay %1 on").arg(verb).toStdString()));
+  QCOMPARE(noOpFirst[0].status, app::ImportResult::Status::Duplicate);
+  QCOMPARE(noOpFirst[1].status, app::ImportResult::Status::Success);
 }
 
 void ConfigurationImportTests::globalTypeReportUsesTheSharedStorageTarget() {
@@ -1019,28 +1076,33 @@ void ConfigurationImportTests::globalTypeReportUsesTheSharedStorageTarget() {
   QCOMPARE(report.front().status, app::ImportResult::Status::Duplicate);
   QVERIFY(report.front().detail.contains(QStringLiteral("Final draft Overlay type → Disk (requested RAM)")));
   QVERIFY(!fixture.session.pendingChanges().setOverlay.type);
-  const auto plan = app::reviewApplicationConfiguration(fixture.session.pendingConfiguration(), fixture.snapshot, fixture.policy);
+  const auto plan = app::reviewApplicationConfiguration({fixture.session.pendingConfiguration(), fixture.snapshot, fixture.policy});
   QCOMPARE(app::configurationOverlayTarget(plan).overlay.type, core::OverlayType::Disk);
 }
 
 void ConfigurationImportTests::unreadablePolicyTypesDoNotReplaceAGlobalTypeReport_data() {
   QTest::addColumn<int>("status");
   QTest::addColumn<std::int64_t>("type");
-  QTest::newRow("unobserved") << int(app::PolicyObservationStatus::Unobserved) << std::int64_t{0};
-  QTest::newRow("failed-stale-ram") << int(app::PolicyObservationStatus::Failed) << std::int64_t{0};
-  QTest::newRow("unknown-observed-type") << int(app::PolicyObservationStatus::Available) << std::int64_t{99};
+  QTest::newRow("unobserved") << 0 << std::int64_t{0};
+  QTest::newRow("failed-stale-ram") << 1 << std::int64_t{0};
+  QTest::newRow("unknown-observed-type") << 2 << std::int64_t{99};
 }
 
 void ConfigurationImportTests::unreadablePolicyTypesDoNotReplaceAGlobalTypeReport() {
   QFETCH(int, status);
   QFETCH(std::int64_t, type);
-  app::GlobalConfigurationEditor global;
+  app::ConfigurationEditSession session;
+  auto& global = *session.globalEditor();
   global.reset(baseline());
   app::OverlayPolicySnapshot observations;
-  observations.next.overlayType = {static_cast<app::PolicyObservationStatus>(status), type};
-  app::OverlayPolicyEditor policy;
-  policy.reset(observations, {});
-  const auto report = app::applyImportCommands(commands("uwfmgr overlay set-type Disk"), &global, {}, nullptr, noDriveResolution(), &policy);
+  if (status == 0)
+    observations.next.overlayType = app::PolicyObservation<std::int64_t>::unobserved();
+  else if (status == 1)
+    observations.next.overlayType = app::PolicyObservation<std::int64_t>::failed({});
+  else
+    observations.next.overlayType = app::PolicyObservation<std::int64_t>::available(type);
+  session.overlayPolicyEditor()->reset(observations, {});
+  const auto report = session.importCommands(commands("uwfmgr overlay set-type Disk"));
   QCOMPARE(report.size(), 1);
   QCOMPARE(report.front().status, app::ImportResult::Status::Duplicate);
   QVERIFY(report.front().detail.contains(QStringLiteral("Final draft Overlay type → Disk")));
@@ -1058,27 +1120,21 @@ void ConfigurationImportTests::acceptedPolicyCommandsRetainTheirOwnFinalStateWhe
   QVERIFY(!global->available());
   QCOMPARE(report.front().status, app::ImportResult::Status::Success);
   QVERIFY(report.front().detail.contains(QStringLiteral("Final draft Persistent Overlay → Enabled")));
-  QCOMPARE(report.back().status, app::ImportResult::Status::Failed);
-  QVERIFY(report.back().detail.contains(QStringLiteral("Global configuration is unavailable")));
+  QCOMPARE(report.back().status, app::ImportResult::Status::Success);
+  QVERIFY(global->draft().filterEnabled);
   QCOMPARE(fixture.session.pendingConfiguration().overlayPolicy.persistent, std::optional{true});
 }
 
-void ConfigurationImportTests::unavailableGlobalRejectsCommandsAndTheirDependents_data() {
-  QTest::addColumn<bool>("missing");
-  QTest::newRow("missing-global") << true;
-  QTest::newRow("unavailable-global") << false;
-}
-
 void ConfigurationImportTests::unavailableGlobalRejectsCommandsAndTheirDependents() {
-  QFETCH(bool, missing);
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline());
   editor.setAvailable(false);
-  auto volume = std::make_shared<MemoryVolumeEditor>();
+  const auto volume = registeredVolume(session);
   const auto input = commands(
       "uwfmgr filter enable && uwfmgr volume protect Z:\nuwfmgr overlay set-size 16000\n"
       "uwfmgr overlay set-type RAM\nuwfmgr volume protect Z:");
-  const auto report = app::applyImportCommands(input, missing ? nullptr : &editor, {volume}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(input);
 
   QCOMPARE(report.size(), 5);
   for (const qsizetype index : {qsizetype{0}, qsizetype{2}, qsizetype{3}}) {
@@ -1087,20 +1143,21 @@ void ConfigurationImportTests::unavailableGlobalRejectsCommandsAndTheirDependent
   }
   QCOMPARE(report.at(1).status, app::ImportResult::Status::Failed);
   QVERIFY(report.at(1).detail.contains(QStringLiteral("prerequisite")));
-  QCOMPARE(report.at(4).status, missing ? app::ImportResult::Status::Success : app::ImportResult::Status::Failed);
-  QCOMPARE(volume->protectedVolume, missing);
+  QCOMPARE(report.at(4).status, app::ImportResult::Status::Failed);
+  QVERIFY(!volume->status()->draft().protectedVolume());
   QVERIFY(!editor.draft().filterEnabled);
   QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{8192});
   QCOMPARE(editor.draft().overlay.type, core::OverlayType::Disk);
 }
 
 void ConfigurationImportTests::parseFailuresAndNoOpsKeepDependencySemantics() {
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline());
   const auto input = commands(
       "uwfmgr overlay set-size nope && uwfmgr filter enable\n"
       "uwfmgr overlay set-size 8192 && uwfmgr filter enable");
-  const auto report = app::applyImportCommands(input, &editor, {}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(input);
 
   QCOMPARE(report.size(), 4);
   QCOMPARE(report.at(0).status, app::ImportResult::Status::Failed);
@@ -1112,11 +1169,12 @@ void ConfigurationImportTests::parseFailuresAndNoOpsKeepDependencySemantics() {
 }
 
 void ConfigurationImportTests::matchingUint32MaximumBaselineDoesNotQueueChange() {
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   auto state = baseline();
   state.overlay.maximumSizeMb = std::numeric_limits<uint32_t>::max();
   editor.reset(state);
-  const auto report = app::applyImportCommands(commands("uwfmgr overlay set-size 4294967295"), &editor, {}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(commands("uwfmgr overlay set-size 4294967295"));
   QCOMPARE(report.size(), 1);
   QCOMPARE(report.front().status, app::ImportResult::Status::Duplicate);
   QVERIFY(report.front().detail.contains(QStringLiteral("4294967295 MB")));
@@ -1139,7 +1197,8 @@ void ConfigurationImportTests::importingTheSystemValueRestoresAManualDraft() {
   QFETCH(int, field);
   QFETCH(QString, script);
   QFETCH(QString, finalValue);
-  app::GlobalConfigurationEditor editor;
+  app::ConfigurationEditSession session;
+  auto& editor = *session.globalEditor();
   editor.reset(baseline());
   switch (field) {
     case 0:
@@ -1161,7 +1220,7 @@ void ConfigurationImportTests::importingTheSystemValueRestoresAManualDraft() {
       QFAIL("unknown test field");
   }
   QVERIFY(editor.pendingFilterEnabled().has_value() || !editor.pendingOverlay().empty());
-  const auto report = app::applyImportCommands(commands(script.toStdString()), &editor, {}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(commands(script.toStdString()));
   QVERIFY(!editor.pendingFilterEnabled());
   QVERIFY(editor.pendingOverlay().empty());
   QCOMPARE(report.size(), 1);
@@ -1176,7 +1235,8 @@ void ConfigurationImportTests::importingTheOriginalVolumeProtectionRestoresAManu
   info.driveLetter = "Z:";
   info.volumeName = "Volume{11111111-2222-3333-4444-555555555555}";
   info.support = core::VolumeSupport::Supported;
-  auto volume = std::make_shared<app::VolumeConfigurationEditor>(info, false);
+  app::ConfigurationEditSession session;
+  auto volume = session.editVolume(info, false);
   core::UwfSnapshot snapshot;
   snapshot.uwfAvailable = true;
   snapshot.elevated = true;
@@ -1185,7 +1245,7 @@ void ConfigurationImportTests::importingTheOriginalVolumeProtectionRestoresAManu
   volume->applySnapshot(snapshot);
   QVERIFY(volume->status()->editProtection(false));
   QVERIFY(volume->status()->pendingProtection().has_value());
-  const auto report = app::applyImportCommands(commands("uwfmgr volume protect Z:"), nullptr, {volume}, nullptr, noDriveResolution());
+  const auto report = session.importCommands(commands("uwfmgr volume protect Z:"));
   QVERIFY(!volume->status()->pendingProtection());
   QCOMPARE(report.size(), 1);
   QCOMPARE(report.front().status, app::ImportResult::Status::Success);
@@ -1194,13 +1254,13 @@ void ConfigurationImportTests::importingTheOriginalVolumeProtectionRestoresAManu
 }
 
 void ConfigurationImportTests::importingAnOriginalExclusionRestoresAManualDraft() {
-  app::ExclusionEditor registry(app::ExclusionEditor::Kind::Registry);
+  app::ConfigurationEditSession session;
+  auto& registry = *session.registryEditor();
   const QString key = QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\DraftFixture");
   registry.setBaseline({key}, {key});
   QVERIFY(registry.removeSelection({{key, std::nullopt}}));
   QCOMPARE(registry.pendingRemoved(), QStringList{key});
-  const auto report = app::applyImportCommands(commands("uwfmgr registry add-exclusion HKEY_LOCAL_MACHINE\\SOFTWARE\\DraftFixture"), nullptr, {}, &registry,
-                                               noDriveResolution());
+  const auto report = session.importCommands(commands("uwfmgr registry add-exclusion HKEY_LOCAL_MACHINE\\SOFTWARE\\DraftFixture"));
   QVERIFY(registry.pendingAdded().isEmpty());
   QVERIFY(registry.pendingRemoved().isEmpty());
   QCOMPARE(report.size(), 1);
@@ -1210,18 +1270,157 @@ void ConfigurationImportTests::importingAnOriginalExclusionRestoresAManualDraft(
 }
 
 void ConfigurationImportTests::fileRoutingUsesTheInjectedResolver() {
-  auto volume = std::make_shared<MemoryVolumeEditor>();
   QStringList resolved;
   const app::DriveResolver resolve = [&](const std::string& path) {
     resolved.append(QString::fromStdString(path));
-    return std::string("Z:");
+    return path == R"(Z:\Data)" ? std::string("Z:") : std::string{};
   };
-  const auto report = app::applyImportCommands(commands(R"(uwfmgr file add-exclusion "X:\Data")"), nullptr, {volume}, nullptr, resolve);
+  app::ConfigurationEditSession session(0, {}, resolve);
+  const auto volume = registeredVolume(session, true);
+  const auto report = session.importCommands(commands(R"(uwfmgr file add-exclusion "Z:\Unresolved"
+uwfmgr file add-exclusion "Z:\Data")"));
 
+  QCOMPARE(report.size(), 2);
+  QCOMPARE(report.at(0).status, app::ImportResult::Status::Failed);
+  QVERIFY(report.at(0).detail.contains(QStringLiteral("has no drive letter")));
+  QCOMPARE(report.at(1).status, app::ImportResult::Status::Success);
+  QCOMPARE(resolved, (QStringList{QStringLiteral("Z:\\Unresolved"), QStringLiteral("Z:\\Data")}));
+  QCOMPARE(volume->files()->pendingAdded(), QStringList{QStringLiteral("Z:\\Data")});
+}
+
+void ConfigurationImportTests::unsupportedCommitResetBaselineRejectsResetModeImport() {
+  app::ConfigurationEditSession session;
+  core::UwfSnapshot snapshot;
+  snapshot.uwfAvailable = snapshot.elevated = true;
+  snapshot.current = snapshot.next = baseline();
+  snapshot.current.overlay.type = snapshot.next.overlay.type = core::OverlayType::Disk;
+  snapshot.current.filter.enabled = true;
+  session.resetSnapshot(snapshot);
+  app::OverlayPolicySnapshot policy;
+  policy.transportAvailable = true;
+  policy.current.filterEnabled.setValue(true);
+  policy.current.overlayType.setValue(1);
+  policy.current.flags.setValue(app::OverlayFlags{app::OverlayFlags::Persistent});
+  policy.next = policy.current;
+  policy.resetPersistentState.setValue(2);
+  session.overlayPolicyEditor()->reset(policy, snapshot);
+  const auto report = session.importCommands(commands("uwfmgr overlay reset-persistentstate on"));
   QCOMPARE(report.size(), 1);
-  QCOMPARE(report.at(0).status, app::ImportResult::Status::Success);
-  QCOMPARE(resolved, QStringList{QStringLiteral("X:\\Data")});
-  QCOMPARE(volume->added, QStringList{QStringLiteral("X:\\Data")});
+  QCOMPARE(report.front().status, app::ImportResult::Status::Failed);
+  QVERIFY(session.overlayPolicyEditor()->pendingChanges().empty());
+}
+
+void ConfigurationImportTests::unprotectImportStagesChangeWhenNextVolumeBaselineIsUnknown() {
+  constexpr auto cId = "11111111-2222-3333-4444-555555555555";
+  constexpr auto dId = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+  const app::DriveResolver resolveDrive = [](const std::string& p) { return p.size() >= 2 && p[1] == ':' ? p.substr(0, 2) : std::string{}; };
+  app::ConfigurationEditSession session(16384, {}, resolveDrive);
+  const auto c =
+      session.editVolume({.driveLetter = "C:", .volumeName = compat::volumePath(cId), .fileSystem = "NTFS", .label = {}, .physical = {true, true}}, true);
+  const auto d =
+      session.editVolume({.driveLetter = "D:", .volumeName = compat::volumePath(dId), .fileSystem = "NTFS", .label = {}, .physical = {true, true}}, false);
+
+  core::UwfSnapshot snapshot;
+  snapshot.runtime.hormEnabled = false;
+  snapshot.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(0);
+  snapshot.uwfAvailable = snapshot.elevated = true;
+  snapshot.current = snapshot.next = baseline();
+  snapshot.current.volumes = {{compat::volumePath(cId), "C:", true, core::VolumeBinding::VolumeId, std::string("C:")}};
+  snapshot.next.volumes = snapshot.current.volumes;
+  // Partial Next inventory omitting fixed disk D: without confirming D: absent:
+  // baselineProtected stays unknown (nullopt) so importing unprotect D: stages a real change.
+  snapshot.next.volumeInventoryComplete = false;
+  session.resetSnapshot(snapshot);
+  QCOMPARE(c->status()->draft().baselineProtected, std::optional{true});
+  QCOMPARE(d->status()->draft().baselineProtected, std::nullopt);
+  QVERIFY(d->status()->controlsEnabled());
+
+  const auto unprotect = session.importCommands(commands("uwfmgr volume unprotect D:"));
+  QCOMPARE(unprotect.size(), 1);
+  QCOMPARE(unprotect.front().status, app::ImportResult::Status::Success);
+  QCOMPARE(session.pendingChanges().volumeProtect, (std::map<std::string, bool>{{"D:", false}}));
+
+  // Repeating unprotect D: now matches the already-staged draft value (Duplicate).
+  const auto repeat = session.importCommands(commands("uwfmgr volume unprotect D:"));
+  QCOMPARE(repeat.size(), 1);
+  QCOMPARE(repeat.front().status, app::ImportResult::Status::Duplicate);
+
+  // Importing unprotect by explicit GUID while D: is omitted from a partial Next inventory
+  // must preserve the GUID selector in pendingChanges(), while exporting D: when mounted
+  // and falling back to the GUID path only when no mounted drive letter is known.
+  session.discardChanges(snapshot);
+  const auto guidUnprotect = session.importCommands(commands(protectionCommand(false, dId)));
+  QCOMPARE(guidUnprotect.size(), 1);
+  QCOMPARE(guidUnprotect.front().status, app::ImportResult::Status::Success);
+  QCOMPARE(session.pendingChanges().volumeProtect, (std::map<std::string, bool>{{dId, false}}));
+  const auto guidPlan =
+      app::planApplicationConfiguration({.changes = session.pendingConfiguration(), .snapshot = snapshot, .physicalVolumes = {c->volume(), d->volume()}});
+  const auto guidScript = app::renderConfigurationScript(app::configurationChangeScript(guidPlan));
+  QVERIFY2(guidScript.find("volume unprotect D:") != std::string::npos, guidScript.c_str());
+  QVERIFY2(guidScript.find(dId) == std::string::npos, guidScript.c_str());
+  const auto unletteredPlan = app::planApplicationConfiguration({.changes = session.pendingConfiguration(), .snapshot = snapshot});
+  const auto unletteredScript = app::renderConfigurationScript(app::configurationChangeScript(unletteredPlan));
+  QVERIFY2(unletteredScript.find("volume unprotect \"\\\\?\\Volume{" + std::string(dId) + "}\"") != std::string::npos, unletteredScript.c_str());
+
+  // Removing a file exclusion while D:'s Next baseline is unknown must fail explicitly
+  // (never silently report Duplicate/no-op) and block chained && commands — even if an
+  // earlier command in the same draft added the same path (the host may already exclude it).
+  session.discardChanges(snapshot);
+  const auto unknownRemoveChain = session.importCommands(commands("uwfmgr file remove-exclusion D:\\Data && uwfmgr volume protect D:"));
+  QCOMPARE(unknownRemoveChain.size(), 2);
+  QCOMPARE(unknownRemoveChain.at(0).status, app::ImportResult::Status::Failed);
+  QVERIFY(unknownRemoveChain.at(0).detail.contains(QStringLiteral("next-session configuration could not be confirmed")));
+  QCOMPARE(unknownRemoveChain.at(1).status, app::ImportResult::Status::Failed);
+  QVERIFY(unknownRemoveChain.at(1).detail.contains(QStringLiteral("prerequisite")));
+  QVERIFY(session.pendingChanges().empty());
+
+  const auto addThenRemove = session.importCommands(
+      commands("uwfmgr volume protect D: && uwfmgr file add-exclusion D:\\Temp && uwfmgr file remove-exclusion D:\\Temp && uwfmgr filter disable"));
+  QCOMPARE(addThenRemove.size(), 4);
+  QCOMPARE(addThenRemove.at(0).status, app::ImportResult::Status::Success);
+  QCOMPARE(addThenRemove.at(1).status, app::ImportResult::Status::Success);
+  QCOMPARE(addThenRemove.at(2).status, app::ImportResult::Status::Failed);
+  QVERIFY(addThenRemove.at(2).detail.contains(QStringLiteral("next-session configuration could not be confirmed")));
+  QCOMPARE(addThenRemove.at(3).status, app::ImportResult::Status::Failed);
+  QVERIFY(addThenRemove.at(3).detail.contains(QStringLiteral("prerequisite")));
+  QCOMPARE(d->files()->pendingAdded(), QStringList{QStringLiteral("D:\\Temp")});
+  QVERIFY(d->files()->pendingRemoved().isEmpty());
+
+  // Confirming D: absent in the partial inventory restores known baselineProtected == false
+  // so unprotect D: and remove-exclusion D:\Data both report Duplicate with no pending change.
+  snapshot.next.confirmedAbsentVolumes.insert(dId);
+  session.resetSnapshot(snapshot);
+  QCOMPARE(d->status()->draft().baselineProtected, std::optional{false});
+  const auto confirmedAbsentUnprotect = session.importCommands(commands("uwfmgr volume unprotect D:\nuwfmgr file remove-exclusion D:\\Data"));
+  QCOMPARE(confirmedAbsentUnprotect.size(), 2);
+  QCOMPARE(confirmedAbsentUnprotect.at(0).status, app::ImportResult::Status::Duplicate);
+  QCOMPARE(confirmedAbsentUnprotect.at(1).status, app::ImportResult::Status::Duplicate);
+  QVERIFY(session.pendingChanges().empty());
+}
+
+void ConfigurationImportTests::implicitOverlayAdjustmentsAreReportedOnCausingRow() {
+  app::ConfigurationEditSession session(16384);
+  auto& editor = *session.globalEditor();
+
+  // 1. Switching RAM (512 MB) -> Disk implicitly clamps maximum capacity to 1024 MB.
+  auto ramSmall = baseline();
+  ramSmall.overlay = {.type = core::OverlayType::RAM, .maximumSizeMb = 512, .warningThresholdMb = 256, .criticalThresholdMb = 384};
+  editor.reset(ramSmall);
+  const auto diskReport = session.importCommands(commands("uwfmgr overlay set-type Disk"));
+  QCOMPARE(diskReport.size(), 1);
+  QCOMPARE(diskReport.front().status, app::ImportResult::Status::Success);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, std::uint32_t{1024});
+  QVERIFY(diskReport.front().detail.contains(QStringLiteral("Final draft Overlay type → Disk")));
+  QVERIFY(diskReport.front().detail.contains(QStringLiteral("Final draft maximum capacity → 1024 MB")));
+
+  // 2. Lowering critical threshold below baseline warning implicitly clamps warning threshold.
+  editor.reset(baseline(500, 1000));
+  const auto criticalReport = session.importCommands(commands("uwfmgr overlay set-criticalthreshold 400"));
+  QCOMPARE(criticalReport.size(), 1);
+  QCOMPARE(criticalReport.front().status, app::ImportResult::Status::Success);
+  QCOMPARE(editor.draft().overlay.warningThresholdMb, std::uint32_t{399});
+  QVERIFY(criticalReport.front().detail.contains(QStringLiteral("Final draft critical threshold → 400 MB")));
+  QVERIFY(criticalReport.front().detail.contains(QStringLiteral("Final draft warning threshold → 399 MB")));
 }
 
 }  // namespace

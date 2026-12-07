@@ -3,6 +3,7 @@
 #include "application/paths/PathPolicy.h"
 
 #include <QDir>
+#include <QRegularExpression>
 #include <QStringView>
 
 #include "application/paths/contracts/WindowsPathOperations.h"
@@ -27,14 +28,27 @@ qsizetype namespaceRootLength(const QString& native) {
   // Unknown device namespaces are not a navigable parent hierarchy.
   return native.size();
 }
+std::optional<QString> anchorRootRelative(const QString& parent, const QString& address) {
+  if (!address.startsWith(u'/') || address.startsWith(QLatin1String("//"))) return std::nullopt;
+  if (parent.size() >= 2 && parent[1] == u':') return fileSystemPath(parent.left(2) + address);
+  if (parent.startsWith(QLatin1String("//")) && parent.size() > 2 && parent[2] != u'/') {
+    const qsizetype serverEnd = parent.indexOf(u'/', 2);
+    if (serverEnd > 2) {
+      const qsizetype shareEnd = parent.indexOf(u'/', serverEnd + 1);
+      const QString shareRoot = shareEnd < 0 ? parent : parent.left(shareEnd);
+      return fileSystemPath(shareRoot + address);
+    }
+  }
+  return std::nullopt;
+}
 }  // namespace
 std::optional<VolumeFilePath> splitVolumeFilePath(const QString& path) {
   auto body = QStringView(path);
   if (body.startsWith(QLatin1String(R"(\\?\)")) || body.startsWith(QLatin1String(R"(\\.\)"))) body = body.sliced(4);
   if (body.size() >= 2 && body[1] == u':' && ((body[0] >= u'A' && body[0] <= u'Z') || (body[0] >= u'a' && body[0] <= u'z')))
     return VolumeFilePath{drive::normalize(body.first(2).toString().toStdString()), body.sliced(2).toString()};
-  // ParsePathSpec identifies exactly Volume{GUID} before copying the remaining
-  // UTF-16 units unchanged. It does not resolve or normalize the pattern.
+  // Volume GUID paths identify exactly Volume{GUID} before copying the remaining
+  // UTF-16 units unchanged without resolving or normalizing the suffix.
   constexpr qsizetype guidAddressUnits = 44;
   if (body.size() >= guidAddressUnits)
     if (const auto identity = compat::parseVolumeId(body.first(guidAddressUnits).toString().toStdString()))
@@ -105,8 +119,12 @@ QString joinFilePath(const QString& directory, const QString& name) {
   const auto child = fileSystemPath(name);
   const auto parent = fileSystemPath(directory);
   const auto nativeChild = platform::nativeSeparators(name);
-  if (hasWindowsNamespace(parent) && nativeChild.startsWith(u'\\') && !nativeChild.startsWith(QLatin1String("\\\\")))
-    return parent.left(namespaceRootLength(parent)) + nativeChild.mid(1);
+  if (hasWindowsNamespace(parent) && nativeChild.startsWith(u'\\') && !nativeChild.startsWith(QLatin1String("\\\\"))) {
+    const auto root = parent.left(namespaceRootLength(parent));
+    return root.endsWith(u'\\') ? root + nativeChild.mid(1) : root + nativeChild;
+  }
+  if (!hasWindowsNamespace(parent))
+    if (const auto anchored = anchorRootRelative(parent, child)) return *anchored;
   if (hasWindowsNamespace(child) || platform::absolute(child)) return child;
   if (!hasWindowsNamespace(parent)) return fileSystemPath(platform::join(parent, name));
   return parent + (parent.endsWith(u'\\') ? QString{} : QStringLiteral("\\")) + nativeChild;
@@ -130,22 +148,37 @@ QString absoluteFilePath(const QString& path, const QString& directory) {
     }
     return result;
   }
+  if (const auto anchored = anchorRootRelative(parent, address)) return *anchored;
   return fileSystemPath(platform::absolute(address) ? address : platform::resolve(parent, address));
 }
-ObjectIdentity identity(const QString& path) { return ObjectIdentity(normalize(path)); }
 QString expandRegistryHive(const QString& path) { return QString::fromStdU16String(regkey::expandHive(QStringView(path))); }
 bool contains(const QString& parent, const QString& path) {
-  QString root = expandRegistryHive(platform::nativeSeparators(parent));
-  const QString target = expandRegistryHive(platform::nativeSeparators(path));
-  while (root.endsWith(u'\\') || root.endsWith(u'/')) root.chop(1);
+  const QString expandedParent = expandRegistryHive(parent);
+  const QString expandedTarget = expandRegistryHive(path);
+  const bool registry =
+      expandedParent.startsWith(QLatin1String("HKEY_"), Qt::CaseInsensitive) || expandedTarget.startsWith(QLatin1String("HKEY_"), Qt::CaseInsensitive);
+  QString root = registry ? expandedParent : platform::nativeSeparators(expandedParent);
+  const QString target = registry ? expandedTarget : platform::nativeSeparators(expandedTarget);
+  if (!registry && root == u"\\") return target.startsWith(u'\\') && !target.startsWith(u"\\\\");
+  while (root.endsWith(u'\\') || (!registry && root.endsWith(u'/'))) root.chop(1);
   if (root.isEmpty()) return false;
   if (equalObjectNames(target, root)) return true;
   return target.size() > root.size() && equalObjectNames(QStringView(target).first(root.size()), root) &&
-         (target.at(root.size()) == u'\\' || target.at(root.size()) == u'/');
+         (target.at(root.size()) == u'\\' || (!registry && target.at(root.size()) == u'/'));
 }
 bool isDriveRoot(const QString& path) {
   const drive::PathSplit split = drive::split(path.toStdString());
-  return !split.letter.empty() && stripTrailingSeparators(split.rest).empty();
+  if (!split.letter.empty()) return stripTrailingSeparators(split.rest).empty();
+  if (const auto address = splitVolumeFilePath(path); address && compat::parseVolumeId(address->volume))
+    return stripTrailingSeparators(address->relativePath.toStdString()).empty();
+  return false;
+}
+
+bool isValidWindowsFileName(const QString& name) {
+  static const QRegularExpression invalid(QStringLiteral("[\\\\/<>:\"|?*\\x{0000}-\\x{001f}]"));
+  static const QRegularExpression reserved(QStringLiteral("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)"), QRegularExpression::CaseInsensitiveOption);
+  return !name.isEmpty() && name != QLatin1String(".") && name != QLatin1String("..") && !name.endsWith(u'.') && !name.endsWith(u' ') &&
+         !name.contains(invalid) && !reserved.match(name).hasMatch();
 }
 
 std::string stripTrailingSeparators(std::string path) {

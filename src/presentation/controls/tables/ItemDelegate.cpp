@@ -2,11 +2,15 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/controls/tables/ItemDelegate.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QFont>
 #include <QFontMetrics>
+#include <QHelpEvent>
 #include <QPainter>
+#include <QStyle>
 #include <QStyleOptionViewItem>
+#include <QToolTip>
 #include <cmath>
 
 #include "presentation/design/painting/BadgePainting.h"
@@ -37,7 +41,7 @@ QColor itemStatusColor(const presentation::ItemStatus status) {
     case presentation::ItemStatus::Muted:
       return theme.color(design::Color::Muted);
     case presentation::ItemStatus::Faint:
-      return DesignSystem::instance().color(design::Color::Faint);
+      return theme.color(design::Color::Faint);
   }
   return theme.color(design::Color::Text);
 }
@@ -95,7 +99,56 @@ QIcon composeWithBadge(const QIcon& base, presentation::ItemBadge badge, const q
 ItemDelegate::ItemDelegate(QObject* parent) : QStyledItemDelegate(parent) {
   connect(&DesignSystem::instance(), &DesignSystem::changed, this, [this] { m_badgedIcons.clear(); });
 }
+QIcon ItemDelegate::statusBadgeIcon(const presentation::ItemStatus status) {
+  if (status == presentation::ItemStatus::Success) return cachedResourceIcon(QStringLiteral(":/icons/check.svg"));
+  if (status == presentation::ItemStatus::Error || status == presentation::ItemStatus::Failed)
+    return cachedResourceIcon(QStringLiteral(":/icons/status_error.svg"));
+  return {};
+}
+bool ItemDelegate::helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option, const QModelIndex& index) {
+  if (event && event->type() == QEvent::ToolTip && view && index.isValid()) {
+    const QString display = index.data(Qt::DisplayRole).toString();
+    if (index.data(Qt::ToolTipRole).toString() == display && !index.data(presentation::StatusBadgeRole).toBool() &&
+        !index.data(presentation::SecondaryTextRole).isValid()) {
+      QStyleOptionViewItem item(option);
+      initStyleOption(&item, index);
+      const QRect textRect = view->style()->subElementRect(QStyle::SE_ItemViewItemText, &item, view);
+      if (QFontMetricsF(item.font).elidedText(item.text, item.textElideMode, textRect.width()) == item.text) {
+        QToolTip::hideText();
+        return true;
+      }
+    }
+  }
+  return QStyledItemDelegate::helpEvent(event, view, option, index);
+}
 QSize ItemDelegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const {
+  if (index.data(presentation::StatusBadgeRole).toBool()) {
+    QStyleOptionViewItem item(option);
+    initStyleOption(&item, index);
+    auto font = item.font;
+    font.setPixelSize(11);
+    font.setWeight(QFont::Normal);
+    const auto status = static_cast<presentation::ItemStatus>(index.data(presentation::StatusRole).toInt());
+    const auto badge = statusBadgeSize(item.text, font, statusBadgeIcon(status));
+    QSize size(badge.width() + design::tableCellPaddingX * 2, badge.height());
+    if (m_rowHeight > 0) size.setHeight(std::max(m_rowHeight, size.height()));
+    return size;
+  }
+  if (const auto secondary = index.data(presentation::SecondaryTextRole); secondary.isValid()) {
+    QStyleOptionViewItem item(option);
+    initStyleOption(&item, index);
+    const int leading = design::tableCellPaddingX + (item.icon.isNull() ? 0 : item.decorationSize.width() + 7);
+    auto primaryFont = item.font;
+    primaryFont.setPixelSize(13);
+    auto secondaryFont = item.font;
+    secondaryFont.setPixelSize(11);
+    secondaryFont.setFamilies(DesignSystem::monospaceFamilies());
+    const qreal textWidth =
+        std::max(QFontMetricsF(primaryFont).horizontalAdvance(item.text), QFontMetricsF(secondaryFont).horizontalAdvance(secondary.toString()));
+    QSize size(leading + static_cast<int>(std::ceil(textWidth)) + design::tableCellPaddingX, 40);
+    if (m_rowHeight > 0) size.setHeight(std::max(m_rowHeight, size.height()));
+    return size;
+  }
   auto size = QStyledItemDelegate::sizeHint(option, index);
   if (m_rowHeight > 0) size.setHeight(std::max(m_rowHeight, size.height()));
   return size;
@@ -119,17 +172,17 @@ void ItemDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option, 
                             : error   ? design::Color::DangerBg
                             : warning ? design::Color::WarningBg
                                       : design::Color::SurfaceSoft;
-    const auto glyph = success ? coloredSvgIcon(QStringLiteral(":/icons/check.svg"), DesignSystem::instance().color(design::Color::Text))
-                       : error ? coloredSvgIcon(QStringLiteral(":/icons/status_error.svg"), DesignSystem::instance().color(design::Color::Text))
-                               : QIcon{};
+    const auto glyph = statusBadgeIcon(status);
     auto font = item.font;
     font.setPixelSize(11);
     font.setWeight(QFont::Normal);
     const auto size = statusBadgeSize(text, font, glyph);
     const QRect badge = QStyle::visualRect(
-        item.direction, item.rect, QRect(item.rect.left() + 14, item.rect.top() + (item.rect.height() - size.height()) / 2, size.width(), size.height()));
+        item.direction, item.rect,
+        QRect(item.rect.left() + design::tableCellPaddingX, item.rect.top() + (item.rect.height() - size.height()) / 2, size.width(), size.height()));
     painter->save();
     painter->setClipRect(item.rect, Qt::IntersectClip);
+    if (!item.state.testFlag(QStyle::State_Enabled)) painter->setOpacity(painter->opacity() * .42);
     paintStatusBadge(*painter, badge, text, font, glyph, foreground, background, item.direction);
     painter->restore();
     return;
@@ -145,29 +198,30 @@ void ItemDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option, 
   const auto glyph = item.icon;
   const auto* style = item.widget ? item.widget->style() : QApplication::style();
   QRectF decoration = style->subElementRect(QStyle::SE_ItemViewItemDecoration, &item, item.widget);
-  const int leading = 14 + (glyph.isNull() ? 0 : item.decorationSize.width() + 7);
+  const int leading = design::tableCellPaddingX + (glyph.isNull() ? 0 : item.decorationSize.width() + 7);
   item.text.clear();
   item.icon = {};
   item.features.setFlag(QStyleOptionViewItem::HasDecoration, false);
   style->drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
-  const QRect text = QStyle::visualRect(item.direction, item.rect, item.rect.adjusted(leading, 0, -14, 0));
+  const QRect text = QStyle::visualRect(item.direction, item.rect, item.rect.adjusted(leading, 0, -design::tableCellPaddingX, 0));
   painter->save();
+  painter->setLayoutDirection(item.direction);
   painter->setClipRect(item.rect, Qt::IntersectClip);
+  if (!item.state.testFlag(QStyle::State_Enabled)) painter->setOpacity(painter->opacity() * .5);
   const auto& colors = DesignSystem::instance();
   painter->setPen(colors.color(design::Color::Text));
   auto font = item.font;
   font.setPixelSize(13);
   const qreal center = QRectF(item.rect).center().y();
-  auto textInk = paintTextLine(*painter, QRectF(text.left(), center - 20, text.width(), 21),
-                               QFontMetricsF(font).elidedText(title, Qt::ElideRight, text.width()), font);
+  auto textInk =
+      paintTextLine(*painter, QRectF(text.left(), center - 20, text.width(), 21), QFontMetricsF(font).elidedText(title, Qt::ElideRight, text.width()), font);
   font.setPixelSize(11);
   font.setFamilies(DesignSystem::monospaceFamilies());
   painter->setPen(colors.color(design::Color::Muted));
   textInk = textInk.united(paintTextLine(*painter, QRectF(text.left(), center + 3, text.width(), 17),
-                                        QFontMetricsF(font).elidedText(secondary.toString(), Qt::ElideMiddle, text.width()), font));
+                                         QFontMetricsF(font).elidedText(secondary.toString(), Qt::ElideMiddle, text.width()), font));
   if (!glyph.isNull()) {
     decoration.moveTop((textInk.isEmpty() ? center : textInk.center().y()) - decoration.height() / 2);
-    if (!item.state.testFlag(QStyle::State_Enabled)) painter->setOpacity(painter->opacity() * .5);
     paintIcon(*painter, glyph, decoration);
   }
   painter->restore();
@@ -218,3 +272,4 @@ void ItemDelegate::initStyleOption(QStyleOptionViewItem* option, const QModelInd
   }
 }
 }  // namespace uwf::ui
+#include "moc_ItemDelegate.cpp"

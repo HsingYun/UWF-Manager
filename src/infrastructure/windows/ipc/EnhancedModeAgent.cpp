@@ -12,14 +12,15 @@
 #include <limits>
 #include <optional>
 #include <span>
-#include <vector>
 
 #include "foundation/logging/Log.h"
 #include "infrastructure/windows/errors/WindowsSystemError.h"
 #include "infrastructure/windows/ipc/EnhancedModeProtocol.h"
 #include "infrastructure/windows/ipc/NamedPipeIo.h"
+#include "infrastructure/windows/process/CrashHandler.h"
 #include "infrastructure/windows/resources/UniqueHandle.h"
 #include "infrastructure/windows/security/ExecutableIdentity.h"
+#include "infrastructure/windows/security/TokenSecurity.h"
 
 namespace uwf::windows {
 
@@ -32,9 +33,7 @@ constexpr auto kConnectionFailureGrace = std::chrono::seconds{1};
 bool isLocalSystemServiceProcess(const DWORD processId) {
   if (processId == 0) return false;
   const UniqueHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId));
-  if (!process.valid() ||
-      !windows::sameFile(windows::processImagePath(process.get()), windows::processImagePath(GetCurrentProcess()), windows::FileIdentityFormat::FileId128))
-    return false;
+  if (!process.valid() || !windows::sameFile(windows::processImagePath(process.get()), windows::processImagePath(GetCurrentProcess()))) return false;
 
   DWORD sessionId = std::numeric_limits<DWORD>::max();
   if (!ProcessIdToSessionId(processId, &sessionId) || sessionId != 0) return false;
@@ -42,15 +41,7 @@ bool isLocalSystemServiceProcess(const DWORD processId) {
   HANDLE rawToken = nullptr;
   if (!OpenProcessToken(process.get(), TOKEN_QUERY, &rawToken)) return false;
   const UniqueHandle token(rawToken);
-  DWORD bytes = 0;
-  GetTokenInformation(token.get(), TokenUser, nullptr, 0, &bytes);
-  if (bytes == 0) return false;
-  std::vector<BYTE> user(bytes);
-  if (!GetTokenInformation(token.get(), TokenUser, user.data(), bytes, &bytes)) return false;
-  BYTE localSystem[SECURITY_MAX_SID_SIZE]{};
-  DWORD sidSize = sizeof(localSystem);
-  if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, localSystem, &sidSize)) return false;
-  return EqualSid(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, localSystem) != FALSE;
+  return isLocalSystemToken(token.get());
 }
 
 bool readAgentHandshake(const HANDLE pipe, const HANDLE stopEvent, const std::stop_token stopToken) {
@@ -67,17 +58,20 @@ struct EnhancedModeAgent::ControlChannel {
     if (!stopEvent.valid()) throw WindowsSystemError(GetLastError(), "create enhanced mode agent stop event");
   }
 
+  [[nodiscard]] bool send(EnhancedAgentControl control);
+
   std::mutex stateMutex;
   std::mutex requestMutex;
   std::condition_variable changed;
   UniqueHandle stopEvent;
   HANDLE pipe = nullptr;
+  bool stopped = false;
   std::uint64_t generation = 0;
   std::uint64_t nextRequestId = 1;
   std::optional<EnhancedAgentControlMessage> lastAcknowledgement;
 };
 
-EnhancedModeAgent::EnhancedModeAgent(QObject* parent) : app::EnhancedModeAgentConnection(parent), m_control(std::make_unique<ControlChannel>()) {}
+EnhancedModeAgent::EnhancedModeAgent(QObject* parent) : app::EnhancedModeAgentConnection(parent), m_control(std::make_shared<ControlChannel>()) {}
 
 EnhancedModeAgent::~EnhancedModeAgent() { stop(); }
 
@@ -86,10 +80,15 @@ void EnhancedModeAgent::start() {
     if (m_workerActive.load(std::memory_order_acquire)) return;
     m_thread.join();
   }
+  {
+    std::scoped_lock lock(m_control->stateMutex);
+    m_control->stopped = false;
+  }
   ResetEvent(m_control->stopEvent.get());
   m_workerActive.store(true, std::memory_order_release);
   try {
     m_thread = std::jthread([this](const std::stop_token stopToken) {
+      CrashHandler::reserveCurrentThreadStack();
       const auto markStopped = qScopeGuard([this] { m_workerActive.store(false, std::memory_order_release); });
       try {
         run(stopToken);
@@ -111,7 +110,14 @@ void EnhancedModeAgent::stop() {
   if (!m_thread.joinable()) return;
   m_thread.request_stop();
   SetEvent(m_control->stopEvent.get());
+  {
+    std::scoped_lock lock(m_waitMutex);
+  }
   m_waitChanged.notify_all();
+  {
+    std::scoped_lock lock(m_control->stateMutex);
+    m_control->stopped = true;
+  }
   m_control->changed.notify_all();
   m_thread.join();
   m_workerActive.store(false, std::memory_order_release);
@@ -119,34 +125,43 @@ void EnhancedModeAgent::stop() {
 
 bool EnhancedModeAgent::running() const { return m_workerActive.load(std::memory_order_acquire); }
 
-bool EnhancedModeAgent::markPreshutdownCommitHandled() { return sendControl(EnhancedAgentControl::PreshutdownCommitHandled); }
+app::PreshutdownCommitControl EnhancedModeAgent::preparePreshutdownControl() const {
+  const auto submit = [channel = m_control](const EnhancedAgentControl control) {
+    return channel->send(control) ? app::PreshutdownControlResult::Acknowledged : app::PreshutdownControlResult::Unacknowledged;
+  };
+  return {[submit] { return submit(EnhancedAgentControl::PreshutdownCommitHandled); },
+          [submit] { return submit(EnhancedAgentControl::PreshutdownCommitRequired); }};
+}
 
-bool EnhancedModeAgent::requirePreshutdownCommit() { return sendControl(EnhancedAgentControl::PreshutdownCommitRequired); }
-
-bool EnhancedModeAgent::sendControl(const EnhancedAgentControl control) {
-  std::scoped_lock requestLock(m_control->requestMutex);
+bool EnhancedModeAgent::ControlChannel::send(const EnhancedAgentControl control) {
+  std::scoped_lock requestLock(requestMutex);
   HANDLE rawDuplicate = nullptr;
-  std::uint64_t generation = 0;
+  std::uint64_t requestGeneration = 0;
   EnhancedAgentControlMessage request;
   {
-    std::scoped_lock stateLock(m_control->stateMutex);
-    if (!m_control->pipe) return false;
-    if (!DuplicateHandle(GetCurrentProcess(), m_control->pipe, GetCurrentProcess(), &rawDuplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return false;
-    generation = m_control->generation;
+    std::scoped_lock stateLock(stateMutex);
+    if (stopped || !pipe) return false;
+    if (!DuplicateHandle(GetCurrentProcess(), pipe, GetCurrentProcess(), &rawDuplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return false;
+    requestGeneration = generation;
     request.control = control;
-    request.requestId = m_control->nextRequestId;
-    m_control->nextRequestId = request.requestId == std::numeric_limits<std::uint64_t>::max() ? 1 : request.requestId + 1;
+    request.requestId = nextRequestId;
+    nextRequestId = request.requestId == std::numeric_limits<std::uint64_t>::max() ? 1 : request.requestId + 1;
   }
-  const UniqueHandle pipe(rawDuplicate);
+  const UniqueHandle output(rawDuplicate);
   const auto deadline = std::chrono::steady_clock::now() + kEnhancedAgentExchangeTimeout;
-  const NamedPipeIoContext context{m_control->stopEvent.get(), deadline};
+  const NamedPipeIoContext context{stopEvent.get(), deadline};
   const auto frame = encodeEnhancedAgentControl(request);
-  if (writeNamedPipe(pipe.get(), std::as_bytes(std::span{frame}), context) != NamedPipeIoResult::Completed) return false;
+  try {
+    if (writeNamedPipe(output.get(), std::as_bytes(std::span{frame}), context) != NamedPipeIoResult::Completed) return false;
+  } catch (const WindowsSystemError& error) {
+    UWF_LOG_W("service") << "enhanced mode control send failed: error=" << error.what();
+    return false;
+  }
 
-  std::unique_lock stateLock(m_control->stateMutex);
+  std::unique_lock stateLock(stateMutex);
   const bool acknowledged =
-      m_control->changed.wait_until(stateLock, deadline, [&] { return m_control->generation != generation || m_control->lastAcknowledgement == request; });
-  return acknowledged && m_control->generation == generation && m_control->lastAcknowledgement == request;
+      changed.wait_until(stateLock, deadline, [&] { return stopped || generation != requestGeneration || lastAcknowledgement == request; });
+  return acknowledged && !stopped && generation == requestGeneration && lastAcknowledgement == request;
 }
 
 bool EnhancedModeAgent::waitBeforeReconnect(const std::stop_token stopToken, const std::chrono::milliseconds delay) {
@@ -166,15 +181,16 @@ void EnhancedModeAgent::run(const std::stop_token stopToken) {
     }
   };
   const auto waitForRetry = [&]() {
-    const bool keepRunning = waitBeforeReconnect(stopToken, retryDelay);
+    if (!waitBeforeReconnect(stopToken, retryDelay)) return false;
     publishConnectionFailure();
     retryDelay = std::min(retryDelay * 2, std::chrono::duration_cast<std::chrono::milliseconds>(kReconnectMaximumDelay));
-    return keepRunning;
+    return true;
   };
 
   while (!stopToken.stop_requested()) {
     constexpr DWORD kSecurityFlags = SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION | SECURITY_EFFECTIVE_ONLY;
-    UniqueHandle pipe(CreateFileW(kEnhancedPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, kSecurityFlags | FILE_FLAG_OVERLAPPED, nullptr));
+    UniqueHandle pipe(
+        CreateFileW(kEnhancedPipeName, FILE_GENERIC_READ | FILE_WRITE_DATA, 0, nullptr, OPEN_EXISTING, kSecurityFlags | FILE_FLAG_OVERLAPPED, nullptr));
     if (!pipe.valid()) {
       if (!waitForRetry()) return;
       continue;
@@ -186,7 +202,13 @@ void EnhancedModeAgent::run(const std::stop_token stopToken) {
       if (!waitForRetry()) return;
       continue;
     }
-    if (!readAgentHandshake(pipe.get(), m_control->stopEvent.get(), stopToken)) {
+    bool handshakeOk = false;
+    try {
+      handshakeOk = readAgentHandshake(pipe.get(), m_control->stopEvent.get(), stopToken);
+    } catch (const WindowsSystemError& error) {
+      UWF_LOG_W("service") << "enhanced mode identity handshake failed transiently: error=" << error.what();
+    }
+    if (!handshakeOk) {
       if (!waitForRetry()) return;
       continue;
     }
@@ -215,21 +237,25 @@ void EnhancedModeAgent::run(const std::stop_token stopToken) {
 
       // The channel maintains identity and acknowledges correlated changes to
       // the one-shot PRESHUTDOWN skip token after UI precommit.
-      for (;;) {
-        EnhancedAgentControlFrame frame{};
-        if (readNamedPipeFrame(pipe.get(), std::as_writable_bytes(std::span{frame}), m_control->stopEvent.get(), kEnhancedAgentExchangeTimeout).result !=
-            NamedPipeIoResult::Completed)
-          break;
-        const auto acknowledgement = decodeEnhancedAgentControl(frame);
-        if (!acknowledgement) {
-          UWF_LOG_W("service") << "enhanced mode identity channel rejected invalid control acknowledgement";
-          break;
+      try {
+        for (;;) {
+          EnhancedAgentControlFrame frame{};
+          if (readNamedPipeFrame(pipe.get(), std::as_writable_bytes(std::span{frame}), m_control->stopEvent.get(), kEnhancedAgentExchangeTimeout).result !=
+              NamedPipeIoResult::Completed)
+            break;
+          const auto acknowledgement = decodeEnhancedAgentControl(frame);
+          if (!acknowledgement) {
+            UWF_LOG_W("service") << "enhanced mode identity channel rejected invalid control acknowledgement";
+            break;
+          }
+          {
+            std::scoped_lock lock(m_control->stateMutex);
+            m_control->lastAcknowledgement = *acknowledgement;
+          }
+          m_control->changed.notify_all();
         }
-        {
-          std::scoped_lock lock(m_control->stateMutex);
-          m_control->lastAcknowledgement = *acknowledgement;
-        }
-        m_control->changed.notify_all();
+      } catch (const WindowsSystemError& error) {
+        UWF_LOG_W("service") << "enhanced mode identity channel failed transiently: error=" << error.what();
       }
     }
     if (stopToken.stop_requested()) return;

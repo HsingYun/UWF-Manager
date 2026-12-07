@@ -32,9 +32,9 @@
 #include "application/power/PowerCoordinator.h"
 #include "application/uwf/contracts/UwfCapability.h"
 #include "cases/presentation/views/application/ApplicationUiFixture.h"
+#include "application/commit/CommitWorkflow.h"
 #include "cases/presentation/views/application/ApplicationUiTest.h"
-#include "composition/desktop/ViewModelComposition.h"
-#include "composition/desktop/WorkflowComposition.h"
+#include "composition/desktop/DesktopComposition.h"
 #include "domain/uwf/model/UwfModel.h"
 #include "infrastructure/windows/commit/WindowsCommitTraversalSource.h"
 #include "infrastructure/windows/filesystem/paths/VolumePaths.h"
@@ -44,14 +44,16 @@
 #include "presentation/controls/navigation/Disclosure.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/models/ItemRoles.h"
-#include "presentation/viewmodels/commit/CommitBatchViewModel.h"
-#include "presentation/views/commit/CommitDispatcher.h"
+#include "presentation/viewmodels/commit/CommitDispatcher.h"
+#include "presentation/viewmodels/commit/CommitReportViewModel.h"
+#include "presentation/viewmodels/overlay/OverlayViewModel.h"
 #include "presentation/views/commit/CommitReportDialog.h"
 #include "presentation/views/configuration/volumes/VolumeTab.h"
 #include "presentation/views/power/PowerActionDialog.h"
 #include "simulation/app/ConfigurationState.h"
 #include "simulation/app/MemoryFileStagingStore.h"
 #include "simulation/ui/FileDialogStub.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/CommitBatchFixture.h"
 #include "support/app/UwfMaintenanceFixture.h"
@@ -75,7 +77,7 @@ class ApplicationCommitPowerTests final : public ApplicationUiTest {
   void powerButtonContentAlignment_data();
   void powerButtonContentAlignment();
   void diskCommitActionsRouteSelectedTargetsAndHonorCancellation();
-  void commitDispatcherRejectsUnaddressablePathsAndReleasesObservationPause();
+  void commitDispatcherRejectsUnaddressablePaths();
   void commitDispatcherConfirmsAndReportsARealFileThroughTheRepository();
   void commitDispatcherRoutesAnExistingRegistryValueThroughTheRepository();
   void safePowerActionsRequireConfirmationAndUseTheInjectedRepository();
@@ -102,13 +104,15 @@ class ObservedPowerRepository final : public app::UwfMaintenanceRepository {
       : m_repository(std::move(repository)), m_beforePower(std::move(beforePower)) {}
   app::CommitRequirement fileCommitRequirement(const std::string& volume) const override { return m_repository->fileCommitRequirement(volume); }
   app::CommitRequirement registryCommitRequirement() const override { return m_repository->registryCommitRequirement(); }
+  app::CommitRequirement registryDeletionCommitRequirement() const override { return m_repository->registryDeletionCommitRequirement(); }
   app::AutomaticCommitDisposition automaticFileCommitDisposition(const std::string& volume) const override {
     return m_repository->automaticFileCommitDisposition(volume);
   }
   app::CommitRequirement registryWriteRequirement() const override { return m_repository->registryWriteRequirement(); }
   std::vector<std::shared_ptr<app::UwfVolumeTarget>> prepareVolumeTargets() const override { return m_repository->prepareVolumeTargets(); }
   std::shared_ptr<app::UwfRegistryMaintenanceTarget> prepareRegistryMaintenance() const override { return m_repository->prepareRegistryMaintenance(); }
-  std::shared_ptr<app::UwfRegistryExclusionConfiguration> prepareRegistryExclusions() const override { return m_repository->prepareRegistryExclusions(); }
+  std::vector<std::string> nextRegistryExclusions() const override { return m_repository->nextRegistryExclusions(); }
+  void addNextRegistryExclusion(const std::string& key) const override { m_repository->addNextRegistryExclusion(key); }
   std::function<void()> preparePowerAction(app::PowerAction action) const override {
     return [work = m_repository->preparePowerAction(action), before = m_beforePower] {
       before();
@@ -149,9 +153,10 @@ void approveNestedPowerConfirmation(QObject* context) {
 void ApplicationCommitPowerTests::diskCommitActionsRouteSelectedTargetsAndHonorCancellation() {
   uwf::simulation::FileDialogStub files;
   const core::VolumeInfo disk{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported};
-  ui::VolumeTab tab(std::make_shared<presentation::VolumeConfigurationViewModel>(disk, true), files, nullptr,
-                    uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
-  tab.viewModel().applySnapshot(uwf::simulation::application::editableSnapshot());
+  auto editor = std::make_shared<app::VolumeConfigurationEditor>(disk, true);
+  editor->applySnapshot(uwf::simulation::application::editableSnapshot());
+  ui::VolumeTab tab(std::make_shared<presentation::VolumeConfigurationViewModel>(editor), files, nullptr,
+                    uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
   tab.resize(test::boundedWindowSize(tab, QSize(900, 600)));
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
@@ -197,18 +202,25 @@ void ApplicationCommitPowerTests::diskCommitActionsRouteSelectedTargetsAndHonorC
   QVERIFY(std::ranges::all_of(files.requests, [](const auto& request) { return request.initialPath == QStringLiteral("C:\\"); }));
 }
 
-void ApplicationCommitPowerTests::commitDispatcherRejectsUnaddressablePathsAndReleasesObservationPause() {
+void ApplicationCommitPowerTests::commitDispatcherRejectsUnaddressablePaths() {
   UwfMaintenanceFixture fixture;
   const auto ports = uwf::test::localDesktopPorts();
-  const auto overlay = uwf::composition::createViewModelFactory(fixture.backend, ports)->overlay();
-  auto dispatcher = uwf::composition::createCommitDispatcher(
-      fixture.repository(), [overlay] { return overlay->pauseObservation(); }, ports.traversal, ports.writeText, ports.fileDialogs, nullptr);
+  const auto overlay = uwf::composition::createViewModelFactory(fixture.system, ports)->overlay();
+  int usageRefreshes = 0;
+  auto dispatcher = uwf::composition::createCommitDispatcher({.repository = fixture.repository(),
+                                                              .onCommitExecuted =
+                                                                  [overlay, &usageRefreshes] {
+                                                                    ++usageRefreshes;
+                                                                    overlay->requestFreshUsage();
+                                                                  },
+                                                              .traversal = ports.traversal,
+                                                              .writeText = ports.writeText,
+                                                              .fileDialogs = ports.fileDialogs});
   const auto before = fixture.backend->snapshot();
 
   dispatcher->commitFilePath({});
-  QVERIFY(!overlay->observationPaused());
   QVERIFY(test::driveModalDialog(*this, [&] { dispatcher->commitFilePath(QStringLiteral("relative/path.txt")); }, [](QDialog& warning) { warning.accept(); }));
-  QVERIFY(!overlay->observationPaused());
+  QCOMPARE(usageRefreshes, 0);
   QVERIFY(writes(fixture).empty());
   QVERIFY(fixture.backend->snapshot() == before);
   QCOMPARE(fixture.state->volumeReads, 0);
@@ -230,20 +242,26 @@ void ApplicationCommitPowerTests::commitDispatcherConfirmsAndReportsARealFileThr
   fixture.stageFile(path, "committed payload");
 
   const auto ports = uwf::test::localDesktopPorts();
-  const auto overlay = uwf::composition::createViewModelFactory(fixture.backend, ports)->overlay();
-  auto dispatcher = uwf::composition::createCommitDispatcher(
-      fixture.repository(), [overlay] { return overlay->pauseObservation(); }, ports.traversal, ports.writeText, ports.fileDialogs, nullptr);
+  const auto overlay = uwf::composition::createViewModelFactory(fixture.system, ports)->overlay();
+  int usageRefreshes = 0;
+  auto dispatcher = uwf::composition::createCommitDispatcher({.repository = fixture.repository(),
+                                                              .onCommitExecuted =
+                                                                  [overlay, &usageRefreshes] {
+                                                                    ++usageRefreshes;
+                                                                    overlay->requestFreshUsage();
+                                                                  },
+                                                              .traversal = ports.traversal,
+                                                              .writeText = ports.writeText,
+                                                              .fileDialogs = ports.fileDialogs});
 
   bool confirmationAccepted = false;
   bool reportObserved = false;
   bool reportSucceeded = false;
-  bool observationWasPaused = false;
   QTimer modalDriver;
   modalDriver.setInterval(1);
   connect(&modalDriver, &QTimer::timeout, this, [&] {
     auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
     if (!dialog) return;
-    observationWasPaused |= overlay->observationPaused();
     if (test::driveCommitOperation(dialog, reportObserved, confirmationAccepted)) return;
     if (auto* table = dialog->findChild<QTableView*>(); table && table->model()->columnCount() == 4) {
       reportObserved = true;
@@ -270,13 +288,12 @@ void ApplicationCommitPowerTests::commitDispatcherConfirmsAndReportsARealFileThr
   QVERIFY(confirmationAccepted);
   QVERIFY(reportObserved);
   QVERIFY(reportSucceeded);
-  QVERIFY(observationWasPaused);
-  QVERIFY(!overlay->observationPaused());
+  QCOMPARE(usageRefreshes, 1);
   QCOMPARE(fixture.state->commits, std::vector<std::string>{windows::systemCommitTraversalSource()->resolveFileTarget(path).relativePath.toStdString()});
 
   QVERIFY(test::driveModalDialog(*this, [&] { dispatcher->commitFilePath(path); }, [](QDialog& confirmation) { confirmation.reject(); }));
   QCOMPARE(fixture.state->commits.size(), std::size_t{1});
-  QVERIFY(!overlay->observationPaused());
+  QCOMPARE(usageRefreshes, 1);
 }
 
 void ApplicationCommitPowerTests::commitDispatcherRoutesAnExistingRegistryValueThroughTheRepository() {
@@ -286,20 +303,26 @@ void ApplicationCommitPowerTests::commitDispatcherRoutesAnExistingRegistryValueT
   fixture.stageRegistryValue(key.toStdString(), valueName.toStdString(), "Controlled Windows product");
 
   const auto ports = uwf::test::localDesktopPorts();
-  const auto overlay = uwf::composition::createViewModelFactory(fixture.backend, ports)->overlay();
-  auto dispatcher = uwf::composition::createCommitDispatcher(
-      fixture.repository(), [overlay] { return overlay->pauseObservation(); }, ports.traversal, ports.writeText, ports.fileDialogs, nullptr);
+  const auto overlay = uwf::composition::createViewModelFactory(fixture.system, ports)->overlay();
+  int usageRefreshes = 0;
+  auto dispatcher = uwf::composition::createCommitDispatcher({.repository = fixture.repository(),
+                                                              .onCommitExecuted =
+                                                                  [overlay, &usageRefreshes] {
+                                                                    ++usageRefreshes;
+                                                                    overlay->requestFreshUsage();
+                                                                  },
+                                                              .traversal = ports.traversal,
+                                                              .writeText = ports.writeText,
+                                                              .fileDialogs = ports.fileDialogs});
 
   bool confirmationAccepted = false;
   bool reportSucceeded = false;
   bool reportObserved = false;
-  bool observationWasPaused = false;
   QTimer modalDriver;
   modalDriver.setInterval(1);
   connect(&modalDriver, &QTimer::timeout, this, [&] {
     auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
     if (!dialog) return;
-    observationWasPaused |= overlay->observationPaused();
     if (test::driveCommitOperation(dialog, reportObserved, confirmationAccepted)) return;
     if (auto* table = dialog->findChild<QTableView*>(); table && table->model()->columnCount() == 4) {
       reportObserved = true;
@@ -325,8 +348,7 @@ void ApplicationCommitPowerTests::commitDispatcherRoutesAnExistingRegistryValueT
 
   QVERIFY(confirmationAccepted);
   QVERIFY(reportSucceeded);
-  QVERIFY(observationWasPaused);
-  QVERIFY(!overlay->observationPaused());
+  QCOMPARE(usageRefreshes, 1);
   QCOMPARE(fixture.state->registryCommits.size(), std::size_t{1});
   QCOMPARE(fixture.state->registryCommits.front().key, key.toStdString());
   QCOMPARE(fixture.state->registryCommits.front().valueName, valueName.toStdString());
@@ -334,19 +356,19 @@ void ApplicationCommitPowerTests::commitDispatcherRoutesAnExistingRegistryValueT
 
 void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheInjectedRepository() {
   UwfMaintenanceFixture fixture;
-  uwf::simulation::application::MemoryFileStagingStore staging;
+  auto staging = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto controller = uwf::composition::createPowerCoordinator(
-      {fixture.repository(), staging, uwf::app::UwfCapability::Available, uwf::windows::systemCommitTraversalSource()}, nullptr);
+      {fixture.repository(), staging, uwf::windows::systemCommitTraversalSource()}, nullptr);
 
   QVERIFY(test::driveModalDialog(*this, [&] { controller->safeShutdown(); }, [](QDialog& dialog) { dialog.reject(); }));
   QVERIFY(writes(fixture).empty());
   QCOMPARE(fixture.state->filterReads, 0);
 
   UwfMaintenanceFixture unreadable;
-  uwf::simulation::application::MemoryFileStagingStore unreadableStore;
-  unreadableStore.readFailure = QStringLiteral("registry staging data is corrupt");
+  auto unreadableStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+  unreadableStore->readFailure = QStringLiteral("registry staging data is corrupt");
   auto unreadableController = uwf::composition::createPowerCoordinator(
-      {unreadable.repository(), unreadableStore, uwf::app::UwfCapability::Available, uwf::windows::systemCommitTraversalSource()}, nullptr);
+      {unreadable.repository(), unreadableStore, uwf::windows::systemCommitTraversalSource()}, nullptr);
   bool readFailureStayedInPowerDialog = false;
   bool readFailureDetailsVisible = false;
   QTimer unreadableDriver;
@@ -357,12 +379,13 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
     auto* details = visiblePowerFailureDetails(dialog);
     if (!details || !details->isVisible()) return;
     readFailureStayedInPowerDialog = dialog->objectName() == QStringLiteral("powerConfirmDialog");
-    readFailureDetailsVisible = details->toPlainText().contains(unreadableStore.readFailure);
+    readFailureDetailsVisible = details->toPlainText().contains(unreadableStore->readFailure);
     dialog->reject();
     unreadableDriver.stop();
   });
   unreadableDriver.start();
   unreadableController->safeShutdown();
+  QTRY_VERIFY(!unreadableController->active());
   QVERIFY(readFailureStayedInPowerDialog);
   QVERIFY(readFailureDetailsVisible);
   QCOMPARE(unreadable.state->filterReads, 0);
@@ -370,10 +393,10 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
 
   UwfMaintenanceFixture approvedUnreadable;
 
-  uwf::simulation::application::MemoryFileStagingStore approvedUnreadableStore;
-  approvedUnreadableStore.readFailure = unreadableStore.readFailure;
+  auto approvedUnreadableStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+  approvedUnreadableStore->readFailure = unreadableStore->readFailure;
   auto approvedUnreadableController = uwf::composition::createPowerCoordinator(
-      {approvedUnreadable.repository(), approvedUnreadableStore, uwf::app::UwfCapability::Available, uwf::windows::systemCommitTraversalSource()}, nullptr);
+      {approvedUnreadable.repository(), approvedUnreadableStore, uwf::windows::systemCommitTraversalSource()}, nullptr);
   bool unreadableContinuationBlocked = false;
   QVERIFY(test::driveModalDialog(
       *this, [&] { approvedUnreadableController->safeShutdown(); },
@@ -386,7 +409,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
         auto* details = dialog->findChild<ui::ContentHintBox*>(QStringLiteral("powerStagingFailureDetails"));
         auto* shutdown = dialog->findChild<QPushButton*>(QStringLiteral("dangerBtn"));
         QVERIFY(details && details->isVisible() && shutdown);
-        QVERIFY(details->toPlainText().contains(approvedUnreadableStore.readFailure));
+        QVERIFY(details->toPlainText().contains(approvedUnreadableStore->readFailure));
         QVERIFY(!shutdown->isVisibleTo(dialog) && !shutdown->isEnabled());
         shutdown->click();
         QVERIFY(dialog->isVisible());
@@ -412,20 +435,20 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   auto rejectedRepository = std::make_shared<ObservedPowerRepository>(
       rejectedPower.repository(), [&] { powerInvokedWithPreshutdownToken = rejectedPowerPreshutdownStates == std::vector<bool>{true}; });
   using PreshutdownControlResult = app::PreshutdownControlResult;
-  auto rejectedPowerController = uwf::composition::createPowerCoordinator({rejectedRepository,
-                                                                           staging,
-                                                                           uwf::app::UwfCapability::Available,
-                                                                           uwf::windows::systemCommitTraversalSource(),
-                                                                           {[&] {
-                                                                              powerNotInvokedBeforePreshutdownToken = writes(rejectedPower).empty();
-                                                                              rejectedPowerPreshutdownStates.push_back(true);
-                                                                              return PreshutdownControlResult::Acknowledged;
-                                                                            },
-                                                                            [&]() -> PreshutdownControlResult {
-                                                                              rejectedPowerPreshutdownStates.push_back(false);
-                                                                              throw std::runtime_error("Injected skip-token revocation failure");
-                                                                            }}},
-                                                                          nullptr);
+  auto rejectedPowerController =
+      uwf::composition::createPowerCoordinator({rejectedRepository, staging, uwf::windows::systemCommitTraversalSource(),
+                                                [&] {
+                                                  return app::PreshutdownCommitControl{[&] {
+                                                                                         powerNotInvokedBeforePreshutdownToken = writes(rejectedPower).empty();
+                                                                                         rejectedPowerPreshutdownStates.push_back(true);
+                                                                                         return PreshutdownControlResult::Acknowledged;
+                                                                                       },
+                                                                                       [&]() -> PreshutdownControlResult {
+                                                                                         rejectedPowerPreshutdownStates.push_back(false);
+                                                                                         throw std::runtime_error("Injected skip-token revocation failure");
+                                                                                       }};
+                                                }},
+                                               nullptr);
   bool rejectedPowerConfirmed = false;
   bool rejectedPowerWarningClosed = false;
   bool rejectedPowerOriginalErrorShown = false;
@@ -449,6 +472,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   rejectedPowerDriver.start();
   rejectedPowerController->safeShutdown();
+  QTRY_VERIFY(!rejectedPowerController->active());
   QVERIFY(rejectedPowerConfirmed);
   QVERIFY(rejectedPowerWarningClosed);
   QVERIFY(rejectedPowerOriginalErrorShown);
@@ -481,24 +505,25 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   emptyPreparationDriver.start();
   controller->safeRestart();
+  QTRY_VERIFY(!controller->active());
   QVERIFY(emptyPreparationBlockedAction);
   QCOMPARE(fixture.backend->snapshot().powerRequests, std::vector<compat::PowerAction>{compat::PowerAction::Restart});
 
   UwfMaintenanceFixture directFromSafe;
 
-  uwf::simulation::application::MemoryFileStagingStore directFromSafeStore;
-  directFromSafeStore.entries = {{app::FileStagingKind::File, QStringLiteral("C:\\never-commit.bin")}};
+  auto directFromSafeStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+  directFromSafeStore->entries = {{app::FileStagingKind::File, QStringLiteral("C:\\never-commit.bin")}};
   int directFromSafePreshutdownMarks = 0;
-  auto directFromSafeController = uwf::composition::createPowerCoordinator({directFromSafe.repository(),
-                                                                            directFromSafeStore,
-                                                                            uwf::app::UwfCapability::Available,
-                                                                            uwf::windows::systemCommitTraversalSource(),
-                                                                            {[&] {
-                                                                               ++directFromSafePreshutdownMarks;
-                                                                               return PreshutdownControlResult::Acknowledged;
-                                                                             },
-                                                                             {}}},
-                                                                           nullptr);
+  auto directFromSafeController = uwf::composition::createPowerCoordinator(
+      {directFromSafe.repository(), directFromSafeStore, uwf::windows::systemCommitTraversalSource(),
+       [&] {
+         return app::PreshutdownCommitControl{[&] {
+                                                ++directFromSafePreshutdownMarks;
+                                                return PreshutdownControlResult::Acknowledged;
+                                              },
+                                              {}};
+       }},
+      nullptr);
   bool directOptionAvailableDuringPreparation = false;
   QTimer directFromSafeDriver;
   directFromSafeDriver.setInterval(1);
@@ -515,17 +540,18 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   directFromSafeDriver.start();
   directFromSafeController->safeRestart();
+  QTRY_VERIFY(!directFromSafeController->active());
   QVERIFY(directOptionAvailableDuringPreparation);
-  QCOMPARE(directFromSafeStore.loads, 0);
+  QCOMPARE(directFromSafeStore->loads, 0);
   QCOMPARE(directFromSafe.backend->snapshot().powerRequests, std::vector<compat::PowerAction>{compat::PowerAction::Restart});
   QCOMPARE(directFromSafePreshutdownMarks, 1);
 
   UwfMaintenanceFixture directShutdown;
 
-  uwf::simulation::application::MemoryFileStagingStore directShutdownStore;
-  directShutdownStore.entries = directFromSafeStore.entries;
+  auto directShutdownStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+  directShutdownStore->entries = directFromSafeStore->entries;
   auto directShutdownController = uwf::composition::createPowerCoordinator(
-      {directShutdown.repository(), directShutdownStore, uwf::app::UwfCapability::Available, uwf::windows::systemCommitTraversalSource()}, nullptr);
+      {directShutdown.repository(), directShutdownStore, uwf::windows::systemCommitTraversalSource()}, nullptr);
   bool directShutdownConfirmed = false;
   QTimer directShutdownDriver;
   directShutdownDriver.setInterval(1);
@@ -541,16 +567,17 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   directShutdownDriver.start();
   directShutdownController->safeShutdown();
+  QTRY_VERIFY(!directShutdownController->active());
   QVERIFY(directShutdownConfirmed);
-  QCOMPARE(directShutdownStore.loads, 0);
+  QCOMPARE(directShutdownStore->loads, 0);
   QCOMPARE(directShutdown.backend->snapshot().powerRequests, std::vector<compat::PowerAction>{compat::PowerAction::Shutdown});
 
   UwfMaintenanceFixture direct;
 
-  uwf::simulation::application::MemoryFileStagingStore directStore;
-  directStore.entries = directFromSafeStore.entries;
+  auto directStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+  directStore->entries = directFromSafeStore->entries;
   auto directController = uwf::composition::createPowerCoordinator(
-      {direct.repository(), directStore, uwf::app::UwfCapability::Available, uwf::windows::systemCommitTraversalSource()}, nullptr);
+      {direct.repository(), directStore, uwf::windows::systemCommitTraversalSource()}, nullptr);
   bool directDialogConfirmed = false;
   QTimer directDriver;
   directDriver.setInterval(1);
@@ -566,8 +593,9 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   directDriver.start();
   directController->directRestart();
+  QTRY_VERIFY(!directController->active());
   QVERIFY(directDialogConfirmed);
-  QCOMPARE(directStore.loads, 0);
+  QCOMPARE(directStore->loads, 0);
   QCOMPARE(direct.backend->snapshot().powerRequests, std::vector<compat::PowerAction>{compat::PowerAction::Restart});
 
   QTemporaryDir directory;
@@ -595,22 +623,22 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   (void)staged.useFileSystemTarget(*windows::systemCommitTraversalSource(), stagedPath);
   staged.stageFiles({stagedPath, nestedPath, thirdPath});
 
-  uwf::simulation::application::MemoryFileStagingStore stagedStore;
-  stagedStore.entries = {{app::FileStagingKind::File, stagedPath}, {app::FileStagingKind::Directory, QDir::toNativeSeparators(directory.path())}};
+  auto stagedStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+  stagedStore->entries = {{app::FileStagingKind::File, stagedPath}, {app::FileStagingKind::Directory, QDir::toNativeSeparators(directory.path())}};
   std::vector<bool> stagedPreshutdownStates;
-  auto stagedController = uwf::composition::createPowerCoordinator({staged.repository(),
-                                                                    stagedStore,
-                                                                    uwf::app::UwfCapability::Available,
-                                                                    uwf::windows::systemCommitTraversalSource(),
-                                                                    {[&] {
-                                                                       stagedPreshutdownStates.push_back(true);
-                                                                       return PreshutdownControlResult::Acknowledged;
-                                                                     },
-                                                                     [&] {
-                                                                       stagedPreshutdownStates.push_back(false);
-                                                                       return PreshutdownControlResult::Acknowledged;
-                                                                     }}},
-                                                                   nullptr);
+  auto stagedController = uwf::composition::createPowerCoordinator(
+      {staged.repository(), stagedStore, uwf::windows::systemCommitTraversalSource(),
+       [&] {
+         return app::PreshutdownCommitControl{[&] {
+                                                stagedPreshutdownStates.push_back(true);
+                                                return PreshutdownControlResult::Acknowledged;
+                                              },
+                                              [&] {
+                                                stagedPreshutdownStates.push_back(false);
+                                                return PreshutdownControlResult::Acknowledged;
+                                              }};
+       }},
+      nullptr);
   bool calculationStateVisible = false;
   bool expandedFileCountVisible = false;
   QTimer stagedDriver;
@@ -635,6 +663,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   stagedDriver.start();
   stagedController->safeRestart();
+  QTRY_VERIFY(!stagedController->active());
   QVERIFY(calculationStateVisible);
   QVERIFY(expandedFileCountVisible);
   QCOMPARE(staged.state->commits.size(), std::size_t{3});
@@ -654,7 +683,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
       throw app::OperationError(std::make_error_code(std::errc::permission_denied), "provider failure", app::WriteEffect::Uncertain);
   };
   auto failedController = uwf::composition::createPowerCoordinator(
-      {failed.repository(), stagedStore, uwf::app::UwfCapability::Available, uwf::windows::systemCommitTraversalSource()}, nullptr);
+      {failed.repository(), stagedStore, uwf::windows::systemCommitTraversalSource()}, nullptr);
   QDialog* failedDialog = nullptr;
   bool failedActionClicked = false;
   bool failureDetailsVisible = false;
@@ -682,6 +711,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   failureDriver.start();
   failedController->safeShutdown();
+  QTRY_VERIFY(!failedController->active());
   QCOMPARE(failed.state->commits.size(), std::size_t{3});
   QVERIFY(failed.backend->snapshot().powerRequests.empty());
   QVERIFY(failureDetailsVisible);
@@ -696,7 +726,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
       throw app::OperationError(std::make_error_code(std::errc::permission_denied), "provider failure", app::WriteEffect::Uncertain);
   };
   auto continuedController = uwf::composition::createPowerCoordinator(
-      {continued.repository(), stagedStore, uwf::app::UwfCapability::Available, uwf::windows::systemCommitTraversalSource()}, nullptr);
+      {continued.repository(), stagedStore, uwf::windows::systemCommitTraversalSource()}, nullptr);
   bool continueActionClicked = false;
   bool continueDecisionClicked = false;
   QTimer continueDriver;
@@ -720,6 +750,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   continueDriver.start();
   continuedController->safeShutdown();
+  QTRY_VERIFY(!continuedController->active());
   QVERIFY(continueDecisionClicked);
   QCOMPARE(continued.state->commits.size(), std::size_t{3});
   QCOMPARE(continued.backend->snapshot().powerRequests, std::vector<compat::PowerAction>{compat::PowerAction::Shutdown});
@@ -728,7 +759,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   disabled.state->filterEnabled = false;
 
   auto disabledController = uwf::composition::createPowerCoordinator(
-      {disabled.repository(), stagedStore, uwf::app::UwfCapability::Available, uwf::windows::systemCommitTraversalSource()}, nullptr);
+      {disabled.repository(), stagedStore, uwf::windows::systemCommitTraversalSource()}, nullptr);
   bool noFilesToCommitVisible = false;
   bool disabledActionInitiallyBlocked = false;
   QTimer disabledDriver;
@@ -750,6 +781,7 @@ void ApplicationCommitPowerTests::safePowerActionsRequireConfirmationAndUseTheIn
   });
   disabledDriver.start();
   disabledController->safeShutdown();
+  QTRY_VERIFY(!disabledController->active());
   QVERIFY(disabledActionInitiallyBlocked);
   QVERIFY(noFilesToCommitVisible);
   QCOMPARE(disabled.backend->snapshot().powerRequests, std::vector<compat::PowerAction>{compat::PowerAction::Shutdown});
@@ -783,6 +815,7 @@ void ApplicationCommitPowerTests::commitBatchKeepsApiFailuresAlongsideExistenceO
   auto commitOne = [&attempts](const QString& target) {
     attempts.push_back(target);
     if (target == QStringLiteral("missing")) throw app::OperationError(std::make_error_code(std::errc::no_such_file_or_directory), "target not found");
+    return app::WriteEffect::Confirmed;
   };
   auto exists = [&probes](const QString& target) {
     const int observation = probes[target]++;
@@ -793,9 +826,15 @@ void ApplicationCommitPowerTests::commitBatchKeepsApiFailuresAlongsideExistenceO
   const auto batch = test::makeCommitBatchRequest(app::CommitOperation::DeleteAndPersist, targets, displayOf, commitOne, exists);
   QList<app::CommitNode> reportTargets;
   for (const auto& path : targets) reportTargets.append({app::CommitTargetKind::File, path, {}, {}});
-  presentation::CommitBatchViewModel execution(batch, reportTargets);
-  execution.run({});
-  ui::showCommitReport(nullptr, execution.rows(), batch.operation, {uwf::presentation::CommitCompletion::Cause::Canceled, execution.untouched()});
+  const auto templates = presentation::captureCommitReportTemplates();
+  QList<presentation::CommitReportRow> rows;
+  rows.reserve(reportTargets.size());
+  app::CommitBatchProgress progress;
+  progress.completed = [&](const app::CommitTargetResult& result, const QString&) {
+    rows.append(presentation::makeCommitReportRow(result, reportTargets.at(rows.size()), templates));
+  };
+  const auto summary = app::executeCommitBatch(batch, progress);
+  ui::showCommitReport(nullptr, rows, app::CommitOperation::DeleteAndPersist, {uwf::presentation::CommitCompletion::Cause::Canceled, summary.untouched});
 
   QCOMPARE(attempts, targets);
   QCOMPARE(categories.size(), 3);

@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Simulationsmodus · UWF-Änderungen werden nur im Arbeitsspeicher gespeichert</translation></message>
     <message><source>Access denied</source><translation>Zugriff verweigert</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Text und Skripte (*.txt *.bat *.ps1 *.cmd);;Textdateien (*.txt);;Alle Dateien (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>Der Vorgang kann nicht abgeschlossen werden</translation></message>
     <message><source>Select files</source><translation>Dateien auswählen</translation></message>
     <message><source>Open configuration file</source><translation>Konfigurationsdatei öffnen</translation></message>
     <message><source>Committed to disk</source><translation>Auf Datenträger übernommen</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>Export abgeschlossen</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>Fehlgeschlagen: Datei öffnen (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>Fehlgeschlagen: Datei schreiben (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>%1 Einträge gespeichert unter:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>Ein ganzes Volume (%1) kann nicht ausgenommen werden.</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>Auslagerungs-, Swap- und Ruhezustandsdateien können nicht als Ausschlüsse hinzugefügt werden.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>Das gesamte Verzeichnis kann nicht ausgenommen werden: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>Ein Bestandteil des Registrierungsschlüssels ist zu lang.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>Der Registrierungspfad überschreitet die Verschachtelungsgrenze von UWF.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>Eine Datei oder einen Ordner zur Ausschlussliste hinzufügen.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>Datei zum Hinzufügen auswählen · Dateiausschlüsse.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>Ordner zum Hinzufügen auswählen · Dateiausschlüsse. Alle Unterordner werden einbezogen.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>Pfad des auszunehmenden Registrierungsschlüssels eingeben.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>Pfad des auszunehmenden Registrierungsschlüssels eingeben. / Dauerhafte Speicherung.</translation></message>
     <message><source>Registry key…</source><translation>Registrierung · Schlüssel…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>Overlay-Änderungen dieses Ordners auf Datenträger übernehmen…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>Overlay-Änderungen dieser Datei auf Datenträger übernehmen…</translation></message>
     <message><source>Copied to clipboard</source><translation>In die Zwischenablage kopiert</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>Datei zum Hinzufügen auswählen · Dateiausschlüsse. Mehrfachauswahl möglich.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>Ordner zum Hinzufügen auswählen · Dateiausschlüsse</translation></message>
     <message><source>Add registry exclusion</source><translation>Registrierungsausschluss hinzufügen</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>Pfad %1 liegt nicht auf Volume %2 und kann dort nicht als Ausschluss hinzugefügt werden.</translation></message>
     <message><source>Path is not on this volume</source><translation>Pfad liegt nicht auf diesem Volume</translation></message>
@@ -257,7 +249,6 @@ Nächste Sitzung: %2</translation></message>
     <message><source>✓ Filter: %1</source><translation>✓ Filter: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ Overlay-Warnschwellenwert auf %1 MB gesetzt</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ Kritischer Overlay-Schwellenwert auf %1 MB gesetzt</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ Typ / maximale Kapazität nicht angewendet: UWF ist aktiviert. Deaktivieren Sie UWF und starten Sie zuerst neu.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ Overlay-Typ auf %1 gesetzt</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ Maximale Overlay-Kapazität auf %1 MB gesetzt</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ Volume %1 · UWF-Schutz: %2</translation></message>
@@ -320,9 +311,16 @@ Ausschluss: %1</translation></message>
     <message><source>No current-session registry filter record found.</source><translation>Kein Registrierungsfilter-Datensatz der aktuellen Sitzung gefunden.</translation></message>
 
     <message><source>Export commands to file</source><translation>Befehle in Datei exportieren</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>In Datei exportieren… · Befehl: %1
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n Befehl exportiert nach:
+%1</numerusform>
+            <numerusform>%n Befehle exportiert nach:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>Importieren</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>uwfmgr-Befehle in den Entwurf importieren. Änderungen werden erst nach Bestätigung unter „Prüfen und anwenden“ geschrieben.</translation></message>
     <message><source>Load from file…</source><translation>Aus Datei laden…</translation></message>
@@ -375,6 +373,7 @@ Ausschluss: %1</translation></message>
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>Textdateien (*.txt *.cmd);;Alle Dateien (*)</translation></message>
     <message><source>Status</source><translation>Status</translation></message>
     <message><source>Import failed</source><translation>Import fehlgeschlagen</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>Die Konfiguration hat sich geändert. Prüfen Sie die aktuellen Werte und versuchen Sie es erneut.</translation></message>
     <message><source>Command import is not ready.</source><translation>Der Befehlsimport ist noch nicht bereit.</translation></message>
     <message><source>Nothing to import</source><translation>Keine Befehle zu importieren</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>Keine uwfmgr-Befehle in der Eingabe gefunden.</translation></message>
@@ -387,19 +386,22 @@ Ausschluss: %1</translation></message>
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>Datei %1 ist größer als 5 MB und wurde nicht verarbeitet. Filtern Sie sie zuerst manuell.</translation></message>
     <message><source>Cannot read file</source><translation>Datei nicht lesbar</translation></message>
     <message><source>Could not open file %1: %2</source><translation>Fehlgeschlagen: Datei öffnen (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>Datei %1 ist kein gültiger UTF-8-Text und konnte nicht importiert werden.</translation></message>
     <message><source>Discard pending changes?</source><translation>Ausstehende Änderungen verwerfen?</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>%1 Änderung(en) wurden noch nicht angewendet.
+Discard them and continue?</source><translation><numerusform>%n Änderung wurde noch nicht angewendet.
 
-Änderungen verwerfen und fortfahren?</translation></message>
+Änderung verwerfen und fortfahren?</numerusform><numerusform>%n Änderungen wurden noch nicht angewendet.
+
+Änderungen verwerfen und fortfahren?</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>Unvollständiger uwfmgr-Befehl</translation></message>
     <message><source>Missing size argument (MB)</source><translation>Fehlendes Argument: Größe (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>Die Größe muss eine nicht negative ganze Zahl sein (MB)</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>Geben Sie eine ganze Zahl von 0 bis %1 MB ein. Die maximale Overlaygröße muss mindestens 1 MB betragen.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>Fehlendes Argument: Overlay · Typ (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>Ungültiger Wert: Overlay · Typ: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>Fehlendes Argument: Volume (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>Volume muss ein Laufwerksbuchstabe wie C: sein</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>Verwenden Sie einen Laufwerkbuchstaben (%1), einen Volume-GUID-Pfad (%2) oder einen Gerätepfad (%3).</translation></message>
     <message><source>Missing path argument</source><translation>Fehlendes Argument: Pfad</translation></message>
     <message><source>Missing registry key argument</source><translation>Fehlendes Argument: Registrierung · Schlüssel</translation></message>
     <message><source>Unclosed double quote in command</source><translation>Nicht geschlossenes Anführungszeichen im Befehl</translation></message>
@@ -419,7 +421,6 @@ Discard them and continue?</source><translation>%1 Änderung(en) wurden noch nic
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>Volume %1: UWF Nicht unterstützt</translation></message>
     <message><source>file exclusion</source><translation>Dateiausschluss</translation></message>
     <message><source>registry exclusion</source><translation>Registrierungsausschluss</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>Registrierungsausschlüsse benötigen den hier fehlenden Registrierungstab</translation></message>
     <message><source>Unsupported command</source><translation>Befehl: Nicht unterstützt</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>Overlay-Widget ein- oder ausblenden.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: Aktiviert</translation></message>
@@ -517,17 +518,23 @@ Discard them and continue?</source><translation>%1 Änderung(en) wurden noch nic
     <message><source>Clear…</source><translation>Leeren…</translation></message>
     <message><source>Committing</source><translation>Wird übernommen</translation></message>
     <message><source> · %1 selected</source><translation> · %1 ausgewählt</translation></message>
-    <message><source>%1 changes</source><translation>%1 Änderungen</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n Änderung</numerusform><numerusform>%n Änderungen</numerusform></translation></message>
     <message><source>%1 commands</source><translation>%1 Befehle</translation></message>
-    <message><source>%1 items</source><translation>%1 Einträge</translation></message>
-    <message><source>%1 items · %2</source><translation>%1 Einträge · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>%1 ausstehende Änderungen</translation></message>
-    <message><source>%1 records</source><translation>%1 Datensätze</translation></message>
-    <message><source>%1 records · %2 total</source><translation>%1 Datensätze · %2 insgesamt</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n Eintrag</numerusform><numerusform>%n Einträge</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n Eintrag · %1</numerusform><numerusform>%n Einträge · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n ausstehende Änderung</numerusform><numerusform>%n ausstehende Änderungen</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n Datensatz</numerusform><numerusform>%n Datensätze</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n Datensatz · %1 insgesamt</numerusform><numerusform>%n Datensätze · %1 insgesamt</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>%1 ausgewählt</translation></message>
-    <message><source>/ %1 files</source><translation>/ %1 Dateien</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln Datei</numerusform>
+            <numerusform>/ %Ln Dateien</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32 Bit</translation></message>
     <message><source>64-bit</source><translation>64 Bit</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;Veröffentlicht unter der &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Die vollständigen Bedingungen stehen in der mitgelieferten LICENSE-Datei.&lt;/p&gt;&lt;p&gt;Sie dürfen die Software unter GPL v3 weitergeben oder ändern. Sie wird ohne jegliche Gewährleistung bereitgestellt.&lt;/p&gt;</translation></message>
@@ -672,7 +679,7 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
     <message><source>Line</source><translation>Zeile</translation></message>
     <message><source>Local disk (%1)</source><translation>Lokaler Datenträger (%1)</translation></message>
     <message><source>Log level</source><translation>Protokollstufe</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>Protokolle konnten nicht gelesen werden. Versuchen Sie es erneut oder prüfen Sie den Zugriff auf die Protokolldatei.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>Protokolle konnten nicht gelesen werden. Versuchen Sie erneut zu lesen oder prüfen Sie die Fehlerdetails unten.</translation></message>
     <message><source>Maximize</source><translation>Maximieren</translation></message>
     <message><source>Message details</source><translation>Nachrichtendetails</translation></message>
     <message><source>Minimize</source><translation>Minimieren</translation></message>
@@ -841,7 +848,7 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
     <message><source>Try another search term.</source><translation>Versuchen Sie einen anderen Suchbegriff.</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>Deaktivieren Sie UWF und starten Sie neu, bevor Sie den Overlay-Typ oder die maximale Kapazität ändern.</translation></message>
     <message><source>UI agent</source><translation>UI-Agent</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1 Zeilen</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n Zeile</numerusform><numerusform>UTF-8 · %n Zeilen</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>Die UWF-Konfiguration konnte nicht gelesen werden. Prüfen Sie, ob Unified Write Filter in Windows installiert ist, und lesen Sie erneut ein.</translation></message>
     <message><source>UWF feature</source><translation>UWF-Feature</translation></message>
     <message><source>UWF filter</source><translation>UWF-Filter</translation></message>
@@ -897,10 +904,7 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
 
     <message><source>Command processing result</source><translation>Ergebnis der Befehlsverarbeitung</translation></message>
     <message><source>Copy command</source><translation>Befehl kopieren</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · %1 Zweige konnten nicht gelesen werden</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>%1 Zweige konnten nicht gelesen werden. Mit gefundenen Inhalten fortfahren oder nur fehlgeschlagene Einträge erneut versuchen.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>%1 Dateien · %2 Ordner</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>%1 Werte · %2 Schlüssel</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · %n Zweig konnte nicht gelesen werden</numerusform><numerusform> · %n Zweige konnten nicht gelesen werden</numerusform></translation></message>
     <message><source>Attempts</source><translation>Versuche</translation></message>
     <message><source>Cancel remaining tasks</source><translation>Restliche Aufgaben abbrechen</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>Nur erfolgreich durchsuchte Inhalte übernehmen. Nicht gelesene Zweige bleiben unverändert.</translation></message>
@@ -949,8 +953,7 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
     <message><source>No operations succeeded</source><translation>Keine Vorgänge erfolgreich</translation></message>
     <message><source>No targets to process</source><translation>Keine Ziele zu verarbeiten</translation></message>
     <message><source>Commit interrupted</source><translation>Übernahme unterbrochen</translation></message>
-    <message><source>%1 items were not processed.</source><translation>%1 Elemente wurden nicht verarbeitet.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>%1 Registrierungsvorgänge sind fehlgeschlagen.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>%n Element wurde nicht verarbeitet.</numerusform><numerusform>%n Elemente wurden nicht verarbeitet.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>Der Ordner ist nicht vorhanden.</translation></message>
     <message><source>Access denied.</source><translation>Zugriff verweigert.</translation></message>
     <message><source>An item with this name already exists.</source><translation>Ein Element mit diesem Namen ist bereits vorhanden.</translation></message>
@@ -1105,6 +1108,10 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>Wird nach dem Anwenden beim nächsten Start wirksam.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>Gespeicherten Modus verwenden</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1335,6 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>Der Ausschlusspfad enthält Zeichen, die UWF nicht unterstützt.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>Der Ausschlusspfad überschreitet die Längenbegrenzung von UWF.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>Solange HORM aktiv ist, können Datei- und Registrierungsänderungen nicht übernommen werden.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>Solange HORM aktiv ist, sind Schreibvorgänge in der Registrierung nicht möglich.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>Solange der Modus für schreibgeschützte Medien aktiv ist, können Schreibvorgänge in der Registrierung nicht dauerhaft gespeichert werden.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>Solange der Modus für schreibgeschützte Medien aktiv ist, können Datei- und Registrierungsänderungen nicht übernommen werden.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>Fängt Schreibzugriffe auf physische Medien einschließlich Metadaten ab. Ausschlüsse umgehen den Schutz nicht. Einzelne Datei- und Registrierungsänderungen können nicht übernommen werden; Full Commit ist ein separater globaler Vorgang.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>Solange HORM aktiv ist, können UWF-Einstellungen nicht geändert werden.</translation></message>
@@ -1424,7 +1429,6 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>Erfolgreich gespeicherte Änderungen lassen sich durch einen Neustart nicht mehr rückgängig machen.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>Erfolgreich gespeicherte Änderungen bleiben erhalten</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>Der HORM-Zustand ist unbekannt. Lesen Sie den Zustand erneut, bevor Sie fortfahren.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>Der HORM-Zustand ist unbekannt. Aktualisieren Sie den Zustand, bevor Sie fortfahren.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>Der Übernahme- oder HORM-Zustand ist unbekannt. Aktualisieren Sie den Zustand, bevor Sie fortfahren.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>Der aktuelle UWF-Zustand konnte nicht gelesen werden. Aktualisieren Sie den Zustand, bevor Sie fortfahren.</translation></message>
@@ -1535,7 +1539,6 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>Die Konfiguration des Speicherorts und die Übernahme des gesamten Volumes erfordern unterschiedliche aktuelle UWF-Modi.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>Wählen Sie vor dem Anwenden ein Speichervolume aus.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>Die Konfiguration eines Speicherorts auf einem Datenträger steht im Konflikt mit dem angeforderten RAM-Overlay.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>Wenden Sie die Filteränderung an und starten Sie neu, bevor Sie das gesamte Volume übernehmen.</translation></message>
     <message><source>Canceled</source><translation>Abgebrochen</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>Das geprüfte Speichervolume ist nicht mehr verfügbar. Kehren Sie zur Bearbeitung zurück und wählen Sie ein anderes Volume aus.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>Dieses Volume kann nicht bei UWF registriert werden, da sein Speicherbus nicht unterstützt wird.</translation></message>
@@ -1546,7 +1549,9 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>Pausierte Einträge: %1 · Pausierte Dateien: %2</translation></message>
     <message><source>Read-only ROM</source><translation>Schreibgeschütztes ROM</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 Änderungen · %2 Befehle</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n Befehl</numerusform><numerusform>%n Befehle</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>Das Dateisystem konnte nicht ermittelt werden. Dateiausschlüsse und dateiweise Übernahmen sind vorübergehend nicht verfügbar.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>Änderungen an der Registrierung können weiterhin übernommen werden. Eine dateiweise Übernahme ist nicht möglich, da das Dateisystem nicht ermittelt werden konnte.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>Dateisystem %1: Dateiausschlüsse und dateiweise Übernahmen werden nicht unterstützt.</translation></message>
     <message><source>Applying changes</source><translation>Änderungen werden angewendet</translation></message>
     <message><source>Automatic commits paused</source><translation>Automatische Übernahmen pausiert</translation></message>
@@ -1564,8 +1569,218 @@ Verwalten Sie Volumeschutz, Overlay, Ausschlüsse und vorgemerkte Dateien.</tran
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>Schwellenwertänderungen erfordern eine Registrierungsübernahme, die im schreibgeschützten ROM-Modus nicht verfügbar ist.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Windows schließt den Vorgang ab. Dies kann etwas dauern.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM ist deaktiviert. Automatische Übernahmen vorgemerkter Dateien sind bis zum Neustart pausiert. Manuelle Vorgänge richten sich nach den aktuellen UWF-Funktionen.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>Dieser Konfigurationsschnappschuss enthält Einstellungen, für die UWF in der aktuellen Sitzung deaktiviert sein muss. Deaktivieren Sie UWF und starten Sie neu, bevor Sie ihn ausführen.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>Aktionen der aktuellen Sitzung (HORM, FullCommit und Zurücksetzen des persistenten Overlays; unter „Ausstehende Änderungen“ exportieren)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>Zum gleichzeitigen Aufheben des Schutzes muss der vollständige Volumeumfang der nächsten Sitzung bestätigt sein.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>Der schreibgeschützte Medienmodus kann auf diesem Host nicht überprüft werden, sodass gewöhnliche UWF-Einstellungen auf dem geschützten Systemvolume möglicherweise nicht dauerhaft gespeichert werden. Deaktivieren Sie UWF und starten Sie neu, bevor Sie sie ändern.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>Das Volume-Inventar der nächsten Sitzung ist unvollständig; Offline- oder nicht aufgezählte Volumes fehlen möglicherweise.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>Die Konfiguration des Volumes für die nächste Sitzung konnte nicht bestätigt werden. Aktualisieren Sie vor dem Entfernen von Ausschlüssen.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>Der aktuelle Schutzstatus des Volumes konnte nicht bestätigt werden. Aktualisieren Sie vor dem Prüfen des Overlays.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>Der aktuelle Schutzstatus des Volumes konnte nicht bestätigt werden. Aktualisieren Sie vor dem Übernehmen von Änderungen.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>Es kann nicht bestätigt werden, dass Ausschlüsse Schreibvorgänge dauerhaft speichern, solange die aktuellen Overlay-Flags nicht unterstützt werden.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>Das System hat die Löschanforderung angenommen, aber der Zielzustand konnte nicht überprüft werden: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>Das Löschen des Dienstes für den erweiterten Modus wurde angefordert, aber der endgültige Dienststatus konnte nicht überprüft werden.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>Das Löschen des Dienstes für den erweiterten Modus wurde angefordert, aber Dienst- oder Konfigurationsreste sind noch vorhanden.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>Zuletzt beobachtete Nutzung</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>Fehler beim Aktualisieren der Nutzung</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>Der Dienst für den erweiterten Modus konnte das Überspringen automatischer Datei-Commits nicht bestätigen. Die direkte Energieaktion wurde abgebrochen.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>Mehrere Einträge in diesem Verzeichnis unterscheiden sich nur durch Groß-/Kleinschreibung (%1 und %2) und können von UWF nicht eindeutig festgeschrieben werden.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · %n übergeordneter Ordner oder Schlüssel beibehalten</numerusform>
+            <numerusform> · %n übergeordnete Ordner oder Schlüssel beibehalten</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>%n Zweig konnte nicht gelesen werden. Mit gefundenen Inhalten fortfahren oder nur fehlgeschlagene Einträge erneut versuchen.</numerusform>
+            <numerusform>%n Zweige konnten nicht gelesen werden. Mit gefundenen Inhalten fortfahren oder nur fehlgeschlagene Einträge erneut versuchen.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n Datei</numerusform>
+            <numerusform>%n Dateien</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n Ordner</numerusform>
+            <numerusform>%n Ordner</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n Eintrag ist bereits in der Ausschlussliste enthalten.</numerusform>
+            <numerusform>%n Einträge sind bereits in der Ausschlussliste enthalten.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n Schlüssel</numerusform>
+            <numerusform>%n Schlüssel</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>%n Registrierungsvorgang ist fehlgeschlagen.</numerusform>
+            <numerusform>%n Registrierungsvorgänge sind fehlgeschlagen.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n Wert</numerusform>
+            <numerusform>%n Werte</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n Eintrag gespeichert unter:
+%1</numerusform>
+            <numerusform>%n Einträge gespeichert unter:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>Ein Volume-Stammverzeichnis kann nicht gelöscht werden.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>Bereits in der Ausschlussliste: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>Nur verarbeitbare Ziele löschen und übernehmen. Übersprungene Einträge sowie ihre übergeordneten Ordner oder Schlüssel werden beibehalten.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>Registrierungsänderungen aus der aktiven Struktur löschen und übernehmen. Dies kann nicht rückgängig gemacht werden.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Speicherort des Disk-Overlays</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Kritischer Schwellenwert des Overlays erreicht. Ein Neustart behält persistente Overlay-Daten bei; leeren Sie das persistente Overlay oder passen Sie die Overlay-Einstellungen an.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Warnschwellenwert des Overlays erreicht. Ein Neustart behält persistente Overlay-Daten bei; leeren Sie das persistente Overlay oder passen Sie die Overlay-Einstellungen an.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>Registrierungsschlüssel nicht gefunden: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>Wählen Sie einen Unterordner statt des Volume-Stammverzeichnisses.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>Einige Änderungen wurden möglicherweise bereits geschrieben. Der Systemzustand wird automatisch aktualisiert; öffnen Sie „Prüfen und anwenden“ erneut, um verbleibende Änderungen nochmals zu versuchen.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>Einige übergeordnete Ordner oder Schlüssel werden beibehalten</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>Der zuvor ausgewählte Registrierungsschlüssel ist nicht mehr verfügbar.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>Der zuvor ausgewählte Registrierungswert ist nicht mehr verfügbar.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>Dieser Registrierungsschlüssel kann in diesem Modus nicht ausgewählt werden: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1 (bereits konfiguriert)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>Ein konfigurierter Warnungs- oder kritischer Schwellenwert liegt bei oder über der maximalen Overlay-Kapazität und wird möglicherweise nie ausgelöst, bevor das Overlay voll ist.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>Ein Volume-Stammverzeichnis dient nur der Diagnose und kann nicht übernommen werden.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>Löschen persistenter Daten beim nächsten Start abbrechen</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>Bricht die geplante Löschung ab. Da UWF für den nächsten Start deaktiviert ist, wird das persistente Overlay nicht geladen.</translation></message>
+    <message><source>Critical Off</source><translation>Kritisch Aus</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>Deaktiviert UWF beim nächsten Start und hebt aktuelle Beschränkungen für schreibgeschützte Medien sofort auf.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>Das Deaktivieren von UWF hebt die Commit-Beschränkungen für schreibgeschützte Medien für den Rest dieses Starts sofort auf und blockiert die Übernahme des gesamten Volumes sowie HORM bis zum Neustart.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>Das Aktivieren von HORM und das Ändern des UWF-Schutzes können nicht zusammen angewendet werden.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>Die Übernahme des gesamten Volumes und das Ändern des UWF-Schutzes können nicht zusammen angewendet werden. Wenden Sie zuerst die Übernahme des gesamten Volumes an und ändern Sie dann den UWF-Schutz.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>Die Übernahme des gesamten Volumes steht im Entwurf aus und hat noch nicht begonnen. Durch Bestätigen wird sie aus dem Entwurf entfernt.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>Der Modus „Gesamtes Volume übernehmen“ ist aktiv; einzelne Datei- und Registrierungsübernahmen sind nicht verfügbar.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>Der Modus „Gesamtes Volume übernehmen“ ist aktiv; neue Änderungen werden direkt gespeichert. Nur das Löschen von Registrierungseinträgen bleibt verfügbar.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>HORM ist noch nicht aktiviert. Durch Bestätigen wird die ausstehende Aktivierung aus dem Entwurf entfernt, ohne das System zu ändern.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>HORM ist in der aktuellen Sitzung noch aktiv. Durch Bestätigen wird die ausstehende Deaktivierung aus dem Entwurf entfernt, ohne das System zu ändern.</translation></message>
+    <message><source>Last refresh error</source><translation>Letzter Aktualisierungsfehler</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>Nächste Sitzung: weiterhin abgedeckt durch %1</translation></message>
+    <message><source>Not processed</source><translation>Nicht verarbeitet</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>Nicht verarbeitet, da der Vorgang abgebrochen wurde.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>Nicht verarbeitet, da der Vorgang unterbrochen wurde.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>Der Modus für schreibgeschützte Medien erfordert RAM. Deaktivieren Sie ihn vor dem Anwenden in den erweiterten Overlay-Einstellungen.</translation></message>
+    <message><source>Remove from draft</source><translation>Aus Entwurf entfernen</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>Ausstehende HORM-Deaktivierung aus dem Entwurf entfernen?</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>Ausstehende HORM-Aktivierung aus dem Entwurf entfernen?</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>Ausstehende Übernahme des gesamten Volumes aus dem Entwurf entfernen?</translation></message>
+    <message><source>Restore for next session</source><translation>Für nächste Sitzung wiederherstellen</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>Explizit beibehalten (überschreibt den Standard für das Datenträger-Overlay). Wird nach dem Anwenden beim nächsten Start wirksam.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>Ausführung im Kompatibilitätsmodus. Diese Windows-Edition unterstützt Unified Write Filter möglicherweise nicht; prüfen Sie die Verfügbarkeit oder lesen Sie erneut.</translation></message>
+    <message><source>Suppressed until restart</source><translation>Bis zum Neustart unterdrückt</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>Der UWF-Filterstatus wurde während dieses Starts bereits geändert. Starten Sie neu, bevor Sie das gesamte Volume übernehmen.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>Dieser Konfigurationsschnappschuss enthält Einstellungen, für die UWF in der aktuellen Sitzung deaktiviert sein muss. Deaktivieren Sie UWF und starten Sie neu, bevor Sie ihn ausführen. Datei- und Registrierungsausschlüsse in diesem Skript wirken additiv und entfernen keine vorhandenen Ausschlüsse.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>Dieser Ordner befindet sich auf einem UWF-geschützten Volume, daher wurde UWF.ini in das Overlay geschrieben. Übernehmen Sie UWF.ini auf den Datenträger, um die Datei nach einem Neustart zu behalten (das Hinzufügen eines Dateiausschlusses wird erst nach einem Neustart wirksam).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>Dieser Pfad wird von einem Dateiausschluss der aktuellen Sitzung abgedeckt und kann nicht übernommen werden.
+Ausschluss: %1</translation></message>
+    <message><source>Warning Off</source><translation>Warnung Aus</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>Dieser Konfigurationsschnappschuss enthält Einstellungen, für die UWF in der aktuellen Sitzung deaktiviert sein muss. Deaktivieren Sie UWF und starten Sie neu, bevor Sie ihn ausführen. Dieses Skript enthält ausdrückliche Ausschlussentfernungen aus ausstehenden Änderungen; andere vorhandene Datei- und Registrierungsausschlüsse bleiben erhalten.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>Dieser Ordner befindet sich auf einem UWF-geschützten Volume, daher wurde UWF.ini in das Overlay geschrieben und geht nach einem Neustart verloren. Einzelne Dateiübernahmen sind für diesen Speicherort nicht verfügbar; kopieren Sie UWF.ini vor dem Neustart auf ein ungeschütztes Volume.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>Zugriff auf Registrierungsschlüssel %1 nicht möglich: %2</translation></message>
+    <message><source>Files or folders…</source><translation>Dateien oder Ordner…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>Dateien oder Ordner durchsuchen und zur Ausschlussliste hinzufügen.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>Einen Registrierungsschlüssel durchsuchen und zur Ausschlussliste hinzufügen.</translation></message>
+    <message><source>Enter path…</source><translation>Pfad eingeben…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>Datei- oder Ordnerpfad für die Ausschlussliste eingeben.</translation></message>
+    <message><source>Add file exclusion</source><translation>Dateiausschluss hinzufügen</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>Geben Sie einen Datei- oder Ordnerpfad auf diesem Volume ein. Noch nicht vorhandene Pfade sind zulässig.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>Geben Sie einen Registrierungsschlüsselpfad unter HKEY_LOCAL_MACHINE ein. Noch nicht vorhandene Schlüssel sind zulässig.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>Akzeptiert einen vollständigen Pfad auf %1 oder einen volumerelativen Pfad ab \.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>Geben Sie einen volumerelativen Pfad ein, der mit \ beginnt.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>Geben Sie einen Pfad auf diesem Volume ein.</translation></message>
+    <message><source>Example: %1</source><translation>Beispiel: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>Pfade mit abschließendem Backslash schließen Dateien im Ordner nicht aus. Entfernen Sie den abschließenden Backslash, um den Ordner samt Inhalt auszuschließen.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>Schlüssel mit abschließendem Backslash schließen Unterschlüssel und Werte nicht aus. Entfernen Sie den abschließenden Backslash, um den Schlüssel samt Unterschlüsseln auszuschließen.</translation></message>
+    <message><source>Will be added as</source><translation>Wird hinzugefügt als</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>Zum Durchsuchen ist ein Laufwerksbuchstabe erforderlich. Geben Sie stattdessen einen volumerelativen Pfad ein.</translation></message>
 </context>
 </TS>

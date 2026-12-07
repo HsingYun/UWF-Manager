@@ -10,10 +10,11 @@
 #include <QScopeGuard>
 #include <QTest>
 #include <QTimer>
-#include <QVariant>
 #include <QWidget>
 #include <functional>
 #include <utility>
+
+#include "presentation/design/theme/DesignProperties.h"
 
 namespace uwf::test {
 
@@ -47,7 +48,7 @@ namespace uwf::test {
 [[nodiscard]] inline QPushButton* buttonByAccessibleName(QWidget* parent, const QString& name) {
   if (!parent) return nullptr;
   for (auto buttons = parent->findChildren<QPushButton*>(); auto* button : std::as_const(buttons))
-    if (button->property("accessibleName").toString() == name) return button;
+    if (ui::accessibleLabel(button) == name) return button;
   return nullptr;
 }
 

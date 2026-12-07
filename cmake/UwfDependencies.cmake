@@ -3,5 +3,5 @@
 
 include_guard(GLOBAL)
 
-find_package(Qt6 COMPONENTS Widgets Svg Network LinguistTools REQUIRED)
+find_package(Qt6 6.10 COMPONENTS Widgets Svg LinguistTools REQUIRED)
 qt_standard_project_setup()

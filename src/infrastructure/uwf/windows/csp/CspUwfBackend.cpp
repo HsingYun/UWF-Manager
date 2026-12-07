@@ -22,12 +22,25 @@ constexpr std::uint32_t kFailure = 0x80004005;
 constexpr std::uint32_t kFileNotFound = 0x80070002;
 constexpr std::uint32_t kCspNotFound = 0x86000002;
 constexpr std::uint32_t kCspNotSupported = 0x86000011;
+constexpr std::uint32_t kClassNotAvailable = 0x80040111;
+constexpr std::uint32_t kClassNotLicensed = 0x80040112;
+constexpr std::uint32_t kClassNotRegistered = 0x80040154;
+constexpr std::uint32_t kInvalidClassString = 0x800401F3;
 constexpr std::uint32_t kHresultFailureBit = 0x80000000;
+
+bool isGuaranteedPreExecutionCspError(const std::uint32_t code) noexcept {
+  // COM class activation failures (CLASS_E_NOTLICENSED, CLASS_E_CLASSNOTAVAILABLE,
+  // REGDB_E_CLASSNOTREG, CO_E_CLASSSTRING) and CSP_E_NOT_SUPPORTED fail before
+  // any underlying setter executes.
+  return code == kClassNotAvailable || code == kClassNotLicensed || code == kClassNotRegistered || code == kInvalidClassString || code == kCspNotSupported;
+}
 constexpr char kExecUnsupported[] = "The UWF CSP node supports Exec, but this WAP transport has no verified Exec representation";
 constexpr char kNextPersistenceUnsupported[] =
     "The captured CSP persistence getter reads Current even at its Next node; next-session observation is unavailable";
 constexpr char kTscalReadUnsupported[] =
     "The captured CSP TSCAL getter invokes the native export with an unbalanced critical-section release; this observation is unsafe";
+constexpr char kServicingReadUnsupported[] =
+    "The captured CSP servicing getter fabricates false when uwfservicingapi is absent; read ServicingEnabled through WMI or Native";
 
 struct PropertyNode {
   Session session;
@@ -61,7 +74,9 @@ std::optional<PropertyNode> booleanNode(BooleanProperty property, Session sessio
     case BooleanProperty::HormEnabled:
       return PropertyNode{Session::Next, QStringLiteral("HORMEnabled")};
     case BooleanProperty::ServicingEnabled:
-      return PropertyNode{session, QStringLiteral("ServicingEnabled")};
+      // The CSP servicing getter returns false instead of reporting an error when
+      // the UWF servicing component is absent.
+      return {};
     case BooleanProperty::PersistDomainSecretKey:
       if (session == Session::Current) return PropertyNode{session, QStringLiteral("PersistDomainSecretKey")};
       return {};
@@ -78,6 +93,7 @@ std::optional<PropertyNode> booleanNode(BooleanProperty property, Session sessio
 
 std::optional<PropertyNode> booleanWriteNode(BooleanProperty property) {
   if (property == BooleanProperty::ShutdownPending) return {};
+  if (property == BooleanProperty::ServicingEnabled) return PropertyNode{Session::Next, QStringLiteral("ServicingEnabled")};
   if (property == BooleanProperty::PersistDomainSecretKey) return PropertyNode{Session::Next, QStringLiteral("PersistDomainSecretKey")};
   if (property == BooleanProperty::PersistTscal) return PropertyNode{Session::Next, QStringLiteral("PersistTSCAL")};
   return booleanNode(property, property == BooleanProperty::OverlayCommit ? Session::Current : Session::Next);
@@ -110,13 +126,6 @@ std::optional<PropertyNode> numberNode(NumberProperty property, Session session)
   return {};
 }
 
-PropertyNode numberWriteNode(NumberProperty property) {
-  const auto session = property == NumberProperty::WarningThreshold || property == NumberProperty::CriticalThreshold ? Session::Current : Session::Next;
-  const auto node = numberNode(property, session);
-  if (!node) throw std::invalid_argument("Unknown UWF numeric property");
-  return *node;
-}
-
 bool booleanValue(const WapValue& value) {
   if (value.datatype != u"boolean") throw WapProtocolError("Expected a boolean CSP value");
   if (value.text == u"-1" || value.text == u"1" || value.text.compare(u"true", Qt::CaseInsensitive) == 0) return true;
@@ -124,14 +133,15 @@ bool booleanValue(const WapValue& value) {
   throw WapProtocolError("Invalid CSP boolean value");
 }
 
-std::uint32_t numberValue(const WapValue& value, bool signedBits = false) {
+std::uint32_t numberValue(const WapValue& value) {
   if (value.datatype != u"integer") throw WapProtocolError("Expected an integer CSP value");
   bool valid = !value.text.isEmpty();
   for (qsizetype i = 0; i < value.text.size(); ++i)
-    if (!((value.text[i] >= u'0' && value.text[i] <= u'9') || (i == 0 && signedBits && value.text[i] == u'-'))) valid = false;
+    if (!((value.text[i] >= u'0' && value.text[i] <= u'9') || (i == 0 && value.text[i] == u'-'))) valid = false;
   bool parsed = false;
   const auto number = value.text.toLongLong(&parsed, 10);
-  if (!valid || !parsed || number < (signedBits ? std::numeric_limits<std::int32_t>::min() : 0) || number > std::numeric_limits<std::uint32_t>::max())
+  // DM/WAP serializes VT_UI4 properties as signed 32-bit decimal strings when bit 31 is set.
+  if (!valid || !parsed || number < std::numeric_limits<std::int32_t>::min() || number > std::numeric_limits<std::uint32_t>::max())
     throw WapProtocolError("CSP integer is outside its unsigned 32-bit domain");
   return static_cast<std::uint32_t>(number);
 }
@@ -157,8 +167,9 @@ bool exclusionNodeMatches(const QString& name, const std::string& value) {
   return decoded == QByteArray::fromStdString(value);
 }
 
-ErrorKind errorKind(const std::uint32_t code, const bool writing, const ErrorKind unknown = ErrorKind::Failed) {
-  if (const auto kind = classifyWindowsUwfError(code, writing ? WindowsUwfErrorContext::Operation : WindowsUwfErrorContext::Observation)) return *kind;
+ErrorKind errorKind(const std::uint32_t code, const bool writing, const Request& request, const ErrorKind unknown = ErrorKind::Failed) {
+  const auto classified = writing ? classifyWindowsUwfError(code, request) : classifyWindowsUwfError(code, WindowsUwfErrorContext::Observation);
+  if (classified) return *classified;
   switch (code) {
     case kCspNotSupported:
       return ErrorKind::Unsupported;
@@ -175,6 +186,7 @@ std::optional<std::string> unsupported(const Request& request) {
         using R = std::decay_t<decltype(operation)>;
         if constexpr (std::is_same_v<R, GetBoolean>) {
           if (operation.property == BooleanProperty::PersistTscal) return kTscalReadUnsupported;
+          if (operation.property == BooleanProperty::ServicingEnabled) return kServicingReadUnsupported;
           if (operation.session == Session::Next && isPersistenceProperty(operation.property)) return kNextPersistenceUnsupported;
           if (!booleanNode(operation.property, operation.session)) return "The UWF CSP has no boolean node for this session";
           return {};
@@ -184,10 +196,12 @@ std::optional<std::string> unsupported(const Request& request) {
         } else if constexpr (std::is_same_v<R, GetNumber>) {
           if (!numberNode(operation.property, operation.session)) return "The UWF CSP has no numeric node for this session";
           return {};
+        } else if constexpr (std::is_same_v<R, RemoveVolume>) {
+          return "The captured UWF CSP tries to remove a volume using a missing segment of the parent URI";
         } else if constexpr (std::is_same_v<R, FindFileExclusion> || std::is_same_v<R, FindRegistryExclusion>) {
           return "Exclusion lookup is derived from this backend's scoped list";
-        } else if constexpr (std::is_same_v<R, SetOverlayOption>) {
-          return "Overlay option composition belongs to the UWF abstraction";
+        } else if constexpr (std::is_same_v<R, SetOverlayOption> || isAllVolumeProtectionRequest<R>) {
+          return "This operation is composed by the UWF abstraction";
         } else if constexpr (std::is_same_v<R, EditFileExclusion> || std::is_same_v<R, EditRegistryExclusion>) {
           if (operation.action == ExclusionAction::Clear) return "Exclusion clearing is composed by the shared configuration command";
           return {};
@@ -206,7 +220,7 @@ std::optional<std::string> unsupported(const Request& request) {
 class Transaction {
  public:
   Transaction(DmCspTransport& transport, const Request& request, const Context& context)
-      : m_transport(transport), m_operation(operationName(request)), m_context(context) {}
+      : m_transport(transport), m_request(request), m_operation(operationName(request)), m_context(context) {}
 
   [[nodiscard]] Effect writeEffect() const { return m_writeEffect; }
   [[nodiscard]] Diagnostic protocolDiagnostic(const char* message) const {
@@ -226,11 +240,21 @@ class Transaction {
       if (writing) m_writeEffect = Effect::Uncertain;
       fail(ErrorKind::Failed, "The CSP transport raised an unknown exception", effect(writing));
     }
-    // Record dispatch before response handling can throw and lose write evidence.
+    // Record dispatch before response handling can throw and lose write evidence,
+    // preserving the prior transaction effect so pre-execution activation errors
+    // (such as CLASS_E_NOTLICENSED or CSP_E_NOT_SUPPORTED) keep Effect::None
+    // and permit FallbackUwf to try Native.
+    const Effect priorWriteEffect = m_writeEffect;
     if (writing && reply.invoked) m_writeEffect = Effect::Uncertain;
     m_lastResponse = reply.xml;
     const bool failed = (reply.hresult & kHresultFailureBit) != 0;
-    const auto uncertain = effect(writing && reply.invoked);
+    const auto failureEffectFor = [&](const std::uint32_t code) -> Effect {
+      if (writing && reply.invoked && priorWriteEffect == Effect::None && isGuaranteedPreExecutionCspError(code)) {
+        m_writeEffect = Effect::None;
+        return Effect::None;
+      }
+      return effect(writing && reply.invoked);
+    };
     std::vector<Diagnostic> diagnostics;
     if (failed || !reply.extendedError.isEmpty()) diagnostics.push_back({kBackendName, m_operation, reply.hresult, bytes(reply.extendedError)});
     std::optional<WapDocument> document;
@@ -239,24 +263,27 @@ class Transaction {
         document = decodeWapDocument(reply.xml);
       } catch (const WapProtocolError& error) {
         diagnostics.push_back({kBackendName, m_operation, 0, std::string(error.what()) + "\n" + bytes(reply.xml)});
-        if (!failed) fail(ErrorKind::Protocol, error.what(), uncertain, std::move(diagnostics));
+        if (!failed) fail(ErrorKind::Protocol, error.what(), effect(writing && reply.invoked), std::move(diagnostics));
       }
     }
     if (document && !document->errors.empty()) {
+      std::optional<std::uint32_t> primaryCode;
       for (const auto& error : document->errors) {
         auto detail = error.element + u" " + error.name + u": " + error.description;
         if (!error.code) detail += u" (provider did not report a valid HRESULT)";
         detail += u"\n" + reply.xml;
         diagnostics.push_back({kBackendName, m_operation, error.code.value_or(0), bytes(detail)});
+        if (error.code && !primaryCode) primaryCode = error.code;
       }
-      const auto code = document->errors.front().code.value_or(failed ? reply.hresult : kFailure);
-      fail(errorKind(code, writing), "The UWF CSP returned a provider error", uncertain, std::move(diagnostics));
+      const auto code = primaryCode.value_or(failed ? reply.hresult : kFailure);
+      fail(errorKind(code, writing, m_request), "The UWF CSP returned a provider error", failureEffectFor(code), std::move(diagnostics));
     }
     // Invocation evidence controls effects, not the meaning of a known error.
     // Only an unclassified pre-dispatch transport status becomes Unavailable.
-    if (failed)
-      fail(errorKind(reply.hresult, writing, reply.invoked ? ErrorKind::Failed : ErrorKind::Unavailable), "The CSP transport call failed", uncertain,
-           std::move(diagnostics));
+    if (failed) {
+      fail(errorKind(reply.hresult, writing, m_request, reply.invoked ? ErrorKind::Failed : ErrorKind::Unavailable), "The CSP transport call failed",
+           failureEffectFor(reply.hresult), std::move(diagnostics));
+    }
     if (!reply.invoked) fail(ErrorKind::Unavailable, "The CSP transport did not invoke the provider", effect(false), std::move(diagnostics));
     if (!writing && !document) fail(ErrorKind::Protocol, "The CSP returned no read response", effect(false));
     if (writing) m_writeEffect = Effect::Confirmed;
@@ -278,10 +305,8 @@ class Transaction {
     const auto document = perform({WapAction::GetChildren, parents, leaf, {}});
     const auto& container = wapCharacteristic(document, path);
     std::vector<std::string> result;
-    std::set<QString> names;
     for (const auto& child : container.children) {
       if (child.element != u"parm" || !child.value) throw WapProtocolError("Expected string children in a CSP exclusion collection");
-      if (!names.insert(child.name).second) throw WapProtocolError("Duplicate CSP exclusion node");
       auto entry = stringValue(*child.value);
       // Literal or URI-escaped node names must identify the returned exclusion path.
       if (!exclusionNodeMatches(child.name, entry)) throw WapProtocolError("The CSP exclusion identity does not match its value");
@@ -291,7 +316,6 @@ class Transaction {
   }
 
   void editExclusion(const QStringList& path, const std::string& name, ExclusionAction action) {
-    if (action != ExclusionAction::Add && action != ExclusionAction::Remove) throw std::invalid_argument("Unknown exclusion action");
     const auto child = dynamicSegment(name);
     if (action == ExclusionAction::Add)
       put(path, child, {QStringLiteral("string"), text(name)});
@@ -308,6 +332,7 @@ class Transaction {
     if (m_context.stop.stop_requested()) fail(ErrorKind::Canceled, "The UWF operation was canceled", effect(false));
   }
   DmCspTransport& m_transport;
+  const Request& m_request;
   std::string m_operation;
   const Context& m_context;
   Effect m_writeEffect = Effect::None;
@@ -338,11 +363,66 @@ std::vector<std::pair<std::string, QString>> volumeNames(const WapNode& collecti
   return result;
 }
 
-bool volumeProperty(Transaction& transaction, const GetVolumeProperty& request) {
-  const auto leaf = request.property == VolumeProperty::Protected ? QStringLiteral("Protected") : QStringLiteral("BindByDriveLetter");
-  return booleanValue(transaction.get(volumePath(request.volume, request.session), leaf));
+bool volumeProperty(Transaction& transaction, const QStringList& path, const VolumeProperty property) {
+  const auto leaf = property == VolumeProperty::Protected ? QStringLiteral("Protected") : QStringLiteral("BindByDriveLetter");
+  return booleanValue(transaction.get(path, leaf));
 }
-std::vector<Volume> volumes(Transaction& transaction, Session session) {
+bool volumeProperty(Transaction& transaction, const GetVolumeProperty& request) {
+  return volumeProperty(transaction, volumePath(request.volume, request.session), request.property);
+}
+Volume readVolume(Transaction& transaction, const std::string& id, const QStringList& childPath) {
+  std::string driveLetter;
+  try {
+    driveLetter = stringValue(transaction.get(childPath, QStringLiteral("DriveLetter")));
+  } catch (const Error& error) {
+    // GUID-only registration may omit DriveLetter; only explicit absence is optional.
+    if (error.failure().kind != ErrorKind::NotFound ||
+        !std::ranges::any_of(error.failure().diagnostics, [](const auto& diagnostic) { return diagnostic.code == kFileNotFound; }))
+      throw;
+  }
+  return {id,
+          std::optional<std::string>{std::move(driveLetter)},
+          volumeProperty(transaction, childPath, VolumeProperty::Protected),
+          volumeProperty(transaction, childPath, VolumeProperty::BindByDriveLetter),
+          {}};
+}
+Volume readVolumeById(Transaction& transaction, const std::string& id, Session session) {
+  auto path = sessionPath(session);
+  WapDocument document;
+  try {
+    document = transaction.perform({WapAction::GetChildren, path, QStringLiteral("Volume"), {}});
+  } catch (const Error& error) {
+    // A missing Volume container (e.g. unregistered UWF CSP returning CSP_E_NODE_NOT_FOUND)
+    // must never be confused with an authoritative whole-volume absence receipt.
+    if (error.failure().kind == ErrorKind::NotFound) {
+      auto failure = error.failure();
+      const bool cspNodeMissing = std::ranges::any_of(failure.diagnostics, [](const auto& diagnostic) { return diagnostic.code == kCspNotFound; });
+      failure.kind = cspNodeMissing ? ErrorKind::Unsupported : ErrorKind::Protocol;
+      throw Error(std::move(failure));
+    }
+    throw;
+  }
+  path << QStringLiteral("Volume");
+  const auto entries = volumeNames(wapCharacteristic(document, path));
+  const auto found = std::ranges::find_if(entries, [&](const auto& entry) { return entry.first == id; });
+  if (found == entries.end()) throw Error({ErrorKind::NotFound, Effect::None, "The requested volume is not registered in the CSP session", {}});
+  auto childPath = path;
+  childPath << found->second;
+  try {
+    return readVolume(transaction, id, childPath);
+  } catch (const Error& error) {
+    // The volume node exists in the CSP collection; a missing required property
+    // leaf must not masquerade as whole-volume absence.
+    if (error.failure().kind == ErrorKind::NotFound) {
+      auto failure = error.failure();
+      failure.kind = ErrorKind::Protocol;
+      failure.message = "The CSP volume node exists, but a required volume property is missing";
+      throw Error(std::move(failure));
+    }
+    throw;
+  }
+}
+VolumeInventory volumes(Transaction& transaction, Session session) {
   auto path = sessionPath(session);
   const auto document = transaction.perform({WapAction::GetChildren, path, QStringLiteral("Volume"), {}});
   path << QStringLiteral("Volume");
@@ -350,22 +430,9 @@ std::vector<Volume> volumes(Transaction& transaction, Session session) {
   for (const auto& [id, name] : volumeNames(wapCharacteristic(document, path))) {
     auto childPath = path;
     childPath << name;
-    std::string driveLetter;
-    try {
-      driveLetter = stringValue(transaction.get(childPath, QStringLiteral("DriveLetter")));
-    } catch (const Error& error) {
-      // GUID-only registration may omit DriveLetter; only explicit absence is optional.
-      if (error.failure().kind != ErrorKind::NotFound ||
-          !std::ranges::any_of(error.failure().diagnostics, [](const auto& diagnostic) { return diagnostic.code == kFileNotFound; }))
-        throw;
-    }
-    result.push_back({id,
-                      std::move(driveLetter),
-                      volumeProperty(transaction, {id, VolumeProperty::Protected, session}),
-                      volumeProperty(transaction, {id, VolumeProperty::BindByDriveLetter, session}),
-                      {}});
+    result.push_back(readVolume(transaction, id, childPath));
   }
-  return result;
+  return {std::move(result), true};
 }
 
 template <class T>
@@ -387,9 +454,10 @@ Response executeMapped(Transaction& transaction, const Request& request) {
           return writeSuccess(transaction);
         } else if constexpr (std::is_same_v<R, GetNumber>) {
           const auto node = *numberNode(operation.property, operation.session);
-          return readSuccess(numberValue(transaction.get(sessionPath(node.session), node.name), operation.property == NumberProperty::OverlayFlags));
+          return readSuccess(numberValue(transaction.get(sessionPath(node.session), node.name)));
         } else if constexpr (std::is_same_v<R, SetNumber>) {
-          const auto node = numberWriteNode(operation.property);
+          const auto node = *numberNode(operation.property, Session::Next);
+          // The CSP OverlayFlags node parses an unsigned decimal 32-bit integer.
           transaction.put(sessionPath(node.session), node.name, {QStringLiteral("integer"), QString::number(operation.value)});
           return writeSuccess(transaction);
         } else if constexpr (std::is_same_v<R, GetOverlayUsage>) {
@@ -398,13 +466,33 @@ Response executeMapped(Transaction& transaction, const Request& request) {
                                           numberValue(transaction.get(path, QStringLiteral("AvailableOverlaySpace")))});
         } else if constexpr (std::is_same_v<R, GetVolumes>) {
           return readSuccess(volumes(transaction, operation.session));
-        } else if constexpr (std::is_same_v<R, AddVolume> || std::is_same_v<R, RemoveVolume>) {
+        } else if constexpr (std::is_same_v<R, GetVolume>) {
+          return readSuccess(readVolumeById(transaction, normalizeVolumeId(operation.volume), operation.session));
+        } else if constexpr (std::is_same_v<R, AddVolume>) {
           auto path = sessionPath(Session::Next);
-          const auto child = volumeSegment(operation.volume);
           path << QStringLiteral("Volume");
           // CSP derives read-only DriveLetter metadata from the volume identity.
-          static_cast<void>(
-              transaction.perform({std::is_same_v<R, AddVolume> ? WapAction::AddCharacteristic : WapAction::RemoveCharacteristic, path, child, {}}, true));
+          try {
+            static_cast<void>(transaction.perform({WapAction::AddCharacteristic, path, volumeSegment(operation.volume), {}}, true));
+          } catch (const Error& error) {
+            // Adding an already-registered Next volume reports E_FAIL (0x80004005);
+            // confirm existing registration before reclassifying as Conflict.
+            if (error.failure().kind == ErrorKind::Failed &&
+                std::ranges::any_of(error.failure().diagnostics, [](const auto& diagnostic) { return diagnostic.code == kFailure; })) {
+              bool alreadyRegistered = false;
+              try {
+                static_cast<void>(volumeProperty(transaction, {operation.volume, VolumeProperty::Protected, Session::Next}));
+                alreadyRegistered = true;
+              } catch (...) {
+              }
+              if (alreadyRegistered) {
+                auto failure = error.failure();
+                failure.kind = ErrorKind::Conflict;
+                throw Error(std::move(failure));
+              }
+            }
+            throw;
+          }
           return writeSuccess(transaction);
         } else if constexpr (std::is_same_v<R, GetVolumeProperty>) {
           return readSuccess(volumeProperty(transaction, operation));
@@ -427,6 +515,9 @@ Response executeMapped(Transaction& transaction, const Request& request) {
           return writeSuccess(transaction);
         } else if constexpr (std::is_same_v<R, GetSwapfileSize>) {
           return readSuccess(numberValue(transaction.get(volumePath(operation.volume, operation.session), QStringLiteral("SwapfileSize"))));
+        } else if constexpr (std::is_same_v<R, CreateSwapfile>) {
+          transaction.put(volumePath(operation.volume, Session::Next), QStringLiteral("SwapfileSize"), {QStringLiteral("integer"), QStringLiteral("1")});
+          return writeSuccess(transaction);
         } else {
           return Response::fail(ErrorKind::Unsupported, "The request has no supported CSP transport mapping");
         }
@@ -439,8 +530,7 @@ Response transact(DmCspTransport& transport, const Request& request, const Conte
   try {
     return execute(transaction);
   } catch (const Error& error) {
-    const auto& failure = error.failure();
-    return Response::fail(failure.kind, failure.message, failure.effect, failure.diagnostics);
+    return Response::fail(error.failure());
   } catch (const WapEncodingError& error) {
     // Encoding failed before dispatch, so another backend may try the exact target.
     return Response::fail(ErrorKind::Unsupported, error.what(), transaction.writeEffect());
@@ -456,14 +546,17 @@ Response transact(DmCspTransport& transport, const Request& request, const Conte
 }
 }  // namespace
 
-CspUwfBackend::CspUwfBackend(std::shared_ptr<DmCspTransport> transport) : m_transport(std::move(transport)) {}
+CspUwfBackend::CspUwfBackend(std::shared_ptr<csp::DmCspTransport> transport) : m_transport(std::move(transport)) {}
 
 std::string CspUwfBackend::name() const { return kBackendName; }
 
-Capability CspUwfBackend::probeRaw(const Request& request) const {
+Capability CspUwfBackend::probeImpl(const Request& request) const {
   if (const auto reason = unsupported(request)) return {Support::Unsupported, *reason};
   try {
-    if (!m_transport || !m_transport->available()) return {Support::Unavailable, "The local CSP transport is unavailable"};
+    if (!m_transport) return {Support::Unavailable, "The local CSP transport is unavailable"};
+    const auto status = m_transport->availability();
+    if (status == DmCspAvailability::Unsupported) return {Support::Unsupported, "The local CSP runtime is not installed on this host"};
+    if (status == DmCspAvailability::Unavailable) return {Support::Unavailable, "The local CSP transport is unavailable"};
   } catch (const std::exception& error) {
     return {Support::Unavailable, error.what()};
   } catch (...) {
@@ -472,32 +565,10 @@ Capability CspUwfBackend::probeRaw(const Request& request) const {
   return {Support::Unknown, "The CSP request is mapped; the provider determines runtime support"};
 }
 
-Response CspUwfBackend::executeRaw(const Request& request, const Context& context) const {
-  const auto capability = probeRaw(request);
+Response CspUwfBackend::dispatch(const Request& request, const Context& context) const {
+  const auto capability = probeImpl(request);
   if (capability.support == Support::Unsupported) return Response::fail(ErrorKind::Unsupported, capability.reason);
   if (capability.support == Support::Unavailable) return Response::fail(ErrorKind::Unavailable, capability.reason);
   return transact(*m_transport, request, context, [&](Transaction& transaction) { return executeMapped(transaction, request); });
-}
-
-Response CspUwfBackend::writeSwapfile(const std::string& volume, const std::uint32_t value, const Context& context) const {
-  const auto capability = probeRaw(GetSwapfileSize{volume, Session::Next});
-  if (capability.support == Support::Unavailable) return Response::fail(ErrorKind::Unavailable, capability.reason);
-  return transact(*m_transport, CreateSwapfile{volume}, context, [&](Transaction& transaction) {
-    const auto path = volumePath(volume, Session::Next);
-    transaction.put(path, QStringLiteral("SwapfileSize"), {QStringLiteral("integer"), QString::number(value)});
-    return writeSuccess(transaction);
-  });
-}
-
-Capability CspUwfBackend::probe(const Request& request) const {
-  if (const auto failure = requestInputFailure(request)) return {Support::Unsupported, failure->message};
-  return probeRaw(request);
-}
-Response CspUwfBackend::execute(const Request& request, const Context& context) const {
-  if (context.stop.stop_requested()) return Response::fail(ErrorKind::Canceled, "UWF operation canceled before dispatch");
-  if (const auto failure = requestInputFailure(request)) return Response::fail(failure->kind, failure->message);
-  auto response =
-      std::holds_alternative<CreateSwapfile>(request) ? writeSwapfile(std::get<CreateSwapfile>(request).volume, 1, context) : executeRaw(request, context);
-  return normalizeResponse(request, std::move(response));
 }
 }  // namespace uwf::windows::backends

@@ -18,11 +18,11 @@ class OverlaySettingsEditViewModel final : public QObject {
   [[nodiscard]] const std::shared_ptr<OverlayMaintenanceViewModel>& maintenance() const { return m_maintenance; }
   [[nodiscard]] bool edited() const { return m_session.edited(); }
   [[nodiscard]] int pendingCount() const { return m_session.pendingCount(); }
-  [[nodiscard]] bool canCommit() const { return m_session.canCommit(); }
+  [[nodiscard]] bool canCommit() const { return (!m_maintenance || !m_maintenance->busy()) && m_session.canCommit(); }
   [[nodiscard]] QStringList conflicts() const;
   void setPolicyValue(OverlayAdvancedViewModel::Field field, bool enabled) { m_session.setPolicyValue(field, enabled); }
   void revert() { m_session.revert(); }
-  bool commit() { return m_session.commit(); }
+  bool commit() { return (!m_maintenance || !m_maintenance->busy()) && m_session.commit(); }
 
  signals:
   void stateChanged();

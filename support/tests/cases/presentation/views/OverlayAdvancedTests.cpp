@@ -57,14 +57,10 @@ using namespace uwf;
 using Model = presentation::OverlayAdvancedViewModel;
 class Actions final : public app::ConfigurationActions {
  public:
-  int legacy = 0, mixed = 0, completed = 0;
+  int prepared = 0, completed = 0;
   app::ConfigurationPlan received;
-  ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override {
-    ++legacy;
-    throw std::logic_error("overlay review must preserve its complete plan");
-  }
   ApplyOperation prepareApply(const app::ConfigurationPlan& plan) override {
-    ++mixed;
+    ++prepared;
     received = plan;
     return [operations = plan.operations()] {
       app::ConfigurationApplyResult result;
@@ -81,7 +77,7 @@ struct Fixture {
   presentation::ConfigurationViewModel configuration{16384};
   Fixture() {
     snapshot.current.filter.enabled = false;
-    policy.current.filterEnabled.value = false;
+    policy.current.filterEnabled.setValue(false);
     snapshot.current.overlay.type = snapshot.next.overlay.type = core::OverlayType::Disk;
     configuration.resetSnapshot(snapshot, policy);
   }
@@ -94,12 +90,16 @@ class MaintenanceTitleFacts final : public app::OverlayMaintenanceActions {
   std::atomic_int reads{0};
   std::optional<app::OverlayMaintenanceSnapshot> snapshot() const override {
     app::OverlayMaintenanceSnapshot snapshot;
-    snapshot.filterEnabled = snapshot.hormEnabled = snapshot.overlayCommit = false;
-    snapshot.currentOverlayType = snapshot.nextOverlayType = 1;
-    snapshot.currentFlags = snapshot.nextFlags = app::OverlayFlags{3};
-    snapshot.hibernationAvailable = snapshot.allVolumesProtected = true;
-    snapshot.romDisposition = 0;
-    snapshot.volumesReadable = volumesReadable;
+    snapshot.runtime.fullCommit = false;
+    snapshot.runtime.hormEnabled = false;
+    snapshot.policy.current.filterEnabled.setValue(false);
+    snapshot.policy.next.overlayType.setValue(1);
+    snapshot.policy.current.overlayType.setValue(1);
+    snapshot.policy.next.flags.setValue(app::OverlayFlags{3});
+    snapshot.policy.current.flags.setValue(app::OverlayFlags{3});
+    snapshot.horm.hibernationAvailable = snapshot.horm.allVolumesProtected = true;
+    snapshot.runtime.romDisposition = 0;
+    if (volumesReadable) snapshot.storage.volumes.emplace();
     return snapshot;
   }
   app::OverlayMaintenanceSnapshot observe(std::stop_token) override {
@@ -377,7 +377,7 @@ class OverlayAdvancedTests final : public QObject {
     QFETCH(bool, detailsAlreadyRead);
     Fixture f;
     auto facts = std::make_shared<MaintenanceTitleFacts>();
-    auto maintenance = std::make_shared<presentation::OverlayMaintenanceViewModel>(facts, f.configuration.maintenanceEditor());
+    auto maintenance = std::make_shared<presentation::OverlayMaintenanceViewModel>(facts, f.configuration.editSession().maintenanceEditor());
     maintenance->setInteractionContext(true, false);
     if (detailsAlreadyRead) {
       maintenance->refresh();
@@ -388,12 +388,12 @@ class OverlayAdvancedTests final : public QObject {
       QCOMPARE(facts->reads.load(), 0);
     }
     QVERIFY(maintenance->hasSnapshot());
-    QCOMPARE(maintenance->snapshot().volumesReadable, detailsAlreadyRead);
-    QVERIFY(maintenance->snapshot().volumes.empty());
+    QCOMPARE(maintenance->snapshot().storage.volumes.has_value(), detailsAlreadyRead);
+    QVERIFY(!maintenance->snapshot().storage.volumes || maintenance->snapshot().storage.volumes->empty());
     {
       ui::OverlayAdvancedDialog dialog(f.model(), maintenance);
       dialog.show();
-      QTRY_VERIFY(!maintenance->busy() && maintenance->snapshot().volumesReadable);
+      QTRY_VERIFY(!maintenance->busy() && maintenance->snapshot().storage.volumes.has_value());
       QCoreApplication::processEvents();
       QCOMPARE(facts->reads.load(), 1);
       dialog.reject();
@@ -426,10 +426,10 @@ class OverlayAdvancedTests final : public QObject {
     f.snapshot.current.filter.enabled = currentFilter;
     f.snapshot.next.filter.enabled = nextFilter;
     f.snapshot.next.overlay.type = ram ? core::OverlayType::RAM : core::OverlayType::Disk;
-    f.policy.current.filterEnabled.value = currentFilter;
-    f.policy.next.filterEnabled.value = nextFilter;
-    f.policy.next.overlayType.value = ram ? 0 : 1;
-    f.policy.next.flags.value = app::OverlayFlags{ram ? 1u : 3u};
+    f.policy.current.filterEnabled.setValue(currentFilter);
+    f.policy.next.filterEnabled.setValue(nextFilter);
+    f.policy.next.overlayType.setValue(ram ? 0 : 1);
+    f.policy.next.flags.setValue(app::OverlayFlags{ram ? 1u : 3u});
     f.configuration.resetSnapshot(f.snapshot, f.policy);
     ui::OverlayAdvancedDialog dialog(f.model());
     QVERIFY(expose(dialog));
@@ -589,9 +589,9 @@ class OverlayAdvancedTests final : public QObject {
     const auto expected = static_cast<Model::ValueState>(state);
     Fixture f;
     if (expected == Model::ValueState::Unknown)
-      f.policy.current.flags = {app::PolicyObservationStatus::Failed};
+      f.policy.current.flags = app::PolicyObservation<app::OverlayFlags>::failed({});
     else
-      f.policy.current.flags.value = app::OverlayFlags{expected == Model::ValueState::On ? 3u : 0u};
+      f.policy.current.flags.setValue(app::OverlayFlags{expected == Model::ValueState::On ? 3u : 0u});
     f.configuration.resetSnapshot(f.snapshot, f.policy);
     ui::OverlayAdvancedDialog dialog(f.model());
     QVERIFY(expose(dialog));
@@ -617,7 +617,7 @@ class OverlayAdvancedTests final : public QObject {
   void resetCurrentStateIsSeparateFromTheNextStartupRequest() {
     QFETCH(int, selector);
     Fixture f;
-    f.policy.resetPersistentState.value = selector;
+    f.policy.resetPersistentState.setValue(selector);
     f.configuration.resetSnapshot(f.snapshot, f.policy);
     ui::OverlayAdvancedDialog dialog(f.model());
     QVERIFY(expose(dialog));
@@ -678,7 +678,7 @@ class OverlayAdvancedTests final : public QObject {
     QCOMPARE(dialog.result(), QDialog::Accepted);
     QCOMPARE(f.configuration.pendingConfiguration().count(), std::size_t{1});
     QCOMPARE(changed.count(), 1);
-    QCOMPARE(f.policy.next.flags.value->raw, std::uint32_t{3});
+    QCOMPARE(f.policy.next.flags.observedValue()->raw, std::uint32_t{3});
     ui::OverlayAdvancedDialog reopened(f.model());
     QVERIFY(!control(reopened, "overlayPassthrough")->isChecked());
   }
@@ -701,7 +701,7 @@ class OverlayAdvancedTests final : public QObject {
       QVERIFY(f.model()->commit(edit));
     }
     auto maintenance =
-        std::make_shared<presentation::OverlayMaintenanceViewModel>(std::make_shared<MaintenanceTitleFacts>(), f.configuration.maintenanceEditor());
+        std::make_shared<presentation::OverlayMaintenanceViewModel>(std::make_shared<MaintenanceTitleFacts>(), f.configuration.editSession().maintenanceEditor());
     maintenance->setInteractionContext(true, false);
     maintenance->refresh();
     QTRY_VERIFY(!maintenance->busy());
@@ -751,17 +751,14 @@ class OverlayAdvancedTests final : public QObject {
     Fixture f;
     const auto volume = QStringLiteral("66666666-7777-8888-9999-aaaaaaaaaaaa");
     auto facts = std::make_shared<MaintenanceTitleFacts>();
-    auto maintenance = std::make_shared<presentation::OverlayMaintenanceViewModel>(facts, f.configuration.maintenanceEditor());
+    auto maintenance = std::make_shared<presentation::OverlayMaintenanceViewModel>(facts, f.configuration.editSession().maintenanceEditor());
     auto observed = *facts->snapshot();
-    observed.maximumOverlaySize = f.snapshot.next.overlay.maximumSizeMb;
-    observed.volumesReadable = true;
-    observed.swapCapability.support = app::OverlayMaintenanceSupport::Supported;
-    observed.volumes = {{volume, QStringLiteral("D:"), QStringLiteral("Storage"), std::uint64_t{16} * 1024 * 1024 * 1024, true, {}, {}}};
+    observed.storage.maximumOverlaySize = f.snapshot.next.overlay.maximumSizeMb;
+    observed.capabilities.swap.support = app::OverlayMaintenanceSupport::Supported;
+    observed.storage.volumes = std::vector<app::OverlaySwapVolume>{{volume, QStringLiteral("D:"), QStringLiteral("Storage"), std::uint64_t{16} * 1024 * 1024 * 1024, true, {}, {}}};
     maintenance->setInteractionContext(true, false);
     auto editor = maintenance->editor();
-    const auto observation = editor->beginObservation();
-    QVERIFY(observation.has_value());
-    editor->finishObservation(*observation, observed);
+    editor->applySnapshot(observed);
     QVERIFY(maintenance->stageStorageLocation(volume));
 
     ui::OverlayAdvancedDialog dialog(f.model(), maintenance);
@@ -800,7 +797,7 @@ class OverlayAdvancedTests final : public QObject {
     Model::setValue(edit, Model::Field::Passthrough, false);
     QVERIFY(f.model()->commit(edit));
     auto maintenance =
-        std::make_shared<presentation::OverlayMaintenanceViewModel>(std::make_shared<MaintenanceTitleFacts>(), f.configuration.maintenanceEditor());
+        std::make_shared<presentation::OverlayMaintenanceViewModel>(std::make_shared<MaintenanceTitleFacts>(), f.configuration.editSession().maintenanceEditor());
     maintenance->setInteractionContext(true, false);
     maintenance->refresh();
     QTRY_VERIFY(!maintenance->busy());
@@ -836,11 +833,11 @@ class OverlayAdvancedTests final : public QObject {
   void knownRestrictionsDisableControlsAndConflictsCanBeRepaired() {
     Fixture f;
     f.snapshot.current.filter.enabled = false;
-    f.policy.next.flags.value = app::OverlayFlags{app::OverlayFlags::Passthrough};
+    f.policy.next.flags.setValue(app::OverlayFlags{app::OverlayFlags::Passthrough});
     f.configuration.resetSnapshot(f.snapshot, f.policy);
     QList<app::UwfmgrCommand> commands;
     for (const auto& command : app::parseUwfmgrText("uwfmgr overlay set-persistent on")) commands.append(command);
-    const auto imported = f.configuration.importCommands(commands);
+    const auto imported = f.configuration.editSession().importCommands(commands);
     QCOMPARE(imported.size(), 1);
     QCOMPARE(imported.front().status, app::ImportResult::Status::Success);
     f.configuration.global()->editOverlayType(core::OverlayType::RAM);
@@ -874,7 +871,7 @@ class OverlayAdvancedTests final : public QObject {
     QList<app::UwfmgrCommand> commands;
     for (const auto& command : app::parseUwfmgrText("uwfmgr.exe overlay set-rom-mode on")) commands.append(command);
     QVERIFY(!commands.isEmpty());
-    const auto importResults = f.configuration.importCommands(commands);
+    const auto importResults = f.configuration.editSession().importCommands(commands);
     QCOMPARE(importResults.size(), 1);
     QCOMPARE(importResults.front().status, app::ImportResult::Status::Success);
     QCOMPARE(f.configuration.pendingConfiguration().overlayPolicy.readOnlyMedia, std::optional{true});
@@ -935,7 +932,7 @@ class OverlayAdvancedTests final : public QObject {
   }
   void partialReadFailureDoesNotDisableOtherFieldsOrDisplayFalse() {
     Fixture f;
-    f.policy.resetPersistentState = {app::PolicyObservationStatus::Failed};
+    f.policy.resetPersistentState = app::PolicyObservation<std::int64_t>::failed({});
     f.configuration.resetSnapshot(f.snapshot, f.policy);
     ui::OverlayAdvancedDialog dialog(f.model());
     dialog.show();
@@ -970,7 +967,7 @@ class OverlayAdvancedTests final : public QObject {
     Model::setValue(edit, Model::Field::Persistent, false);
     QVERIFY(f.model()->commit(edit));
     auto actions = std::make_shared<Actions>();
-    const auto plan = app::reviewApplicationConfiguration(f.configuration.pendingConfiguration(), f.snapshot, f.policy);
+    const auto plan = app::reviewApplicationConfiguration({.changes = f.configuration.pendingConfiguration(), .snapshot = f.snapshot, .policy = f.policy});
     presentation::ApplyPlanViewModel review(plan, actions);
     QCOMPARE(review.changeCount(), std::size_t{2});
     QCOMPARE(review.groups().size(), 1);
@@ -979,10 +976,9 @@ class OverlayAdvancedTests final : public QObject {
     QVERIFY(review.changeCommandsText().contains(QStringLiteral("set-persistent off")));
     QVERIFY(!review.changeCommandsText().contains(QStringLiteral("reset-persistentstate")));
     QVERIFY(!review.changeCommandsText().contains(QStringLiteral("255")));
-    QCOMPARE(actions->mixed, 0);
+    QCOMPARE(actions->prepared, 0);
     review.apply();
     QTRY_COMPARE(actions->completed, 1);
-    QCOMPARE(actions->legacy, 0);
     QCOMPARE(actions->received.overlayPolicy, plan.overlayPolicy);
     QVERIFY(!review.canApply());
     QVERIFY(review.canRestart());
@@ -992,13 +988,13 @@ class OverlayAdvancedTests final : public QObject {
     auto changes = f.configuration.pendingConfiguration();
     changes.overlayPolicy.readOnlyMedia = true;
     auto actions = std::make_shared<Actions>();
-    presentation::ApplyPlanViewModel review(app::reviewApplicationConfiguration(changes, f.snapshot, f.policy), actions);
+    presentation::ApplyPlanViewModel review(app::reviewApplicationConfiguration({.changes = changes, .snapshot = f.snapshot, .policy = f.policy}), actions);
     QVERIFY(!review.canApply());
     QVERIFY(!review.warning().isEmpty());
     QCOMPARE(review.changeCount(), std::size_t{1});
     QVERIFY(review.exportCommands().empty());
     review.apply();
-    QCOMPARE(actions->mixed, 0);
+    QCOMPARE(actions->prepared, 0);
   }
   void onlyCurrentMediaModeBlocksIndividualCommits_data() {
     QTest::addColumn<bool>("flagsKnown");
@@ -1015,14 +1011,16 @@ class OverlayAdvancedTests final : public QObject {
     QFETCH(bool, nextMediaMode);
     Fixture f;
     f.snapshot.current.filter.enabled = true;
-    f.policy.current.filterEnabled.value = true;
+    f.policy.current.filterEnabled.setValue(true);
     f.snapshot.current.overlay.type = f.snapshot.next.overlay.type = core::OverlayType::RAM;
-    f.policy.current.overlayType.value = f.policy.next.overlayType.value = 0;
-    f.policy.next.flags.value = app::OverlayFlags{nextMediaMode ? app::OverlayFlags::ReadOnlyMedia : 0u};
+    f.policy.current.overlayType.setValue(0);
+    f.policy.next.overlayType.setValue(0);
+    f.policy.next.flags.setValue(app::OverlayFlags{nextMediaMode ? app::OverlayFlags::ReadOnlyMedia : 0u});
     auto volume =
         f.configuration.addVolume({"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 0, 0, core::VolumeSupport::Supported}, true);
-    f.policy.current.flags = {flagsKnown ? app::PolicyObservationStatus::Available : app::PolicyObservationStatus::Failed,
-                              app::OverlayFlags{currentMediaMode ? app::OverlayFlags::ReadOnlyMedia : 0u}};
+    f.policy.current.flags = flagsKnown ? app::PolicyObservation<app::OverlayFlags>::available(
+                                              app::OverlayFlags{currentMediaMode ? app::OverlayFlags::ReadOnlyMedia : 0u})
+                                        : app::PolicyObservation<app::OverlayFlags>::failed({});
     f.configuration.resetSnapshot(f.snapshot, f.policy);
     const auto availability = volume->commitAvailability();
     const bool commitsAllowed = !(flagsKnown && currentMediaMode);
@@ -1041,11 +1039,11 @@ class OverlayAdvancedTests final : public QObject {
   }
   void reviewUsesTheSameClearEligibilityAsTheEditor() {
     Fixture f;
-    f.policy.current.flags.value = app::OverlayFlags{1};
+    f.policy.current.flags.setValue(app::OverlayFlags{1});
     auto changes = f.configuration.pendingConfiguration();
     changes.overlayPolicy.reset = app::PersistentReset::Clear;
     auto actions = std::make_shared<Actions>();
-    presentation::ApplyPlanViewModel review(app::reviewApplicationConfiguration(changes, f.snapshot, f.policy), actions);
+    presentation::ApplyPlanViewModel review(app::reviewApplicationConfiguration({.changes = changes, .snapshot = f.snapshot, .policy = f.policy}), actions);
     QVERIFY(!review.canApply());
     QCOMPARE(review.warning(), Model::conflictText(app::OverlayPolicyIssue::CurrentPersistentRequired));
     QVERIFY(review.exportCommands().empty());
@@ -1152,7 +1150,7 @@ class OverlayAdvancedTests final : public QObject {
     });
     Fixture f;
     auto maintenance =
-        std::make_shared<presentation::OverlayMaintenanceViewModel>(std::make_shared<MaintenanceTitleFacts>(), f.configuration.maintenanceEditor());
+        std::make_shared<presentation::OverlayMaintenanceViewModel>(std::make_shared<MaintenanceTitleFacts>(), f.configuration.editSession().maintenanceEditor());
     maintenance->setInteractionContext(true, false);
     maintenance->refresh();
     QTRY_VERIFY(!maintenance->busy());
@@ -1191,7 +1189,7 @@ class OverlayAdvancedTests final : public QObject {
     ui::ThemeManager::instance().apply(dark ? app::Theme::Dark : app::Theme::Light);
     Fixture f;
     auto maintenance =
-        std::make_shared<presentation::OverlayMaintenanceViewModel>(std::make_shared<MaintenanceTitleFacts>(), f.configuration.maintenanceEditor());
+        std::make_shared<presentation::OverlayMaintenanceViewModel>(std::make_shared<MaintenanceTitleFacts>(), f.configuration.editSession().maintenanceEditor());
     maintenance->setInteractionContext(true, false);
     maintenance->refresh();
     QTRY_VERIFY(!maintenance->busy());
@@ -1298,6 +1296,7 @@ class OverlayAdvancedTests final : public QObject {
       description->installEventFilter(&probe);
       status->installEventFilter(&probe);
     }
+    const int settledHeight = dialog.height();
     for (int round = 0; round < 3; ++round)
       for (int page : {1, 0}) {
         const auto pageIndex = static_cast<std::size_t>(page);
@@ -1308,6 +1307,7 @@ class OverlayAdvancedTests final : public QObject {
         // dialog here could repair an invalid intermediate frame before it paints.
         QTRY_VERIFY(probe.pagePaints[pageIndex] > previousPaints);
         QTRY_COMPARE(scroll->verticalScrollBar()->maximum(), 0);
+        QCOMPARE(dialog.height(), settledHeight);
       }
     QVERIFY(probe.contentPaints > 0);
     for (const auto& gap : probe.textGaps) {
@@ -1340,7 +1340,7 @@ class OverlayAdvancedTests final : public QObject {
     ui::ThemeManager::instance().apply(dark ? app::Theme::Dark : app::Theme::Light);
     Fixture f;
     auto facts = std::make_shared<MaintenanceTitleFacts>();
-    auto maintenance = std::make_shared<presentation::OverlayMaintenanceViewModel>(facts, f.configuration.maintenanceEditor());
+    auto maintenance = std::make_shared<presentation::OverlayMaintenanceViewModel>(facts, f.configuration.editSession().maintenanceEditor());
     maintenance->setInteractionContext(true, false);
     maintenance->refresh();
     QTRY_VERIFY(!maintenance->busy());

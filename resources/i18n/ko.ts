@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>시뮬레이션 모드 · UWF 변경 사항은 메모리에만 보관됩니다</translation></message>
     <message><source>Access denied</source><translation>액세스가 거부되었습니다</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>텍스트 및 스크립트 (*.txt *.bat *.ps1 *.cmd);;텍스트 파일 (*.txt);;모든 파일 (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>작업을 완료할 수 없습니다</translation></message>
     <message><source>Select files</source><translation>파일 선택</translation></message>
     <message><source>Open configuration file</source><translation>구성 파일 열기</translation></message>
     <message><source>Committed to disk</source><translation>디스크에 커밋됨</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>내보내기 완료</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>실패: 파일 열기 (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>실패: 파일 쓰기 (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>항목 %1개를 다음 위치에 저장했습니다:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>볼륨 전체(%1)는 제외할 수 없습니다.</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>페이징 파일, 스왑 파일 및 최대 절전 모드 파일은 제외 항목으로 추가할 수 없습니다.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>전체 디렉터리는 제외할 수 없습니다: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>레지스트리 키 구성 요소가 너무 깁니다.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>레지스트리 경로가 UWF의 중첩 제한을 초과합니다.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>파일 또는 폴더를 제외 목록에 추가합니다.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>추가할 파일 선택 · 파일 제외.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>추가할 폴더 선택 · 파일 제외. 모든 하위 폴더를 포함합니다.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>제외할 레지스트리 키 경로를 입력하세요.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>제외할 레지스트리 키 경로를 입력하세요. / 영구 저장.</translation></message>
     <message><source>Registry key…</source><translation>레지스트리 · 키…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>폴더의 오버레이 변경을 디스크에 커밋…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>파일의 오버레이 변경을 디스크에 커밋…</translation></message>
     <message><source>Copied to clipboard</source><translation>클립보드에 복사됨</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>추가할 파일 선택 · 파일 제외. 여러 파일을 선택할 수 있습니다.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>추가할 폴더 선택 · 파일 제외</translation></message>
     <message><source>Add registry exclusion</source><translation>레지스트리 제외 추가</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>경로 %1이 볼륨 %2에 없어 이 볼륨의 제외 항목으로 추가할 수 없습니다.</translation></message>
     <message><source>Path is not on this volume</source><translation>이 볼륨의 경로가 아님</translation></message>
@@ -257,7 +249,6 @@ Next session: %2</source><translation>현재 세션: %1
     <message><source>✓ Filter: %1</source><translation>✓ 필터: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ 경고 임계값 설정: %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ 위험 임계값 설정: %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ 유형/최대 용량을 적용하지 못했습니다. UWF가 사용 중입니다. 먼저 UWF를 사용 안 함으로 설정하고 다시 시작하세요.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ 오버레이 유형 설정: %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ 오버레이 최대 용량을 %1 MB로 설정했습니다</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ 볼륨 %1 · UWF 보호: %2</translation></message>
@@ -320,9 +311,14 @@ Exclusion: %1</source><translation>레지스트리 제외 목록에 포함된 �
     <message><source>No current-session registry filter record found.</source><translation>현재 세션의 레지스트리 필터 레코드가 없습니다.</translation></message>
 
     <message><source>Export commands to file</source><translation>명령을 파일로 내보내기</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>명령 %1개를 다음 위치로 내보냈습니다:
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>명령 %n개를 다음 위치로 내보냈습니다:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>가져오기</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>uwfmgr 명령을 초안으로 가져옵니다. 검토 및 적용에서 확인한 후에만 변경 사항이 기록됩니다.</translation></message>
     <message><source>Load from file…</source><translation>파일에서 불러오기…</translation></message>
@@ -375,6 +371,7 @@ Exclusion: %1</source><translation>레지스트리 제외 목록에 포함된 �
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>텍스트 파일 (*.txt *.cmd);;모든 파일 (*)</translation></message>
     <message><source>Status</source><translation>상태</translation></message>
     <message><source>Import failed</source><translation>가져오기 실패</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>구성이 변경되었습니다. 최신 값을 확인한 후 다시 시도하세요.</translation></message>
     <message><source>Command import is not ready.</source><translation>명령 가져오기가 아직 준비되지 않았습니다.</translation></message>
     <message><source>Nothing to import</source><translation>가져올 명령 없음</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>입력에서 uwfmgr 명령을 찾지 못했습니다.</translation></message>
@@ -387,19 +384,20 @@ Exclusion: %1</source><translation>레지스트리 제외 목록에 포함된 �
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>파일 %1이 5 MB를 넘어 분석하지 않았습니다. 먼저 직접 내용을 추려 주세요.</translation></message>
     <message><source>Cannot read file</source><translation>파일을 읽을 수 없음</translation></message>
     <message><source>Could not open file %1: %2</source><translation>실패: 파일 열기 (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>파일 %1은 유효한 UTF-8 텍스트가 아니므로 가져올 수 없습니다.</translation></message>
     <message><source>Discard pending changes?</source><translation>대기 중인 변경을 버릴까요?</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>변경 사항 %1개가 아직 적용되지 않았습니다.
+Discard them and continue?</source><translation><numerusform>변경 사항 %n개가 아직 적용되지 않았습니다.
 
-변경 사항을 버리고 계속할까요?</translation></message>
+변경 사항을 버리고 계속할까요?</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>불완전한 uwfmgr 명령</translation></message>
     <message><source>Missing size argument (MB)</source><translation>누락된 인수: 크기 (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>용량은 0 이상의 정수(MB)여야 합니다</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>0~%1 사이의 정수를 MB 단위로 입력하세요. 오버레이 최대 크기는 1MB 이상이어야 합니다.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>누락된 인수: 오버레이 · 유형 (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>잘못된 값: 오버레이 · 유형: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>누락된 인수: 볼륨 (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>볼륨은 C: 같은 드라이브 문자여야 합니다</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>드라이브 문자(%1), 볼륨 GUID 경로(%2) 또는 장치 경로(%3)를 사용하세요.</translation></message>
     <message><source>Missing path argument</source><translation>누락된 인수: 경로</translation></message>
     <message><source>Missing registry key argument</source><translation>누락된 인수: 레지스트리 · 키</translation></message>
     <message><source>Unclosed double quote in command</source><translation>명령의 큰따옴표가 닫히지 않았습니다</translation></message>
@@ -419,7 +417,6 @@ Discard them and continue?</source><translation>변경 사항 %1개가 아직 �
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>볼륨 %1: UWF 지원 안 됨</translation></message>
     <message><source>file exclusion</source><translation>파일 제외</translation></message>
     <message><source>registry exclusion</source><translation>레지스트리 제외</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>레지스트리 제외를 사용할 수 있는 레지스트리 탭이 없습니다</translation></message>
     <message><source>Unsupported command</source><translation>명령: 지원 안 됨</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>오버레이 위젯을 표시하거나 숨깁니다.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: 사용 중</translation></message>
@@ -517,17 +514,22 @@ Discard them and continue?</source><translation>변경 사항 %1개가 아직 �
     <message><source>Clear…</source><translation>지우기…</translation></message>
     <message><source>Committing</source><translation>커밋 중</translation></message>
     <message><source> · %1 selected</source><translation> · %1개 선택</translation></message>
-    <message><source>%1 changes</source><translation>변경 %1개</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>변경 %n개</numerusform></translation></message>
     <message><source>%1 commands</source><translation>명령 %1개</translation></message>
-    <message><source>%1 items</source><translation>항목 %1개</translation></message>
-    <message><source>%1 items · %2</source><translation>항목 %1개 · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>보류 중인 변경 %1개</translation></message>
-    <message><source>%1 records</source><translation>기록 %1개</translation></message>
-    <message><source>%1 records · %2 total</source><translation>기록 %1개 · 전체 %2개</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>항목 %n개</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>항목 %n개 · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>보류 중인 변경 %n개</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>기록 %n개</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>기록 %n개 · 전체 %1개</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>%1개 선택</translation></message>
-    <message><source>/ %1 files</source><translation>/ 파일 %1개</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ 파일 %Ln개</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32비트</translation></message>
     <message><source>64-bit</source><translation>64비트</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;&lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;에 따라 배포됩니다. 전체 약관은 앱에 포함된 LICENSE 파일에 있습니다.&lt;/p&gt;&lt;p&gt;GPL v3에 따라 재배포하거나 수정할 수 있습니다. 이 소프트웨어는 어떠한 보증도 없이 있는 그대로 제공됩니다.&lt;/p&gt;</translation></message>
@@ -672,7 +674,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Line</source><translation>행</translation></message>
     <message><source>Local disk (%1)</source><translation>로컬 디스크 (%1)</translation></message>
     <message><source>Log level</source><translation>로그 수준</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>로그를 읽지 못했습니다. 다시 시도하거나 로그 파일 접근 권한을 확인하세요.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>로그를 읽지 못했습니다. 다시 읽기를 시도하거나 아래의 오류 세부 정보를 확인하세요.</translation></message>
     <message><source>Maximize</source><translation>최대화</translation></message>
     <message><source>Message details</source><translation>메시지 세부 정보</translation></message>
     <message><source>Minimize</source><translation>최소화</translation></message>
@@ -841,7 +843,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Try another search term.</source><translation>다른 검색어를 사용해 보세요.</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>오버레이 유형이나 최대 용량을 변경하기 전에 UWF를 사용 안 함으로 설정하고 다시 시작하세요.</translation></message>
     <message><source>UI agent</source><translation>UI 에이전트</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1줄</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n줄</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>UWF 설정을 읽지 못했습니다. Windows에 Unified Write Filter가 설치되었는지 확인한 후 다시 읽으세요.</translation></message>
     <message><source>UWF feature</source><translation>UWF 기능</translation></message>
     <message><source>UWF filter</source><translation>UWF 필터</translation></message>
@@ -897,10 +899,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Command processing result</source><translation>명령 처리 결과</translation></message>
     <message><source>Copy command</source><translation>명령 복사</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · %1개 분기를 읽지 못함</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>%1개 분기를 읽지 못했습니다. 발견한 내용으로 계속하거나 실패한 항목만 다시 시도하세요.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>파일 %1개 · 폴더 %2개</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>값 %1개 · 키 %2개</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · %n개 분기를 읽지 못함</numerusform></translation></message>
     <message><source>Attempts</source><translation>시도 횟수</translation></message>
     <message><source>Cancel remaining tasks</source><translation>남은 작업 취소</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>탐색에 성공한 내용만 커밋합니다. 읽지 못한 분기는 변경하지 않습니다.</translation></message>
@@ -949,8 +948,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>No operations succeeded</source><translation>성공한 작업 없음</translation></message>
     <message><source>No targets to process</source><translation>처리할 대상 없음</translation></message>
     <message><source>Commit interrupted</source><translation>커밋 중단됨</translation></message>
-    <message><source>%1 items were not processed.</source><translation>%1개 항목을 처리하지 않았습니다.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>%1개의 레지스트리 작업이 실패했습니다.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>%n개 항목을 처리하지 않았습니다.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>폴더가 존재하지 않습니다.</translation></message>
     <message><source>Access denied.</source><translation>액세스가 거부되었습니다.</translation></message>
     <message><source>An item with this name already exists.</source><translation>같은 이름의 항목이 이미 있습니다.</translation></message>
@@ -1105,6 +1103,10 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>적용하면 다음 시작 시 반영됩니다.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>저장된 모드 사용</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1330,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>제외 경로에 UWF가 지원하지 않는 문자가 포함되어 있습니다.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>제외 경로가 UWF의 길이 제한을 초과합니다.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>HORM이 활성화된 동안에는 파일 및 레지스트리 변경 내용을 커밋할 수 없습니다.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>HORM이 활성화된 동안에는 레지스트리에 쓸 수 없습니다.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>읽기 전용 미디어 모드가 활성화된 동안에는 레지스트리 쓰기를 영구적으로 저장할 수 없습니다.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>읽기 전용 미디어 모드가 활성화된 동안에는 파일 및 레지스트리 변경 내용을 커밋할 수 없습니다.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>메타데이터를 포함한 물리적 미디어 쓰기를 가로챕니다. 제외 항목도 보호를 우회하지 않습니다. 파일 및 레지스트리 변경 내용을 개별적으로 커밋할 수 없습니다. Full Commit은 별도의 전역 작업입니다.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>HORM이 활성화된 동안에는 UWF 설정을 변경할 수 없습니다.</translation></message>
@@ -1424,7 +1424,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>저장에 성공한 변경 내용은 다시 시작해도 되돌릴 수 없습니다.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>저장에 성공한 변경 내용은 유지됨</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>HORM 상태를 알 수 없습니다. 계속하기 전에 상태를 다시 읽으세요.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>HORM 상태를 알 수 없습니다. 계속하기 전에 새로 고치세요.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>커밋 또는 HORM 상태를 알 수 없습니다. 계속하기 전에 새로 고치세요.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>현재 UWF 상태를 읽지 못했습니다. 계속하기 전에 새로 고치세요.</translation></message>
@@ -1535,7 +1534,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>저장 위치 구성과 전체 볼륨 커밋은 현재 UWF 모드의 요구 사항이 다릅니다.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>적용하기 전에 저장 볼륨을 선택하세요.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>디스크 저장 위치 구성이 요청한 RAM 오버레이와 충돌합니다.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>전체 볼륨 커밋을 요청하기 전에 필터 변경을 적용하고 다시 시작하세요.</translation></message>
     <message><source>Canceled</source><translation>취소됨</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>검토한 저장 볼륨을 더 이상 사용할 수 없습니다. 편집으로 돌아가 다른 볼륨을 선택하세요.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>이 볼륨의 저장 장치 버스가 지원되지 않아 UWF에 등록할 수 없습니다.</translation></message>
@@ -1546,7 +1544,9 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>일시 중지된 항목: %1 · 일시 중지된 파일: %2</translation></message>
     <message><source>Read-only ROM</source><translation>읽기 전용 ROM</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>변경 %1개 · 명령 %2개</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>명령 %n개</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>파일 시스템을 확인할 수 없습니다. 파일 제외 및 파일별 커밋을 일시적으로 사용할 수 없습니다.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>레지스트리 변경 사항은 계속 커밋할 수 있습니다. 파일 시스템을 확인할 수 없어 파일별 커밋은 사용할 수 없습니다.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>%1 파일 시스템: 파일 제외 및 파일별 커밋을 지원하지 않습니다.</translation></message>
     <message><source>Applying changes</source><translation>변경 사항 적용 중</translation></message>
     <message><source>Automatic commits paused</source><translation>자동 커밋 일시 중지됨</translation></message>
@@ -1564,8 +1564,208 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>임계값 변경에는 레지스트리 커밋이 필요하며, 읽기 전용 ROM에서는 사용할 수 없습니다.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Windows가 완료될 때까지 기다리는 중입니다. 시간이 걸릴 수 있습니다.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM이 비활성화되었습니다. 다시 시작할 때까지 준비된 파일의 자동 커밋이 일시 중지됩니다. 수동 작업은 현재 UWF 기능에 따라 수행됩니다.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>이 구성 스냅샷에는 현재 세션에서 UWF를 비활성화해야 하는 설정이 포함되어 있습니다. 실행하기 전에 UWF를 비활성화하고 다시 시작하세요.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>현재 세션 작업(HORM, FullCommit 및 영구 오버레이 초기화; 보류 중인 변경에서 내보내기)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>일괄 보호 해제에는 다음 세션의 전체 볼륨 범위 확인이 필요합니다.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>이 호스트에서는 읽기 전용 미디어 모드를 확인할 수 없으므로 보호된 시스템 볼륨의 일반 UWF 설정이 영구 저장되지 않을 수 있습니다. 변경하기 전에 UWF를 비활성화하고 다시 시작하세요.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>다음 세션의 볼륨 목록이 불완전합니다. 오프라인이거나 열거되지 않은 볼륨이 누락되었을 수 있습니다.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>볼륨의 다음 세션 구성을 확인할 수 없습니다. 제외 항목을 제거하기 전에 새로 고치세요.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>볼륨의 현재 보호 상태를 확인할 수 없습니다. 오버레이를 검사하기 전에 새로 고치세요.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>볼륨의 현재 보호 상태를 확인할 수 없습니다. 변경 사항을 커밋하기 전에 새로 고치세요.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>현재 오버레이 플래그가 지원되지 않는 경우 제외 항목이 쓰기를 영구 저장하는지 확인할 수 없습니다.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>시스템이 삭제 요청을 수락했지만 대상 상태를 확인할 수 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>향상된 모드 서비스 삭제를 요청했지만 최종 서비스 상태를 확인할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>향상된 모드 서비스 삭제를 요청했지만 서비스 또는 구성 잔여 항목이 아직 남아 있습니다.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>마지막 관측 사용량</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>사용량 새로 고침 오류</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>향상된 모드 서비스에서 자동 파일 커밋 건너뛰기를 확인할 수 없어 직접 전원 작업을 취소했습니다.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>이 디렉터리에 대소문자만 다른 항목(%1 및 %2)이 여러 개 있어 UWF가 모호하지 않게 커밋할 수 없습니다.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · 상위 폴더 또는 키 %n개 유지됨</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>%n개 분기를 읽지 못했습니다. 발견한 내용으로 계속하거나 실패한 항목만 다시 시도하세요.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>파일 %n개</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>폴더 %n개</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>항목 %n개가 이미 제외 목록에 있습니다.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>키 %n개</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>%n개의 레지스트리 작업이 실패했습니다.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>값 %n개</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>항목 %n개를 다음 위치에 저장했습니다:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>볼륨 루트는 삭제할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>이미 제외 목록에 있습니다: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>처리 가능한 대상만 삭제하고 커밋합니다. 건너뛴 항목과 해당 상위 폴더 또는 키는 유지됩니다.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>활성 하이브에서 레지스트리 변경 사항을 삭제하고 커밋합니다. 이 작업은 취소할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Disk 오버레이 저장 위치</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>오버레이 위험 임계값에 도달했습니다. 다시 시작해도 영구 오버레이 데이터가 유지됩니다. 영구 오버레이를 지우거나 오버레이 설정을 조정하세요.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>오버레이 경고 임계값에 도달했습니다. 다시 시작해도 영구 오버레이 데이터가 유지됩니다. 영구 오버레이를 지우거나 오버레이 설정을 조정하세요.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>레지스트리 키를 찾을 수 없습니다: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>볼륨 루트 대신 하위 폴더를 선택하세요.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>일부 변경 사항은 이미 기록되었을 수 있습니다. 시스템 상태가 자동으로 새로 고쳐집니다. 검토 및 적용을 다시 열어 남은 변경 사항을 다시 시도하세요.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>일부 상위 폴더 또는 키가 유지됩니다</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>이전에 선택한 레지스트리 키를 더 이상 사용할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>이전에 선택한 레지스트리 값을 더 이상 사용할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>이 모드에서는 해당 레지스트리 키를 선택할 수 없습니다: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1(이미 구성됨)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>구성된 경고 또는 위험 임계값이 최대 오버레이 용량 이상이므로 오버레이가 가득 차기 전에 작동하지 않을 수 있습니다.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>볼륨 루트는 진단 표시 전용이며 커밋할 수 없습니다.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>다음 시작 시 영구 데이터 지우기 취소</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>예약된 지우기 요청을 취소합니다. 다음 시작 시 UWF가 비활성화되므로 영구 오버레이가 로드되지 않습니다.</translation></message>
+    <message><source>Critical Off</source><translation>위험 끔</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>다음 시작 시 UWF를 비활성화하고 현재 읽기 전용 미디어 제한을 즉시 해제합니다.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>UWF를 비활성화하면 이번 시작의 남은 시간 동안 읽기 전용 미디어 커밋 제한이 즉시 해제되며 다시 시작할 때까지 전체 볼륨 커밋과 HORM이 차단됩니다.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>HORM 활성화와 UWF 보호 변경은 함께 적용할 수 없습니다.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>전체 볼륨 커밋과 UWF 보호 변경은 함께 적용할 수 없습니다. 먼저 전체 볼륨 커밋을 적용한 다음 UWF 보호를 변경하세요.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>전체 볼륨 커밋이 초안에 보류 중이며 아직 시작되지 않았습니다. 확인하면 초안에서 제거됩니다.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>전체 볼륨 커밋 모드가 활성화되어 개별 파일 및 레지스트리 커밋을 사용할 수 없습니다.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>전체 볼륨 커밋 모드가 활성화되어 새 변경 사항이 직접 저장됩니다. 레지스트리 삭제만 계속 사용할 수 있습니다.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>HORM이 아직 활성화되지 않았습니다. 확인하면 시스템을 변경하지 않고 보류 중인 활성화 변경을 초안에서 제거합니다.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>HORM이 현재 세션에서 아직 활성화되어 있습니다. 확인하면 시스템을 변경하지 않고 보류 중인 비활성화 변경을 초안에서 제거합니다.</translation></message>
+    <message><source>Last refresh error</source><translation>마지막 새로 고침 오류</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>다음 세션: 여전히 %1에 포함됨</translation></message>
+    <message><source>Not processed</source><translation>처리되지 않음</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>작업이 취소되어 처리되지 않았습니다.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>작업이 중단되어 처리되지 않았습니다.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>읽기 전용 미디어 모드에는 RAM이 필요합니다. 적용하기 전에 오버레이 고급 설정에서 비활성화하세요.</translation></message>
+    <message><source>Remove from draft</source><translation>초안에서 제거</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>초안에서 보류 중인 HORM 비활성화를 제거할까요?</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>초안에서 보류 중인 HORM 활성화를 제거할까요?</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>초안에서 보류 중인 전체 볼륨 커밋을 제거할까요?</translation></message>
+    <message><source>Restore for next session</source><translation>다음 세션용으로 복원</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>명시적으로 유지됩니다(디스크 오버레이 기본값 재정의). 적용 후 다음 시작 시 효력이 발생합니다.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>호환 모드에서 실행 중입니다. 이 Windows 버전에서는 통합 쓰기 필터를 지원하지 않을 수 있습니다. 사용 가능 여부를 확인하거나 다시 읽어 보세요.</translation></message>
+    <message><source>Suppressed until restart</source><translation>다시 시작할 때까지 억제됨</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>이번 시작 중에 UWF 필터 상태가 이미 변경되었습니다. 전체 볼륨 커밋을 사용하기 전에 다시 시작하세요.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>이 구성 스냅샷에는 현재 세션에서 UWF를 비활성화해야 하는 설정이 포함되어 있습니다. 실행하기 전에 UWF를 비활성화하고 다시 시작하세요. 이 스크립트의 파일 및 레지스트리 제외 항목은 추가 방식이며 기존 제외 항목을 제거하지 않습니다.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>이 폴더는 UWF로 보호된 볼륨에 있으므로 UWF.ini가 오버레이에 기록되었습니다. 다시 시작한 후에도 유지하려면 UWF.ini를 디스크에 커밋하세요(파일 제외 추가는 다시 시작한 후에만 적용됩니다).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>이 경로는 현재 세션의 파일 제외 규칙에 포함되어 커밋할 수 없습니다.
+제외 규칙: %1</translation></message>
+    <message><source>Warning Off</source><translation>경고 끔</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>이 구성 스냅샷에는 현재 세션에서 UWF를 비활성화해야 하는 설정이 포함되어 있습니다. 실행하기 전에 UWF를 비활성화하고 다시 시작하세요. 이 스크립트에는 보류 중인 변경 사항의 명시적 제외 제거가 포함되며, 다른 기존 파일 및 레지스트리 제외 항목은 유지됩니다.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>이 폴더는 UWF로 보호된 볼륨에 있으므로 UWF.ini가 오버레이에 기록되었으며 다시 시작하면 손실됩니다. 이 위치에서는 개별 파일 커밋을 사용할 수 없습니다. 다시 시작하기 전에 UWF.ini를 보호되지 않는 볼륨으로 복사하세요.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>레지스트리 키 %1에 액세스할 수 없습니다: %2</translation></message>
+    <message><source>Files or folders…</source><translation>파일 또는 폴더…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>제외 목록에 추가할 파일이나 폴더를 찾아 선택합니다.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>제외 목록에 추가할 레지스트리 키를 찾아 선택합니다.</translation></message>
+    <message><source>Enter path…</source><translation>경로 입력…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>제외 목록에 추가할 파일 또는 폴더 경로를 입력합니다.</translation></message>
+    <message><source>Add file exclusion</source><translation>파일 제외 추가</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>이 볼륨의 파일 또는 폴더 경로를 입력하세요. 아직 존재하지 않는 경로도 허용됩니다.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>HKEY_LOCAL_MACHINE 아래의 레지스트리 키 경로를 입력하세요. 아직 존재하지 않는 키도 허용됩니다.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>%1의 전체 경로 또는 \로 시작하는 볼륨 상대 경로를 입력할 수 있습니다.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>\로 시작하는 볼륨 상대 경로를 입력하세요.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>이 볼륨의 경로를 입력하세요.</translation></message>
+    <message><source>Example: %1</source><translation>예: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>백슬래시로 끝나는 경로는 폴더 내부의 파일을 제외하지 않습니다. 폴더와 내용을 모두 제외하려면 끝의 백슬래시를 제거하세요.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>백슬래시로 끝나는 키는 하위 키나 값을 제외하지 않습니다. 키와 하위 키를 모두 제외하려면 끝의 백슬래시를 제거하세요.</translation></message>
+    <message><source>Will be added as</source><translation>추가될 경로</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>찾아보려면 드라이브 문자가 필요합니다. 대신 볼륨 상대 경로를 입력하세요.</translation></message>
 </context>
 </TS>

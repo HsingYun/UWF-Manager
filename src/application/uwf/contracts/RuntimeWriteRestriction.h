@@ -5,6 +5,6 @@
 namespace uwf::app {
 
 // Observed runtime mode; execution still revalidates its required live facts.
-enum class RuntimeWriteRestriction { None, HormRestartRequired, HormActive, HormUnknown, ReadOnlyMediaActive, StateUnavailable };
+enum class RuntimeWriteRestriction { None, HormRestartRequired, HormActive, HormUnknown, ReadOnlyMediaActive, StagingExclusionConflict, StateUnavailable };
 
 }  // namespace uwf::app

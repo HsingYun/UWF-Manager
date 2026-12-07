@@ -7,6 +7,7 @@
 
 namespace uwf::ui {
 class SelectionListView : public QListView {
+  Q_OBJECT
  public:
   explicit SelectionListView(QWidget* parent = nullptr);
 

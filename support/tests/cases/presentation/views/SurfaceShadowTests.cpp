@@ -16,6 +16,7 @@
 #include <array>
 
 #include "presentation/design/surfaces/SurfaceShadow.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "support/visual/VisualGeometry.h"
 
@@ -179,6 +180,23 @@ class SurfaceShadowTests final : public QObject {
     QTRY_COMPARE(control.spontaneousPresses, 1);
     QTRY_COMPARE(control.spontaneousReleases, 1);
     QCOMPARE(clicks.count(), 1);
+  }
+  void shadowWindowReactsToSystemBackdropDynamicProperty() {
+    QWidget owner;
+    owner.resize(320, 200);
+    installSurfaceShadow(&owner, ShadowKind::Window);
+    owner.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&owner));
+
+    auto* shadow = owner.findChild<QWidget*>(QStringLiteral("designSurfaceShadow"));
+    QVERIFY(shadow);
+    QTRY_VERIFY(shadow->isVisible());
+
+    setSystemBackdropActive(&owner, true);
+    QTRY_VERIFY(!shadow->isVisible());
+
+    setSystemBackdropActive(&owner, false);
+    QTRY_VERIFY(shadow->isVisible());
   }
 };
 QTEST_MAIN(SurfaceShadowTests)

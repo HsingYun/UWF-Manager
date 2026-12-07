@@ -4,6 +4,7 @@
 #include <QTranslator>
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -11,16 +12,19 @@
 #include "application/configuration/commands/UwfmgrCommandCodec.h"
 #include "application/configuration/editing/GlobalConfigurationEditor.h"
 #include "application/configuration/execution/ConfigurationExecutor.h"
-#include "application/configuration/importing/ConfigurationImporter.h"
-#include "application/configuration/overlay/OverlayPolicyEditor.h"
+#include "application/configuration/execution/ConfigurationResult.h"
+#include "application/configuration/editing/ConfigurationEditSession.h"
+#include "application/configuration/editing/OverlayPolicyEditor.h"
 #include "application/localization/OverlayTypeText.h"
 #include "application/settings/UiPreferences.h"
 #include "application/uwf/adapters/UwfConfigurationRepository.h"
+#include "presentation/viewmodels/common/ByteFormat.h"
 #include "presentation/viewmodels/configuration/ApplyPlanViewModel.h"
 #include "presentation/viewmodels/configuration/ImportViewModel.h"
 #include "presentation/viewmodels/configuration/MaintenanceValidationText.h"
 #include "presentation/viewmodels/configuration/OverlayAdvancedViewModel.h"
 #include "presentation/viewmodels/diagnostics/DiagnosticReportViewModel.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 
 namespace {
@@ -36,6 +40,27 @@ class OverlayTextTests final : public QObject {
  private slots:
   void cleanup() { QCoreApplication::removeTranslator(&m_translator); }
 
+  void binarySizesKeepUnitBoundariesAndPrecision() {
+    using namespace presentation;
+    const QLocale c = QLocale::c();
+    const QLocale german(QLocale::German, QLocale::Germany);
+    const auto detail = [&](quint64 bytes) { return formatBytes(bytes, ByteDisplay::Detailed, c); };
+    QCOMPARE(detail(0), QStringLiteral("0 B"));
+    QCOMPARE(detail(1023), QStringLiteral("1023 B"));
+    QCOMPARE(detail(1024), QStringLiteral("1.0 KB"));
+    QCOMPARE(detail(3ULL * 1024 * 1024 + 512ULL * 1024), QStringLiteral("3.5 MB"));
+    QCOMPARE(detail(5ULL * 1024 * 1024 * 1024), QStringLiteral("5.00 GB"));
+    QCOMPARE(detail(1024ULL * 1024 * 1024 * 1024), QStringLiteral("1.00 TB"));
+    QCOMPARE(detail(std::numeric_limits<quint64>::max()), QStringLiteral("16777216.00 TB"));
+    QCOMPARE(formatBytes(5ULL * 1024 * 1024 * 1024 + 1, ByteDisplay::VolumeCapacity, german), QStringLiteral("5 GB"));
+    QCOMPARE(formatMb(0, c), QStringLiteral("0 MB"));
+    QCOMPARE(formatMb(1024, c), QStringLiteral("1 GB"));
+    QCOMPARE(formatMb(1536, german), QStringLiteral("1,50 GB"));
+    QCOMPARE(formatMb(2U * 1024 * 1024, c), QStringLiteral("2 TB"));
+    QCOMPARE(formatMb(1025U * 1024, c), QStringLiteral("1025 GB"));
+    QCOMPARE(formatMb(1025U * 1024, german), QStringLiteral("1.025 GB"));
+    QCOMPARE(formatMb(1024U * 1024 * 1024, c), QStringLiteral("1 PB"));
+  }
   void maintenanceValidationUsesTheSelectedLanguage_data() {
     QTest::addColumn<QString>("locale");
     for (const auto& language : app::languages()) QTest::newRow(qUtf8Printable(QString(language.code))) << QString(language.code);
@@ -90,18 +115,20 @@ class OverlayTextTests final : public QObject {
     class ValidationActions final : public app::ConfigurationActions {
      public:
       int boundary = 0;
-      ApplyOperation prepareApply(const app::ConfigurationPlan& plan) override { return prepareApply(plan.changes, plan.snapshot); }
-      ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override {
+      ApplyOperation prepareApply(const app::ConfigurationPlan&) override {
         if (boundary == 0) throw app::MaintenanceValidationError(app::MaintenancePlanIssue::StorageVolumeUnavailable);
         return [stage = boundary] {
           if (stage == 1) throw app::MaintenanceValidationError(app::MaintenancePlanIssue::StorageVolumeUnavailable);
           app::ConfigurationApplyResult result;
           app::ConfigurationStepResult receipt{{}, stage == 2 ? app::ConfigurationStepOutcome::AdmissionFailed : app::ConfigurationStepOutcome::Failed};
-          receipt.validationIssue = app::MaintenancePlanIssue::StorageVolumeUnavailable;
           if (stage == 3) {
             receipt.operation = app::ConfigurationOperation{app::ConfigurationOperationKind::OverlayStorage, "storage-volume"};
-            receipt.failure = app::OperationFailure{app::OperationFailureKind::InvalidArgument, app::WriteEffect::None, {}};
-            receipt.maintenance = app::ConfigurationMaintenanceDetail{};
+            receipt.failure = app::MaintenanceStepFailure{
+                app::MaintenancePlanIssue::StorageVolumeUnavailable,
+                app::OperationFailure{app::OperationFailureKind::InvalidArgument, app::WriteEffect::None, {}}};
+            receipt.detail = app::ConfigurationMaintenanceDetail{};
+          } else {
+            receipt.failure = app::MaintenanceStepFailure{app::MaintenancePlanIssue::StorageVolumeUnavailable};
           }
           result.steps.push_back(std::move(receipt));
           return result;
@@ -115,12 +142,12 @@ class OverlayTextTests final : public QObject {
     plan.snapshot.next.overlay = {core::OverlayType::RAM, 4096, 512, 1024};
     if (boundary == 3) {
       plan.maintenance.storageVolume = QStringLiteral("storage-volume");
-      plan.hasPolicyContext = plan.policySnapshot.transportAvailable = true;
-      plan.policySnapshot.current.filterEnabled = {app::PolicyObservationStatus::Available, false};
-      plan.policySnapshot.current.overlayType = {app::PolicyObservationStatus::Available, 0};
-      plan.policySnapshot.current.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{0}};
+      plan.policySnapshot.transportAvailable = true;
+      plan.policySnapshot.current.filterEnabled = app::PolicyObservation<bool>::available(false);
+      plan.policySnapshot.current.overlayType = app::PolicyObservation<std::int64_t>::available(0);
+      plan.policySnapshot.current.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{0});
       plan.policySnapshot.next = plan.policySnapshot.current;
-      plan.policySnapshot.resetPersistentState = {app::PolicyObservationStatus::Available, 0};
+      plan.policySnapshot.resetPersistentState = app::PolicyObservation<std::int64_t>::available(0);
     } else {
       plan.changes.setFilterEnabled = true;
     }
@@ -131,7 +158,7 @@ class OverlayTextTests final : public QObject {
     QVERIFY(review.resultFailed());
     QVERIFY(!review.result().reconciliationRequired());
     QCOMPARE(review.resultText(), presentation::maintenanceValidationText(app::MaintenancePlanIssue::StorageVolumeUnavailable));
-    QVERIFY(review.result().steps.front().validationIssue.has_value());
+    QVERIFY(review.result().steps.front().validationIssue() != nullptr);
     QCOMPARE(review.result().batchFailures(), boundary == 3 ? 0 : 1);
     QCOMPARE(review.result().notAttemptedOperations(), boundary == 3 ? 0 : 1);
     QCOMPARE(review.result().failedOperations(), boundary == 3 ? 1 : 0);
@@ -158,7 +185,7 @@ class OverlayTextTests final : public QObject {
     QCOMPARE(app::overlayTypeText(value), expected);
 
     app::OverlayPolicySnapshot policy;
-    policy.current.overlayType = {app::PolicyObservationStatus::Available, static_cast<std::int64_t>(type), {}};
+    policy.current.overlayType = app::PolicyObservation<std::int64_t>::available(static_cast<std::int64_t>(type));
     core::UwfSnapshot snapshot;
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.next.overlay = {value, 4096, 1000, 3000};
@@ -171,8 +198,9 @@ class OverlayTextTests final : public QObject {
     QCOMPARE(advanced.officialName(app::OverlayPolicyField::Persistent), QStringLiteral("Persistent Overlay"));
 
     app::DiagnosticReportData report;
-    report.context.uwf.snapshotPresent = report.context.uwf.uwfAvailable = true;
-    report.context.uwf.current.overlayType = type == 0 ? QStringLiteral("RAM") : type == 1 ? QStringLiteral("disk") : QStringLiteral("unknown");
+    auto& summary = report.context.uwf.snapshot.emplace();
+    summary.uwfAvailable = true;
+    summary.current.overlayType = type == 0 ? QStringLiteral("RAM") : type == 1 ? QStringLiteral("disk") : QStringLiteral("unknown");
     const presentation::DiagnosticReportViewModel diagnostics(report, 8192);
     QCOMPARE(diagnostics.sections().at(2).fields.at(0).value, expected);
 
@@ -181,13 +209,13 @@ class OverlayTextTests final : public QObject {
     snapshot.next.overlay.type = before;
     core::PendingChanges changes;
     changes.setOverlay.type = value;
-    presentation::ApplyPlanViewModel review(changes, snapshot, {});
+    presentation::ApplyPlanViewModel review(app::planConfiguration(changes, snapshot), {});
     QCOMPARE(review.groups().front().items.front().after, expected);
 
-    app::GlobalConfigurationEditor global;
-    global.reset(snapshot.next);
+    app::ConfigurationEditSession editing;
+    editing.globalEditor()->reset(snapshot.next);
     const auto command = std::string("uwfmgr overlay set-type ") + (type == 0 ? "RAM" : "Disk");
-    const auto imported = app::applyImportCommands(commands(command), &global, {}, nullptr, {});
+    const auto imported = editing.importCommands(commands(command));
     QCOMPARE(imported.size(), 1);
     QCOMPARE(imported.front().status, app::ImportResult::Status::Success);
     QVERIFY(imported.front().detail.endsWith(expected));
@@ -195,15 +223,16 @@ class OverlayTextTests final : public QObject {
     uwf::simulation::FakeUwfBackend::State state;
     state.next.overlayType = static_cast<std::uint32_t>(before);
     state.next.maximumOverlaySize = 4096;
-    auto system = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(state));
+    auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(state));
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
     app::ConfigurationExecutor executor(app::uwfConfigurationRepository(system));
-    const auto applied = executor.apply(changes, snapshot);
+    const auto applied = executor.apply(app::planConfiguration(changes, snapshot));
     QCOMPARE(applied.failedOperations(), 0);
     QCOMPARE(applied.succeededOperations(), 1);
-    QCOMPARE(system->snapshot().next.overlayType, static_cast<std::uint32_t>(value));
+    QCOMPARE(backend->snapshot().next.overlayType, static_cast<std::uint32_t>(value));
     const auto expectedLine =
         locale == QLatin1String("zh_CN") ? QStringLiteral("✓ 覆盖层 类型设为 %1").arg(expected) : QStringLiteral("✓ Overlay type set to %1").arg(expected);
-    QVERIFY(std::ranges::any_of(applied.steps, [&](const auto& step) { return step.description == expectedLine.toStdString(); }));
+    QVERIFY(std::ranges::any_of(applied.steps, [&](const auto& step) { return app::formatConfigurationStep(step) == expectedLine; }));
   }
 
   void advancedValuesKeepCurrentStateSeparateFromNextSessionEdits_data() {
@@ -218,12 +247,12 @@ class OverlayTextTests final : public QObject {
     using State = Model::ValueState;
     app::OverlayPolicySnapshot policy;
     policy.transportAvailable = true;
-    policy.current.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{3}};
-    policy.current.filterEnabled = {app::PolicyObservationStatus::Available, reset};
-    policy.current.overlayType = {app::PolicyObservationStatus::Available, 1};
+    policy.current.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{3});
+    policy.current.filterEnabled = app::PolicyObservation<bool>::available(reset);
+    policy.current.overlayType = app::PolicyObservation<std::int64_t>::available(1);
     policy.next = policy.current;
-    policy.next.flags.value = app::OverlayFlags{2};
-    policy.resetPersistentState = {app::PolicyObservationStatus::Available, reset ? 1 : 0};
+    policy.next.flags.setValue(app::OverlayFlags{2});
+    policy.resetPersistentState = app::PolicyObservation<std::int64_t>::available(reset ? 1 : 0);
     core::UwfSnapshot snapshot;
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.next.overlay = {core::OverlayType::Disk, 4096, 1000, 3000};
@@ -261,10 +290,10 @@ class OverlayTextTests final : public QObject {
   void advancedUnknownObservationsRemainUnknown() {
     using Model = presentation::OverlayAdvancedViewModel;
     app::OverlayPolicySnapshot policy;
-    policy.current.flags = {app::PolicyObservationStatus::Failed, app::OverlayFlags{7}};
-    policy.current.filterEnabled = {app::PolicyObservationStatus::Failed, true};
-    policy.current.overlayType = {app::PolicyObservationStatus::Failed, 1};
-    policy.resetPersistentState = {app::PolicyObservationStatus::Available, 255};
+    policy.current.flags = app::PolicyObservation<app::OverlayFlags>::failed({});
+    policy.current.filterEnabled = app::PolicyObservation<bool>::failed({});
+    policy.current.overlayType = app::PolicyObservation<std::int64_t>::failed({});
+    policy.resetPersistentState = app::PolicyObservation<std::int64_t>::available(255);
     auto editor = std::make_shared<app::OverlayPolicyEditor>();
     editor->reset(policy, {});
     const Model model(editor);
@@ -297,22 +326,21 @@ class OverlayTextTests final : public QObject {
     QFETCH(QString, unavailable);
     QVERIFY(useLocale(locale));
     const auto input = commands("uwfmgr overlay set-passthrough on");
-    const auto failed = app::applyImportCommands(input, nullptr, {}, nullptr, {});
+    app::ConfigurationEditSession editing;
+    const auto failed = editing.importCommands(input);
     QCOMPARE(failed.front().status, app::ImportResult::Status::Failed);
     QCOMPARE(failed.front().detail, unavailable);
 
     app::OverlayPolicySnapshot baseline;
     baseline.transportAvailable = true;
-    baseline.next.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{0}, {}};
+    baseline.next.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{0});
     core::UwfSnapshot snapshot;
     snapshot.uwfAvailable = snapshot.elevated = true;
-    app::OverlayPolicyEditor policy;
-    policy.reset(baseline, snapshot);
+    editing.overlayPolicyEditor()->reset(baseline, snapshot);
     presentation::ImportViewModel model;
-    model.setApplier([&](const auto& batch) { return app::applyImportCommands(batch, nullptr, {}, nullptr, {}, &policy); });
-    model.setText(QStringLiteral("uwfmgr overlay set-passthrough on\nuwfmgr overlay set-passthrough on"));
-    model.importText();
-    QCOMPARE(model.rowCount(), 2);
+    model.setImportSource([&] { return editing.prepareImport(); });
+    model.importText(QStringLiteral("uwfmgr overlay set-passthrough on\nuwfmgr overlay set-passthrough on"));
+    QTRY_COMPARE(model.rowCount(), 2);
     QCOMPARE(model.index(0, 3).data().toString(), replaced);
     QCOMPARE(model.index(1, 3).data().toString(), finalDetail);
     QCOMPARE(model.index(0, 3).data(Qt::ToolTipRole).toString(), replaced);

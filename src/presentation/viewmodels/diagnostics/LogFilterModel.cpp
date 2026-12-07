@@ -42,23 +42,26 @@ void LogFilterModel::setLevel(const LogLevelFilter level) {
   m_level = level;
   endFilterChange(Direction::Rows);
 }
+void LogFilterModel::clearFilters() {
+  if (m_query.isEmpty() && m_level == LogLevelFilter::All) return;
+  beginFilterChange();
+  m_query.clear();
+  m_level = LogLevelFilter::All;
+  endFilterChange(Direction::Rows);
+}
 bool LogFilterModel::filterAcceptsRow(const int row, const QModelIndex& parent) const {
   const auto* source = sourceModel();
   if (!source) return false;
-  if (m_level != LogLevelFilter::All && levelOf(source->index(row, 1, parent).data().toString()) != m_level) return false;
+  const QString rawLevel = source->index(row, 1, parent).data().toString();
+  if (m_level != LogLevelFilter::All && levelOf(rawLevel) != m_level) return false;
   if (m_query.isEmpty()) return true;
-  for (int column = 0; column < source->columnCount(parent); ++column)
-    if (source->index(row, column, parent).data().toString().contains(m_query, Qt::CaseInsensitive)) return true;
-  return false;
+  return source->index(row, 2, parent).data().toString().contains(m_query, Qt::CaseInsensitive) ||
+         source->index(row, 3, parent).data().toString().contains(m_query, Qt::CaseInsensitive);
 }
 QVariant LogFilterModel::data(const QModelIndex& index, const int role) const {
   const auto value = QSortFilterProxyModel::data(index, role);
   if (role == Qt::DisplayRole && index.column() == 1) return levelText(value.toString());
   if (role == Qt::DisplayRole && index.column() == 3) return value.toString().section(u'\n', 0, 0);
   return value;
-}
-QVariant LogFilterModel::headerData(const int section, const Qt::Orientation orientation, const int role) const {
-  if (orientation == Qt::Horizontal && role == Qt::DisplayRole && section == 2) return PresentationText::tr("Module");
-  return QSortFilterProxyModel::headerData(section, orientation, role);
 }
 }  // namespace uwf::presentation

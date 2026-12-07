@@ -7,7 +7,7 @@
 #include <QStringList>
 #include <memory>
 
-#include "application/configuration/overlay/OverlayPolicyEditor.h"
+#include "application/configuration/editing/OverlayPolicyEditor.h"
 
 namespace uwf::presentation {
 class OverlayAdvancedViewModel final : public QObject {
@@ -32,7 +32,8 @@ class OverlayAdvancedViewModel final : public QObject {
   [[nodiscard]] bool readOnly() const { return m_editor->readOnly(); }
   [[nodiscard]] Edit beginEdit(bool baselineOnly = false) const { return m_editor->beginEdit(baselineOnly); }
   [[nodiscard]] int pendingCount(const Edit& edit) const { return m_editor->pendingCount(edit); }
-  [[nodiscard]] bool hasPendingChanges() const { return !m_editor->pendingChanges().empty(); }
+  [[nodiscard]] bool hasPendingChanges() const { return !m_editor->pendingChanges().empty() || !m_editor->beginEdit().maintenance.empty(); }
+  [[nodiscard]] bool romConflictsWithDisk(core::OverlayType nextType) const;
   [[nodiscard]] bool changed(const Edit& edit, Field field) const;
   [[nodiscard]] bool canCommit(const Edit& edit) const { return m_editor->canCommit(edit); }
   [[nodiscard]] ValueState currentState(Field field) const;

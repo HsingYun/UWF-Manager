@@ -12,7 +12,7 @@
 #include "application/paths/PathPolicy.h"
 #include "application/staging/editing/FileStagingConflictPolicy.h"
 #include "application/staging/editing/FileStagingEntries.h"
-#include "application/staging/editing/FileStagingPath.h"
+#include "application/staging/editing/FileStagingEntries.h"
 #include "domain/uwf/contracts/Types.h"
 #include "support/app/FileTargetFixture.h"
 
@@ -60,6 +60,7 @@ class FileStagingPolicyTests final : public QObject {
   void conflictObservationsRefreshWithoutChangingStoredPaths();
   void guidStoredAliasesShareOneOrderIndependentObjectSet();
   void offlineGuidIdentitySupportsCoverageWithoutGuessingDriveBindings();
+  void firstFileStagingExclusionConflictMatchesConflictIndexAcrossResolvedAndFallbackPaths();
 };
 
 void FileStagingPolicyTests::localPathAdmissionUsesSyntaxWithoutMountObservations_data() {
@@ -172,7 +173,7 @@ void FileStagingPolicyTests::mountedAliasesShareConflictAndReviewIdentity() {
                                FileCommitTarget{otherFixtureVolumeId, QStringLiteral("\\Data\\state.bin")}};
   FileStagingConflictPolicy policy;
   policy.setVolumeIdentity(QStringLiteral("D:"), otherFixtureVolumeId);
-  policy.setFileExclusions({QStringLiteral("D:\\Data")});
+  policy.setFileExclusionSource([] { return QStringList{QStringLiteral("D:\\Data")}; });
   policy.setStagedEntries({alias});
   QCOMPARE(policy.conflictingExclusion(alias), std::optional{QStringLiteral("D:\\Data")});
   QCOMPARE(policy.conflictingStagedPath(QStringLiteral("D:\\Data")), std::optional{alias.path});
@@ -285,7 +286,7 @@ void FileStagingPolicyTests::fileStagingConflictsDoNotReinterpretStoredPatterns(
   QFETCH(uwf::app::FileStagingKind, kind);
   const auto path = QStringLiteral("C:\\Data\\Cache\\Child");
   uwf::app::FileStagingConflictPolicy policy;
-  policy.setFileExclusions({pattern});
+  policy.setFileExclusionSource([pattern] { return QStringList{pattern}; });
   policy.setStagedEntries({{kind, path}});
   const auto exclusion = policy.conflictingExclusion(path, kind);
   const auto staged = policy.conflictingStagedPath(pattern);
@@ -323,7 +324,7 @@ void FileStagingPolicyTests::fileStagingConflictsUseTheStoredPatternEffects() {
   const auto entryKind = static_cast<uwf::app::FileStagingKind>(kind);
   const auto pattern = QStringLiteral("C:\\Data") + QString(tails, u'\\');
   uwf::app::FileStagingConflictPolicy policy;
-  policy.setFileExclusions({pattern});
+  policy.setFileExclusionSource([pattern] { return QStringList{pattern}; });
   policy.setStagedEntries({{entryKind, path}});
   const auto existing = policy.conflictingExclusion(path, entryKind);
   const auto added = policy.conflictingStagedPath(pattern);
@@ -337,7 +338,9 @@ void FileStagingPolicyTests::fileStagingConflictsUseTheStoredPatternEffects() {
 
 void FileStagingPolicyTests::fileStagingConflictsRespectCaseAndPathSegments() {
   uwf::app::FileStagingConflictPolicy policy;
-  policy.setFileExclusions({QStringLiteral("C:\\Program Data\\Vendor"), QStringLiteral("c:\\program data\\vendor"), QStringLiteral("D:\\Shared")});
+  policy.setFileExclusionSource([] {
+    return QStringList{QStringLiteral("C:\\Program Data\\Vendor"), QStringLiteral("c:\\program data\\vendor"), QStringLiteral("D:\\Shared")};
+  });
   policy.setStagedEntries(
       {{uwf::app::FileStagingKind::File, QStringLiteral("C:\\Cache\\state.bin")}, {uwf::app::FileStagingKind::Directory, QStringLiteral("D:/Work/Tree")}});
 
@@ -359,11 +362,12 @@ void FileStagingPolicyTests::exclusionUpdatesKeepFirstSpellingAndDistinctNonAsci
   const QString sharp = QStringLiteral("Z:\\Cache\\Stra\u00dfe");
   const QString plain = QStringLiteral("Z:\\Cache\\STRASSE");
   FileStagingConflictPolicy policy;
-  policy.setFileExclusions({{}, first, first.toLower(), sharp, plain});
+  QStringList exclusions{first, sharp, plain};
+  policy.setFileExclusionSource([&exclusions] { return exclusions; });
   QCOMPARE(policy.conflictingExclusion(first.toLower() + QStringLiteral("\\state.bin"), FileStagingKind::File), std::optional{first});
   QCOMPARE(policy.conflictingExclusion(sharp + QStringLiteral("\\state.bin"), FileStagingKind::File), std::optional{sharp});
   QCOMPARE(policy.conflictingExclusion(plain + QStringLiteral("\\state.bin"), FileStagingKind::File), std::optional{plain});
-  policy.setFileExclusions({});
+  exclusions.clear();
   QVERIFY(!policy.conflictingExclusion(first, FileStagingKind::Directory));
 }
 
@@ -385,7 +389,7 @@ void FileStagingPolicyTests::fileStagingConflictsUseNormalizedCandidates() {
   uwf::app::FileStagingConflictPolicy policy;
   const QString stored = QStringLiteral("C:/Root/Nested/../Protected/");
   const QString canonical = QStringLiteral("C:\\Root\\Protected");
-  policy.setFileExclusions({canonical});
+  policy.setFileExclusionSource([canonical] { return QStringList{canonical}; });
   policy.setStagedEntries({{uwf::app::FileStagingKind::Directory, stored}});
   const auto exclusion = policy.conflictingExclusion(candidate, uwf::app::FileStagingKind::Directory);
   const auto staged = policy.conflictingStagedPath(uwf::app::paths::normalize(candidate));
@@ -395,6 +399,49 @@ void FileStagingPolicyTests::fileStagingConflictsUseNormalizedCandidates() {
     QCOMPARE(*exclusion, canonical);
     QCOMPARE(*staged, canonical);
   }
+}
+
+void FileStagingPolicyTests::firstFileStagingExclusionConflictMatchesConflictIndexAcrossResolvedAndFallbackPaths() {
+  using namespace uwf::app;
+  constexpr auto volA = "11111111-2222-3333-4444-555555555555";
+  constexpr auto volB = "22222222-2222-3333-4444-555555555555";
+  const FileStagingVolumeIdentities volumes{{QStringLiteral("C:"), volA}, {QStringLiteral("D:"), volB}};
+  const QString guidA = QString::fromStdString(uwf::compat::volumePath(volA));
+  const QString guidB = QString::fromStdString(uwf::compat::volumePath(volB));
+
+  const QList<FileStagingEntry> entries{
+      {FileStagingKind::File, QStringLiteral("C:\\Safe\\keep.bin")},
+      {FileStagingKind::Directory, QStringLiteral("C:/Work/Tree/")},
+      {FileStagingKind::File, QStringLiteral("D:\\Data\\item.dat")},
+  };
+  // Order preservation + GUID/drive aliasing + non-normalized dot segments ignored for directory descent.
+  const QStringList exclusions{
+      guidB + QStringLiteral("Work\\Tree\\child"),          // Different volume than C:\Work\Tree
+      guidA + QStringLiteral("Work\\Tree\\..\\Other\\sub"),  // Unnormalized dot segment does not intersect C:\Work\Tree
+      guidA + QStringLiteral("Work\\Tree\\Nested\\"),        // Matches directory entry #2 via GUID alias
+      QStringLiteral("D:\\Data"),                            // Would also match entry #3, must not win before entry #2
+  };
+  const auto matched = firstFileStagingExclusionConflict(entries, exclusions, volumes);
+  QVERIFY(matched.has_value());
+  QCOMPARE(matched->entry.kind, FileStagingKind::Directory);
+  QCOMPARE(matched->entry.path, QStringLiteral("C:\\Work\\Tree"));
+  QCOMPARE(matched->exclusion, guidA + QStringLiteral("Work\\Tree\\Nested\\"));
+
+  // Parity with FileStagingConflictIndex on every individual exclusion pattern.
+  const FileStagingConflictIndex index(entries, volumes);
+  for (const auto& pattern : exclusions) {
+    const auto byBatch = firstFileStagingExclusionConflict(entries, {pattern}, volumes);
+    const auto byIndex = index.conflictingStagedPath(pattern);
+    QCOMPARE(byBatch.has_value(), byIndex.has_value());
+    if (byBatch && byIndex) QCOMPARE(byBatch->entry.path, *byIndex);
+  }
+
+  // Empty-volumes standalone fallback still detects literal drive-letter conflicts.
+  const auto fallback = firstFileStagingExclusionConflict(
+      {{FileStagingKind::File, QStringLiteral("Z:\\Logs\\app.log")}}, {QStringLiteral("Y:\\Logs"), QStringLiteral("z:\\logs")}, {});
+  QVERIFY(fallback.has_value());
+  QCOMPARE(fallback->entry.path, QStringLiteral("Z:\\Logs\\app.log"));
+  QCOMPARE(fallback->exclusion, QStringLiteral("z:\\logs"));
 }
 
 }  // namespace

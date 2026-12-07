@@ -8,6 +8,7 @@
 
 namespace uwf::ui {
 StatusBadge::StatusBadge(QWidget* parent) : TextLabel({}, TextStyle::Eyebrow, parent) { setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed); }
+QSize StatusBadge::measureSize(const QString& text, const QFont& font, const QIcon& icon) { return statusBadgeSize(text, font, icon); }
 void StatusBadge::setTone(const design::Color foreground, const design::Color background) {
   m_foreground = foreground;
   m_background = background;
@@ -18,10 +19,16 @@ void StatusBadge::setIcon(const QIcon& icon) {
   updateGeometry();
   update();
 }
-QSize StatusBadge::sizeHint() const { return statusBadgeSize(text(), font(), m_icon); }
+QSize StatusBadge::sizeHint() const {
+  const auto margins = contentsMargins();
+  return statusBadgeSize(text(), font(), m_icon) + QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+}
 QSize StatusBadge::minimumSizeHint() const { return sizeHint(); }
 void StatusBadge::paintEvent(QPaintEvent*) {
   QPainter painter(this);
-  paintStatusBadge(painter, rect(), text(), font(), m_icon, m_foreground, m_background, layoutDirection());
+  if (!isEnabled()) painter.setOpacity(painter.opacity() * .42);
+  paintStatusBadge(painter, contentsRect(), text(), font(), m_icon, m_foreground, m_background, layoutDirection());
 }
 }  // namespace uwf::ui
+
+#include "moc_StatusBadge.cpp"

@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Simülasyon modu · UWF değişiklikleri yalnızca bellekte tutulur</translation></message>
     <message><source>Access denied</source><translation>Erişim reddedildi</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Metin ve betikler (*.txt *.bat *.ps1 *.cmd);;Metin dosyaları (*.txt);;Tüm dosyalar (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>İşlem tamamlanamıyor</translation></message>
     <message><source>Select files</source><translation>Dosyaları seç</translation></message>
     <message><source>Open configuration file</source><translation>Yapılandırma dosyasını aç</translation></message>
     <message><source>Committed to disk</source><translation>Diske kaydedildi</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>Dışa aktarma tamamlandı</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>Başarısız: Dosyayı açma (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>Başarısız: Dosyaya yazma (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>%1 kayıt şuraya kaydedildi:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>Birimin tamamı (%1) dışlanamaz.</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>Disk belleği, takas ve hazırda bekletme dosyaları dışlama olarak eklenemez.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>Dizinin tamamı dışlanamaz: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>Kayıt defteri anahtarının bir bileşeni çok uzun.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>Kayıt defteri yolu UWF iç içe geçme sınırını aşıyor.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>Dışlama listesine bir dosya veya klasör ekleyin.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>Eklenecek dosyayı seç · Dosya dışlamaları.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>Eklenecek klasörü seç · Dosya dışlamaları. Tüm alt klasörler dahildir.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>Dışlanacak kayıt defteri anahtarının yolunu girin.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>Dışlanacak kayıt defteri anahtarının yolunu girin. / Kalıcılık.</translation></message>
     <message><source>Registry key…</source><translation>Kayıt defteri · Anahtar…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>Klasör değişikliklerini diske kalıcı kaydet…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>Dosya değişikliklerini diske kalıcı kaydet…</translation></message>
     <message><source>Copied to clipboard</source><translation>Panoya kopyalandı</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>Eklenecek dosyayı seç · Dosya dışlamaları. Birden fazla dosya seçilebilir.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>Eklenecek klasörü seç · Dosya dışlamaları</translation></message>
     <message><source>Add registry exclusion</source><translation>Kayıt defteri dışlaması ekleme</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>%1 yolu %2 biriminde değil; bu birimin dışlamalarına eklenemez.</translation></message>
     <message><source>Path is not on this volume</source><translation>Yol bu birimde değil</translation></message>
@@ -257,7 +249,6 @@ Sonraki oturum: %2</translation></message>
     <message><source>✓ Filter: %1</source><translation>✓ Filtre: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ Uyarı eşiğini ayarlama: %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ Kritik eşiği ayarlama: %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ Tür / en yüksek kapasite uygulanmadı: UWF etkin. Önce UWF'yi devre dışı bırakıp yeniden başlatın.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ Kaplama türünü ayarlama: %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ En yüksek kaplama kapasitesi %1 MB olarak ayarlandı</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ Birim %1 · UWF koruması: %2</translation></message>
@@ -320,9 +311,14 @@ Dışlama: %1</translation></message>
     <message><source>No current-session registry filter record found.</source><translation>Geçerli oturum için kayıt defteri filtresi kaydı yok.</translation></message>
 
     <message><source>Export commands to file</source><translation>Komutları dosyaya aktar</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>Dosyaya aktar… · Komut: %1
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n komut şuraya aktarıldı:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>İçe aktar</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>uwfmgr komutlarını taslağa aktarın. Değişiklikler yalnızca İncele ve uygula bölümünde onaylandıktan sonra yazılır.</translation></message>
     <message><source>Load from file…</source><translation>Dosyadan yükle…</translation></message>
@@ -375,6 +371,7 @@ Dışlama: %1</translation></message>
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>Metin dosyaları (*.txt *.cmd);;Tüm dosyalar (*)</translation></message>
     <message><source>Status</source><translation>Durum</translation></message>
     <message><source>Import failed</source><translation>İçe aktarma başarısız</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>Yapılandırma değişti. Güncel değerleri gözden geçirip yeniden deneyin.</translation></message>
     <message><source>Command import is not ready.</source><translation>Komut içe aktarma hazır değil.</translation></message>
     <message><source>Nothing to import</source><translation>İçe aktarılacak komut yok</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>Girdide uwfmgr komutu bulunamadı.</translation></message>
@@ -387,19 +384,20 @@ Dışlama: %1</translation></message>
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>%1 dosyası 5 MB’tan büyük olduğundan ayrıştırılmadı. Önce elle süzün.</translation></message>
     <message><source>Cannot read file</source><translation>Dosya okunamıyor</translation></message>
     <message><source>Could not open file %1: %2</source><translation>Başarısız: Dosyayı açma (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>%1 dosyası geçerli UTF-8 metni değil ve içe aktarılamadı.</translation></message>
     <message><source>Discard pending changes?</source><translation>Bekleyen değişiklikler atılsın mı?</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>%1 değişiklik uygulanmadı.
+Discard them and continue?</source><translation><numerusform>%n değişiklik uygulanmadı.
 
-Bunlar atılıp devam edilsin mi?</translation></message>
+Bunlar atılıp devam edilsin mi?</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>Eksik uwfmgr komutu</translation></message>
     <message><source>Missing size argument (MB)</source><translation>Eksik bağımsız değişken: Boyut (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>Boyut, negatif olmayan bir tam sayı olmalıdır (MB)</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>0 ile %1 MB arasında bir tam sayı girin. En büyük kaplama boyutu en az 1 MB olmalıdır.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>Eksik bağımsız değişken: Kaplama · Tür (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>Geçersiz değer: Kaplama · Tür: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>Eksik bağımsız değişken: Birim (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>Birim C: gibi bir sürücü harfi olmalıdır</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>Sürücü harfi (%1), birim GUID yolu (%2) veya aygıt yolu (%3) kullanın.</translation></message>
     <message><source>Missing path argument</source><translation>Eksik bağımsız değişken: Yol</translation></message>
     <message><source>Missing registry key argument</source><translation>Eksik bağımsız değişken: Kayıt defteri · Anahtar</translation></message>
     <message><source>Unclosed double quote in command</source><translation>Komutta kapatılmamış çift tırnak</translation></message>
@@ -419,7 +417,6 @@ Bunlar atılıp devam edilsin mi?</translation></message>
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>Birim %1: UWF Desteklenmiyor</translation></message>
     <message><source>file exclusion</source><translation>Dosya dışlamaları</translation></message>
     <message><source>registry exclusion</source><translation>Kayıt defteri dışlamaları</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>Kayıt defteri sekmesi bulunmadığından kayıt defteri dışlamaları kullanılamıyor</translation></message>
     <message><source>Unsupported command</source><translation>Komut: Desteklenmiyor</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>Kaplama göstergesini göster veya gizle.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: Etkin</translation></message>
@@ -517,17 +514,22 @@ Bunlar atılıp devam edilsin mi?</translation></message>
     <message><source>Clear…</source><translation>Temizle…</translation></message>
     <message><source>Committing</source><translation>Kalıcı kaydediliyor</translation></message>
     <message><source> · %1 selected</source><translation> · %1 seçildi</translation></message>
-    <message><source>%1 changes</source><translation>%1 değişiklik</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n değişiklik</numerusform></translation></message>
     <message><source>%1 commands</source><translation>%1 komut</translation></message>
-    <message><source>%1 items</source><translation>%1 öğe</translation></message>
-    <message><source>%1 items · %2</source><translation>%1 öğe · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>%1 bekleyen değişiklik</translation></message>
-    <message><source>%1 records</source><translation>%1 kayıt</translation></message>
-    <message><source>%1 records · %2 total</source><translation>%1 kayıt · toplam %2</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n öğe</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n öğe · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n bekleyen değişiklik</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n kayıt</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n kayıt · toplam %1</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>%1 seçildi</translation></message>
-    <message><source>/ %1 files</source><translation>/ %1 dosya</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln dosya</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32 bit</translation></message>
     <message><source>64-bit</source><translation>64 bit</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;&lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt; kapsamında yayımlanmıştır. Koşulların tamamı uygulamayla birlikte gelen LICENSE dosyasındadır.&lt;/p&gt;&lt;p&gt;Yazılımı GPL v3 kapsamında yeniden dağıtabilir veya değiştirebilirsiniz. Yazılım olduğu gibi, hiçbir garanti olmadan sunulur.&lt;/p&gt;</translation></message>
@@ -672,7 +674,7 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
     <message><source>Line</source><translation>Satır</translation></message>
     <message><source>Local disk (%1)</source><translation>Yerel disk (%1)</translation></message>
     <message><source>Log level</source><translation>Günlük düzeyi</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>Günlükler okunamadı. Yeniden deneyin veya günlük dosyasına erişimi denetleyin.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>Günlükler okunamadı. Yeniden okumayı deneyin veya aşağıdaki hata ayrıntılarını inceleyin.</translation></message>
     <message><source>Maximize</source><translation>Ekranı kapla</translation></message>
     <message><source>Message details</source><translation>İleti ayrıntıları</translation></message>
     <message><source>Minimize</source><translation>Simge durumuna küçült</translation></message>
@@ -841,7 +843,7 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
     <message><source>Try another search term.</source><translation>Başka bir arama terimi deneyin.</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>Kaplama türünü veya en yüksek kapasitesini değiştirmeden önce UWF'yi devre dışı bırakıp yeniden başlatın.</translation></message>
     <message><source>UI agent</source><translation>Arayüz aracısı</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1 satır</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n satır</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>UWF yapılandırması okunamadı. Unified Write Filter’ın Windows’ta yüklü olduğunu doğrulayın ve yeniden okuyun.</translation></message>
     <message><source>UWF feature</source><translation>UWF özelliği</translation></message>
     <message><source>UWF filter</source><translation>UWF filtresi</translation></message>
@@ -897,10 +899,7 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
 
     <message><source>Command processing result</source><translation>Komut işleme sonucu</translation></message>
     <message><source>Copy command</source><translation>Komutu kopyala</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · %1 dal okunamadı</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>%1 dal okunamadı. Bulunan içerikle devam edin veya yalnızca başarısız öğeleri yeniden deneyin.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>%1 dosya · %2 klasör</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>%1 değer · %2 anahtar</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · %n dal okunamadı</numerusform></translation></message>
     <message><source>Attempts</source><translation>Deneme sayısı</translation></message>
     <message><source>Cancel remaining tasks</source><translation>Kalan görevleri iptal et</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>Yalnızca başarıyla taranan içeriği kalıcı kaydet. Okunamayan dallar değişmeden kalır.</translation></message>
@@ -949,8 +948,7 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
     <message><source>No operations succeeded</source><translation>Hiçbir işlem başarılı olmadı</translation></message>
     <message><source>No targets to process</source><translation>İşlenecek hedef yok</translation></message>
     <message><source>Commit interrupted</source><translation>Kalıcı kaydetme kesintiye uğradı</translation></message>
-    <message><source>%1 items were not processed.</source><translation>%1 öğe işlenmedi.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>%1 kayıt defteri işlemi başarısız oldu.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>%n öğe işlenmedi.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>Klasör mevcut değil.</translation></message>
     <message><source>Access denied.</source><translation>Erişim reddedildi.</translation></message>
     <message><source>An item with this name already exists.</source><translation>Bu ada sahip bir öğe zaten var.</translation></message>
@@ -1105,6 +1103,10 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>Uygulandıktan sonraki ilk açılışta geçerli olacak.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>Kaydedilmiş modu kullan</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1330,6 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>Dışlama yolu, UWF tarafından desteklenmeyen karakterler içeriyor.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>Dışlama yolu UWF uzunluk sınırını aşıyor.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>HORM etkinken dosya ve kayıt defteri değişiklikleri kalıcı olarak kaydedilemez.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>HORM etkinken kayıt defterine yazılamaz.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>Salt okunur medya modu etkinken kayıt defterine yapılan yazmalar kalıcı olarak kaydedilemez.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>Salt okunur medya modu etkinken dosya ve kayıt defteri değişiklikleri kalıcı olarak kaydedilemez.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>Meta veriler dahil fiziksel medya yazmalarını yakalar. Dışlamalar korumayı atlamaz. Dosya ve kayıt defteri değişiklikleri tek tek kalıcı olarak kaydedilemez; Full Commit ayrı bir genel işlemdir.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>HORM etkinken UWF ayarları değiştirilemez.</translation></message>
@@ -1424,7 +1424,6 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>Başarıyla kaydedilen değişiklikler artık yeniden başlatılarak geri alınamaz.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>Başarıyla kaydedilen değişiklikler korunur</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>HORM durumu bilinmiyor. Devam etmeden önce durumu yeniden okuyun.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>HORM durumu bilinmiyor. Devam etmeden önce yenileyin.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>Kalıcı kayıt veya HORM durumu bilinmiyor. Devam etmeden önce yenileyin.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>Geçerli UWF durumu okunamadı. Devam etmeden önce yenileyin.</translation></message>
@@ -1535,7 +1534,6 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>Depolama konumunu yapılandırma ve tüm birimi kalıcı kaydetme, farklı geçerli UWF modları gerektirir.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>Değişiklikleri uygulamadan önce bir depolama birimi seçin.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>Disk depolama konumunu yapılandırma, istenen RAM katmanıyla çakışıyor.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>Tüm birimi kalıcı kaydetmeyi istemeden önce filtre değişikliğini uygulayın ve yeniden başlatın.</translation></message>
     <message><source>Canceled</source><translation>İptal edildi</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>İncelenen depolama birimi artık kullanılamıyor. Düzenlemeye dönüp başka bir birim seçin.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>Depolama veri yolu desteklenmediğinden bu birim UWF’ye kaydedilemiyor.</translation></message>
@@ -1546,7 +1544,9 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>Duraklatılan öğeler: %1 · Duraklatılan dosyalar: %2</translation></message>
     <message><source>Read-only ROM</source><translation>Salt okunur ROM</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 değişiklik · %2 komut</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n komut</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>Dosya sistemi belirlenemedi. Dosya dışlamaları ve dosya başına kaydetme geçici olarak kullanılamıyor.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>Kayıt defteri değişikliklerini kalıcı olarak kaydetmeye devam edebilirsiniz. Dosya sistemi belirlenemediği için dosya bazında kalıcı kayıt kullanılamıyor.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>%1 dosya sistemi: dosya dışlamaları ve dosya başına kaydetme desteklenmez.</translation></message>
     <message><source>Applying changes</source><translation>Değişiklikler uygulanıyor</translation></message>
     <message><source>Automatic commits paused</source><translation>Otomatik kaydetme duraklatıldı</translation></message>
@@ -1564,8 +1564,208 @@ Birim korumasını, kaplamayı, dışlamaları ve listedeki dosyaları yönetin.
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>Eşik değişiklikleri, salt okunur ROM içinde kullanılamayan kayıt defteri kaydetme işlemini gerektirir.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Windows işleminin tamamlanması bekleniyor. Bu biraz zaman alabilir.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM devre dışı. Hazırlanan dosyaların otomatik kaydedilmesi yeniden başlatmaya kadar duraklatılır. El ile işlemler geçerli UWF özelliklerine göre yürütülür.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>Bu yapılandırma anlık görüntüsü, geçerli oturumda UWF’nin devre dışı olmasını gerektiren ayarlar içerir. Çalıştırmadan önce UWF’yi devre dışı bırakıp yeniden başlatın.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>Geçerli oturum işlemleri (HORM, FullCommit ve kalıcı katman sıfırlama; Bekleyen değişiklikler bölümünden dışa aktarın)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>Toplu koruma kaldırma, sonraki oturumun tam birim kapsamının doğrulanmasını gerektirir.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>Bu ana bilgisayarda Salt Okunur Medya modu doğrulanamıyor; bu nedenle korunan sistem birimindeki normal UWF ayarları kalıcı olarak saklanmayabilir. Bunları değiştirmeden önce UWF özelliğini devre dışı bırakıp yeniden başlatın.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>Sonraki oturumun birim envanteri eksik; çevrimdışı veya listelenmemiş birimler eksik olabilir.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>Birimin sonraki oturum yapılandırması doğrulanamadı. Dışlamaları kaldırmadan önce yenileyin.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>Birimin geçerli koruma durumu doğrulanamadı. Kaplamasını incelemeden önce yenileyin.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>Birimin geçerli koruma durumu doğrulanamadı. Değişiklikleri kalıcı kaydetmeden önce yenileyin.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>Geçerli katman bayrakları desteklenmezken dışlamaların yazmaları kalıcı olarak kaydettiği doğrulanamaz.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>Sistem silme isteğini kabul etti ancak hedef durumu doğrulanamadı: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>Gelişmiş mod hizmetinin silinmesi istendi ancak son hizmet durumu doğrulanamadı.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>Gelişmiş mod hizmetinin silinmesi istendi ancak hizmet veya yapılandırma kalıntıları hâlâ mevcut.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>Son gözlemlenen kullanım</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>Kullanım yenileme hatası</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>Gelişmiş mod hizmetiyle otomatik dosya işlemelerinin atlanacağı doğrulanamadı. Doğrudan güç işlemi iptal edildi.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>Bu dizinde yalnızca büyük/küçük harf açısından farklılık gösteren birden fazla giriş (%1 ve %2) var ve UWF bunları belirsizlik olmadan işleyemez.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · %n üst klasör veya anahtar korundu</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>%n dal okunamadı. Bulunan içerikle devam edin veya yalnızca başarısız öğeleri yeniden deneyin.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n dosya</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n klasör</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n öğe zaten dışlama listesinde.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n anahtar</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>%n kayıt defteri işlemi başarısız oldu.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n değer</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n kayıt şuraya kaydedildi:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>Birim kök dizini silinemez.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>Zaten dışlama listesinde: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>Yalnızca işlenebilir hedefleri sil ve işle. Atlanan öğeler ile bunların üst klasörleri veya anahtarları korunur.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>Etkin yığındaki kayıt defteri değişikliklerini sil ve işle. Bu işlem geri alınamaz.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Disk katmanı depolama konumu</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Katman kritik eşiğine ulaşıldı. Yeniden başlatma kalıcı katman verilerini korur; kalıcı katmanı temizleyin veya katman ayarlarını düzenleyin.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Katman uyarı eşiğine ulaşıldı. Yeniden başlatma kalıcı katman verilerini korur; kalıcı katmanı temizleyin veya katman ayarlarını düzenleyin.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>Kayıt defteri anahtarı bulunamadı: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>Birim kökü yerine bir alt klasör seçin.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>Bazı değişiklikler zaten yazılmış olabilir. Sistem durumu otomatik olarak yenilenir; kalan değişiklikleri yeniden denemek için İncele ve uygula ekranını tekrar açın.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>Bazı üst klasörler veya anahtarlar korunacak</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>Önceden seçilen kayıt defteri anahtarı artık kullanılamıyor.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>Önceden seçilen kayıt defteri değeri artık kullanılamıyor.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>Bu kayıt defteri anahtarı bu modda seçilemez: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1 (zaten yapılandırılmış)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>Yapılandırılan uyarı veya kritik eşik, maksimum katman kapasitesine eşit ya da ondan büyük olduğundan katman dolmadan hiç tetiklenmeyebilir.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>Birim kökü yalnızca tanılama amacıyla gösterilir ve kalıcı kaydedilemez.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>Sonraki başlangıçta kalıcı verileri temizlemeyi iptal et</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>Planlanan temizleme isteğini iptal eder. Sonraki başlangıç için UWF devre dışı olduğundan kalıcı katman yüklenmeyecektir.</translation></message>
+    <message><source>Critical Off</source><translation>Kritik Kapalı</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>Sonraki başlangıçta UWF’yi devre dışı bırakır ve geçerli Salt Okunur Medya kısıtlamalarını hemen kaldırır.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>UWF’yi devre dışı bırakmak, bu başlangıcın geri kalanı için Salt Okunur Medya kalıcı kaydetme kısıtlamalarını hemen kaldırır ve yeniden başlatılana kadar Tüm Birimi Kalıcı Kaydet ile HORM’u engeller.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>HORM’u etkinleştirme ile UWF korumasını değiştirme birlikte uygulanamaz.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>Tüm birimi kalıcı kaydetme ile UWF korumasını değiştirme birlikte uygulanamaz. Önce tüm birimi kalıcı kaydetmeyi uygulayın, ardından UWF korumasını değiştirin.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>Tüm birimi kalıcı kaydetme taslakta bekliyor ve henüz başlamadı. Onaylamak bunu taslaktan kaldırır.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>Tüm birimi kalıcı kaydetme modu etkin; tekil dosya ve kayıt defteri kalıcı kaydetmeleri kullanılamaz.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>Tüm birimi kalıcı kaydetme modu etkin; yeni değişiklikler doğrudan kaydedilir. Yalnızca kayıt defteri silme kullanılabilir durumdadır.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>HORM henüz etkin değil. Onaylamak, sistemi değiştirmeden bekleyen etkinleştirme değişikliğini taslaktan kaldırır.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>HORM geçerli oturumda hâlâ etkin. Onaylamak, sistemi değiştirmeden bekleyen devre dışı bırakma değişikliğini taslaktan kaldırır.</translation></message>
+    <message><source>Last refresh error</source><translation>Son yenileme hatası</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>Sonraki oturum: Hâlâ %1 kapsamında</translation></message>
+    <message><source>Not processed</source><translation>İşlenmedi</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>İşlem iptal edildiği için işlenmedi.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>İşlem kesintiye uğradığı için işlenmedi.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>Salt Okunur Medya modu RAM gerektirir. Uygulamadan önce Gelişmiş katman ayarlarından devre dışı bırakın.</translation></message>
+    <message><source>Remove from draft</source><translation>Taslaktan kaldır</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>Bekleyen HORM devre dışı bırakma taslaktan kaldırılsın mı?</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>Bekleyen HORM etkinleştirme taslaktan kaldırılsın mı?</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>Bekleyen tüm birimi kalıcı kaydetme taslaktan kaldırılsın mı?</translation></message>
+    <message><source>Restore for next session</source><translation>Sonraki oturum için geri yükle</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>Açıkça korunuyor (Disk katmanı varsayılanını geçersiz kılar). Uygulandıktan sonraki ilk başlangıçta geçerli olur.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>Uyumluluk modunda çalışıyor. Bu Windows sürümü Unified Write Filter’ı desteklemiyor olabilir; kullanılabilirliği doğrulayın veya yeniden okuyun.</translation></message>
+    <message><source>Suppressed until restart</source><translation>Yeniden başlatılana kadar bastırıldı</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>UWF filtre durumu bu başlangıç sırasında zaten değişti. Tüm birimi kalıcı kaydetmeyi kullanmadan önce yeniden başlatın.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>Bu yapılandırma anlık görüntüsü, geçerli oturumda UWF’nin devre dışı olmasını gerektiren ayarlar içerir. Çalıştırmadan önce UWF’yi devre dışı bırakıp yeniden başlatın. Bu betikteki dosya ve kayıt defteri dışlamaları eklemelidir ve mevcut dışlamaları kaldırmaz.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>Bu klasör UWF korumalı bir birimde bulunduğundan UWF.ini kaplamaya yazıldı. Yeniden başlattıktan sonra korumak için UWF.ini dosyasını diske kalıcı kaydedin (dosya dışlaması eklemek yalnızca yeniden başlattıktan sonra geçerli olur).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>Bu yol geçerli oturumdaki bir dosya dışlaması kapsamında olduğundan kalıcı kaydedilemez.
+Dışlama: %1</translation></message>
+    <message><source>Warning Off</source><translation>Uyarı Kapalı</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>Bu yapılandırma anlık görüntüsü, geçerli oturumda UWF’nin devre dışı olmasını gerektiren ayarlar içerir. Çalıştırmadan önce UWF’yi devre dışı bırakıp yeniden başlatın. Bu betik, bekleyen değişikliklerdeki açık dışlama kaldırmalarını içerir; diğer mevcut dosya ve kayıt defteri dışlamaları korunur.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>Bu klasör UWF korumalı bir birimde bulunduğundan UWF.ini kaplamaya yazıldı ve yeniden başlattıktan sonra kaybolacaktır. Bu konum için tekil dosya kalıcı kaydı kullanılamıyor; yeniden başlatmadan önce UWF.ini dosyasını korumasız bir birime kopyalayın.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>%1 kayıt defteri anahtarına erişilemiyor: %2</translation></message>
+    <message><source>Files or folders…</source><translation>Dosya veya klasörler…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>Dışlama listesine eklenecek dosya veya klasörlere göz atın ve seçin.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>Dışlama listesine eklenecek kayıt defteri anahtarına göz atın ve seçin.</translation></message>
+    <message><source>Enter path…</source><translation>Yol girin…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>Dışlama listesine eklenecek bir dosya veya klasör yolu girin.</translation></message>
+    <message><source>Add file exclusion</source><translation>Dosya dışlaması ekle</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>Bu birimdeki bir dosya veya klasör yolunu girin. Henüz var olmayan yollara izin verilir.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>HKEY_LOCAL_MACHINE altındaki bir kayıt defteri anahtarı yolunu girin. Henüz var olmayan anahtarlara izin verilir.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>%1 üzerinde tam bir yol veya \ ile başlayan birime göreli bir yol kabul edilir.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>\ ile başlayan birime göreli bir yol girin.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>Bu birim üzerinde bir yol girin.</translation></message>
+    <message><source>Example: %1</source><translation>Örnek: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>Ters eğik çizgiyle biten yollar klasör içindeki dosyaları dışlamaz. Klasörü ve içeriğini dışlamak için sondaki ters eğik çizgiyi kaldırın.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>Ters eğik çizgiyle biten anahtarlar alt anahtarları veya değerleri dışlamaz. Anahtarı ve alt anahtarlarını dışlamak için sondaki ters eğik çizgiyi kaldırın.</translation></message>
+    <message><source>Will be added as</source><translation>Şu şekilde eklenecek</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>Göz atmak için bir sürücü harfi gerekir. Bunun yerine birim göreli bir yol girin.</translation></message>
 </context>
 </TS>

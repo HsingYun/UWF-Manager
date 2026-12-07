@@ -8,8 +8,8 @@
 #include "foundation/text/StringUtil.h"
 
 namespace uwf::app {
-// Configuration-list operations use the captured management CRT C-locale
-// comparison. Runtime file/key/value identity is a different contract.
+// Configuration-list operations use ASCII case-insensitive comparison.
+// Runtime file/key/value identity is a different contract.
 [[nodiscard]] inline bool equalConfiguredExclusions(const QStringView left, const QStringView right) {
   return equalAsciiInsensitive(std::u16string_view(left.utf16(), static_cast<std::size_t>(left.size())),
                                std::u16string_view(right.utf16(), static_cast<std::size_t>(right.size())));

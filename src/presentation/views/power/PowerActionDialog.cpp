@@ -4,8 +4,10 @@
 
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLineEdit>
 #include <QLocale>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QTextBlockFormat>
@@ -14,10 +16,10 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <utility>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/BusyIndicator.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/feedback/Notice.h"
@@ -27,10 +29,12 @@
 #include "presentation/controls/navigation/Disclosure.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogAppearance.h"
 #include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/Dialogs.h"
+#include "presentation/dialogs/ModalExecution.h"
 #include "presentation/dialogs/PanelDialog.h"
 #include "presentation/viewmodels/common/PresentationTiming.h"
 #include "presentation/viewmodels/power/PowerDialogViewModel.h"
@@ -38,8 +42,6 @@
 
 namespace uwf::ui {
 namespace {
-int progressValue(const std::size_t value) { return static_cast<int>(std::min(value, static_cast<std::size_t>(std::numeric_limits<int>::max()))); }
-QString countText(const std::size_t value) { return QLocale(QLocale::English).toString(static_cast<qulonglong>(value)); }
 void renderStagingFailureDetails(ContentHintBox& details, TextLabel& summary, TextLabel& remaining, const app::PowerStagingProgress& status) {
   summary.hide();
   remaining.hide();
@@ -91,6 +93,7 @@ bool confirmDirectPower(QWidget* parent, const bool shutdown) {
                                             : I18n::tr("Staged files will not be committed. Uncommitted changes may be lost after restart."),
                                    shutdown ? I18n::tr("Direct shutdown") : I18n::tr("Direct restart"), DialogAction::Destructive});
 }
+
 class PowerWarningNote final : public QWidget {
  public:
   explicit PowerWarningNote(const QString& text, QWidget* parent) : QWidget(parent), m_text(new TextLabel(text, TextStyle::Caption, this)) {
@@ -98,7 +101,7 @@ class PowerWarningNote final : public QWidget {
     auto* row = new QHBoxLayout(this);
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(9);
-    m_icon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/status_warning.svg")), 17, design::Color::Muted, this);
+    m_icon = new IconView(QIcon(QStringLiteral(":/icons/status_warning.svg")), 17, design::Color::Muted, this);
     m_icon->setObjectName(QStringLiteral("powerWarningIcon"));
     m_text->setObjectName(QStringLiteral("powerWarningText"));
     m_text->setColorRole(design::Color::Muted);
@@ -115,355 +118,356 @@ class PowerWarningNote final : public QWidget {
   IconView* m_icon;
   TextLabel* m_text;
 };
-}  // namespace
 
-app::PowerActionDialogOutcome runPowerActionDialog(QWidget* parent, app::PowerActionDialogRequest request) {
-  return runPowerActionDialog(parent, std::move(request), presentation::timing::kMinimumProgressDisplayDuration);
+int totalEmphasisPixelSize(const presentation::PowerDialogViewModel::TotalEmphasis emphasis) {
+  using Emphasis = presentation::PowerDialogViewModel::TotalEmphasis;
+  switch (emphasis) {
+    case Emphasis::Compact:
+      return 15;
+    case Emphasis::Standard:
+      return 20;
+    case Emphasis::Hero:
+      return 30;
+  }
+  return 20;
 }
+
+class PowerActionDialog final : public PanelDialog {
+ public:
+  PowerActionDialog(presentation::PowerDialogViewModel& viewModel, const bool shutdown, QWidget* parent)
+      : PanelDialog(parent), m_viewModel(viewModel), m_shutdown(shutdown) {
+    const auto safeText = m_shutdown ? I18n::tr("Safe shutdown") : I18n::tr("Safe restart");
+    const auto icon = QIcon(m_shutdown ? QStringLiteral(":/icons/shutdown.svg") : QStringLiteral(":/icons/restart.svg"));
+    setObjectName(QStringLiteral("powerConfirmDialog"));
+    setWindowTitle(safeText);
+    setHeaderStyle(DialogWindow::HeaderStyle::Power);
+    setHeaderIcon(icon);
+    setDescription(m_shutdown ? I18n::tr("Commit staged files to disk, then shut down.") : I18n::tr("Commit staged files to disk, then restart."));
+
+    auto* frame = new DialogLayout(this, DialogContent::Scrollable, QSize(588, 500), QSize(480, 0));
+    frame->scrollArea()->setObjectName(QStringLiteral("powerConfirmationScroll"));
+    m_layout = frame->body();
+    m_layout->setContentsMargins(32, 0, 32, 24);
+    m_layout->setSpacing(18);
+
+    buildSummaryCard();
+    m_note = new PowerWarningNote(m_shutdown ? I18n::tr("Only staged files are committed automatically. Other uncommitted changes may be lost after shutdown.")
+                                             : I18n::tr("Only staged files are committed automatically. Other uncommitted changes may be lost after restart."),
+                                  this);
+    m_layout->addWidget(m_note);
+    m_failureNotice = new Notice(this);
+    m_failureNotice->setTone(Notice::Tone::Warning);
+    m_layout->addWidget(m_failureNotice);
+    m_failureNotice->hide();
+    m_layout->addStretch();
+
+    buildActions(frame, safeText, icon);
+    bindViewModel();
+    render();
+  }
+
+ private:
+  void buildSummaryCard() {
+    auto* card = new Surface(design::Color::Surface, this);
+    card->setObjectName(QStringLiteral("powerSafetyCard"));
+    card->setMinimumHeight(132);
+    card->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 6);
+    m_summary = new QVBoxLayout(card);
+    m_summary->setContentsMargins(19, 17, 19, 17);
+    m_summary->setSpacing(0);
+
+    auto* heading = new QHBoxLayout();
+    heading->setSpacing(9);
+    m_summaryIcon = new IconView(QIcon(QStringLiteral(":/icons/file_staging.svg")), 18, design::Color::Muted, card);
+    m_summaryTitle = new TextLabel(I18n::tr("File staging"), TextStyle::Label, card);
+    m_summaryTitle->setVerticalReference(TextVerticalReference::FontMetrics);
+    auto titleFont = m_summaryTitle->font();
+    titleFont.setWeight(QFont::Medium);
+    m_summaryTitle->setFont(titleFont);
+    heading->addWidget(new AlignedGraphic(m_summaryIcon, m_summaryTitle, card));
+    heading->addWidget(m_summaryTitle, 1);
+    m_summary->addLayout(heading);
+    m_summary->addSpacing(12);
+
+    m_totalsHost = new QWidget(card);
+    m_totalsHost->setFixedHeight(42);
+    auto* totals = new QHBoxLayout(m_totalsHost);
+    totals->setContentsMargins(0, 0, 0, 0);
+    totals->setSpacing(8);
+    auto* spinner = new BusyIndicator(card);
+    spinner->setFixedSize(20, 20);
+    m_total = new TextLabel({}, TextStyle::Title, card);
+    m_total->setObjectName(QStringLiteral("powerFileCount"));
+    m_total->setVerticalReference(TextVerticalReference::FontMetrics);
+    m_spinnerHost = new AlignedGraphic(spinner, m_total, m_totalsHost);
+    totals->addWidget(m_spinnerHost);
+    m_units = new TextLabel(I18n::tr("staged files"), TextStyle::Caption, card);
+    m_units->setColorRole(design::Color::Muted);
+    m_units->setVerticalReference(TextVerticalReference::FontMetrics);
+    totals->addWidget(m_total, 0, Qt::AlignVCenter);
+    totals->addWidget(m_units, 0, Qt::AlignBaseline);
+    totals->addStretch();
+    m_percentage = new TextLabel({}, TextStyle::Caption, card);
+    m_percentage->setVerticalReference(TextVerticalReference::FontMetrics);
+    m_percentage->setColorRole(design::Color::Muted);
+    totals->addWidget(m_percentage);
+    m_summary->addWidget(m_totalsHost);
+    m_summary->addSpacing(3);
+
+    m_detail = new TextLabel({}, TextStyle::Caption, card);
+    m_detail->setObjectName(QStringLiteral("powerStagingDetail"));
+    m_detail->setColorRole(design::Color::Muted);
+    m_detail->setWordWrap(true);
+    m_detail->setVerticalReference(TextVerticalReference::FontMetrics);
+    m_summary->addWidget(m_detail);
+
+    m_progressArea = new QWidget(card);
+    auto* progressLayout = new QVBoxLayout(m_progressArea);
+    progressLayout->setContentsMargins(0, 18, 0, 0);
+    progressLayout->setSpacing(12);
+    m_progress = new QProgressBar(m_progressArea);
+    m_progress->setObjectName(QStringLiteral("powerStagingProgress"));
+    m_progress->setTextVisible(false);
+    m_progress->setFixedHeight(4);
+    progressLayout->addWidget(m_progress);
+    m_currentPath = new QLineEdit(m_progressArea);
+    m_currentPath->setObjectName(QStringLiteral("powerStagingCurrentPath"));
+    m_currentPath->setLayoutDirection(Qt::LeftToRight);
+    m_currentPath->setReadOnly(true);
+    m_currentPath->setFrame(false);
+    setPlainPathField(m_currentPath, true);
+    auto pathFont = m_currentPath->font();
+    pathFont.setFamilies(DesignSystem::monospaceFamilies());
+    pathFont.setPixelSize(11);
+    m_currentPath->setFont(pathFont);
+    progressLayout->addWidget(m_currentPath);
+    m_summary->addWidget(m_progressArea);
+
+    m_failureDisclosure = new Disclosure(I18n::tr("View failure details"), card);
+    m_failureDisclosure->setObjectName(QStringLiteral("powerFailureDisclosure"));
+    auto* failureHost = new QWidget(m_failureDisclosure);
+    auto* failureLayout = new QVBoxLayout(failureHost);
+    failureLayout->setContentsMargins(0, 12, 0, 0);
+    auto* failureSurface = new Surface(design::Color::Surface, failureHost);
+    failureSurface->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 5);
+    auto* failureTextLayout = new QVBoxLayout(failureSurface);
+    failureTextLayout->setContentsMargins(16, 10, 16, 10);
+    failureTextLayout->setSpacing(10);
+    m_failureSummary = new TextLabel({}, TextStyle::Caption, failureSurface);
+    m_failureSummary->setColorRole(design::Color::Muted);
+    m_failureSummary->setWordWrap(true);
+    m_failureSummary->setLineHeight(1.65);
+    failureTextLayout->addWidget(m_failureSummary);
+    m_failureDetails = new ContentHintBox(failureSurface);
+    m_failureDetails->setObjectName(QStringLiteral("powerStagingFailureDetails"));
+    m_failureDetails->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    auto failureFont = m_failureDetails->font();
+    failureFont.setFamilies(DesignSystem::monospaceFamilies());
+    failureFont.setPixelSize(12);
+    m_failureDetails->setFont(failureFont);
+    m_failureDetails->setLineHeight(20);
+    // Keep the complete wrapped document in the body; DialogLayout owns vertical overflow.
+    failureTextLayout->addWidget(m_failureDetails);
+    m_remainingFailures = new TextLabel({}, TextStyle::Caption, failureSurface);
+    m_remainingFailures->setColorRole(design::Color::Muted);
+    m_remainingFailures->setWordWrap(true);
+    m_remainingFailures->setLineHeight(1.65);
+    failureTextLayout->addWidget(m_remainingFailures);
+    failureLayout->addWidget(failureSurface);
+    m_failureDisclosure->setContent(failureHost);
+    m_summary->addWidget(m_failureDisclosure);
+    m_layout->addWidget(card);
+  }
+
+  void buildActions(DialogLayout* frame, const QString& safeText, const QIcon& icon) {
+    const auto directText = m_shutdown ? I18n::tr("Direct shutdown") : I18n::tr("Direct restart");
+    auto* buttons = new QDialogButtonBox(this);
+    m_actionButton = new QPushButton(safeText, this);
+    m_actionButton->setIcon(icon);
+    m_actionButton->setObjectName(m_shutdown ? QStringLiteral("dangerBtn") : QStringLiteral("restartBtn"));
+    setButtonPaddingX(m_actionButton, 16);
+    setDialogAction(m_actionButton, DialogAction::Primary);
+    buttons->addButton(m_actionButton, QDialogButtonBox::AcceptRole);
+    m_cancelButton = buttons->addButton(I18n::tr("Cancel"), QDialogButtonBox::RejectRole);
+
+    m_leading = new QDialogButtonBox(this);
+    m_directButton = m_leading->addButton(directText + QChar(0x2026), QDialogButtonBox::ActionRole);
+    m_directButton->setObjectName(m_shutdown ? QStringLiteral("directShutdownBtn") : QStringLiteral("directRestartBtn"));
+    setButtonRole(m_directButton, ButtonRole::DangerQuiet);
+    setButtonPaddingX(m_directButton, 5);
+    auto font = m_directButton->font();
+    font.setPixelSize(12);
+    m_directButton->setFont(font);
+    m_directButton->setAutoDefault(false);
+    m_directButton->setToolTip(m_shutdown ? I18n::tr("Direct shutdown skips staged file commits.") : I18n::tr("Direct restart skips staged file commits."));
+    connect(m_directButton, &QPushButton::clicked, this, [this] {
+      const QPointer<PowerActionDialog> self(this);
+      m_viewModel.beginDirectConfirmation();
+      const bool confirmed = confirmDirectPower(this, m_shutdown);
+      if (!self) return;
+      if (confirmed)
+        m_viewModel.confirmDirect();
+      else
+        m_viewModel.cancelDirectConfirmation();
+    });
+
+    auto* leadingHost = new QWidget(this);
+    auto* leadingLayout = new QHBoxLayout(leadingHost);
+    leadingLayout->setContentsMargins(0, 0, 0, 0);
+    leadingLayout->setSpacing(8);
+    leadingLayout->addWidget(m_leading);
+    m_footerInfo = new QWidget(leadingHost);
+    auto* footerInfoLayout = new QHBoxLayout(m_footerInfo);
+    footerInfoLayout->setContentsMargins(0, 0, 0, 0);
+    footerInfoLayout->setSpacing(8);
+    m_footerIcon = new IconView(QIcon(QStringLiteral(":/icons/lock.svg")), 14, design::Color::Muted, m_footerInfo);
+    m_footerText = new TextLabel({}, TextStyle::Caption, m_footerInfo);
+    m_footerText->setColorRole(design::Color::Muted);
+    footerInfoLayout->addWidget(m_footerIcon);
+    footerInfoLayout->addWidget(m_footerText);
+    leadingLayout->addWidget(m_footerInfo);
+    m_footerInfo->hide();
+
+    frame->setActions(buttons, leadingHost);
+    m_actionButton->setAutoDefault(false);
+    m_cancelButton->setDefault(true);
+    m_cancelButton->setFocus(Qt::OtherFocusReason);
+    connect(m_cancelButton, &QPushButton::clicked, this, &QDialog::reject);
+    connect(m_actionButton, &QPushButton::clicked, &m_viewModel, &presentation::PowerDialogViewModel::confirm);
+  }
+
+  void bindViewModel() {
+    connect(&m_viewModel, &presentation::PowerDialogViewModel::accepted, this, &QDialog::accept);
+    connect(&m_viewModel, &presentation::PowerDialogViewModel::preparationReady, this, &PowerActionDialog::render);
+    connect(&m_viewModel, &presentation::PowerDialogViewModel::preparationBegan, this, &PowerActionDialog::render);
+    connect(&m_viewModel, &presentation::PowerDialogViewModel::progressChanged, this, [this](const app::PowerStagingProgress&) { render(); });
+    connect(&m_viewModel, &presentation::PowerDialogViewModel::stagingBegan, this, &PowerActionDialog::render);
+    connect(&m_viewModel, &presentation::PowerDialogViewModel::failureObserved, this, [this](const app::PowerStagingProgress& status) {
+      m_lastFailureStatus = status;
+      renderStagingFailureDetails(*m_failureDetails, *m_failureSummary, *m_remainingFailures, status);
+      render();
+      m_failureDisclosure->setOpen(!m_viewModel.canContinueAfterStagingFailure());
+      m_cancelButton->setDefault(true);
+      m_cancelButton->setFocus(Qt::OtherFocusReason);
+    });
+    connect(&DesignSystem::instance(), &DesignSystem::changed, this, [this] {
+      if (m_lastFailureStatus) renderStagingFailureDetails(*m_failureDetails, *m_failureSummary, *m_remainingFailures, *m_lastFailureStatus);
+    });
+  }
+
+  void setTotal(const QString& value, const presentation::PowerDialogViewModel::TotalEmphasis emphasis) {
+    const int size = totalEmphasisPixelSize(emphasis);
+    m_total->setText(value);
+    auto font = m_total->font();
+    font.setPixelSize(size);
+    font.setWeight(size <= 16 ? QFont::Normal : QFont::DemiBold);
+    font.setLetterSpacing(QFont::AbsoluteSpacing, emphasis == presentation::PowerDialogViewModel::TotalEmphasis::Hero ? -.6 : 0);
+    m_total->setFont(font);
+  }
+
+  void render() {
+    const auto view = m_viewModel.presentationState();
+    if (view.failureLayout && !m_failureLayoutApplied) {
+      m_failureLayoutApplied = true;
+      m_layout->setSpacing(12);
+      m_summary->setContentsMargins(19, 12, 19, 12);
+    }
+    setWindowTitle(view.windowTitle);
+    setDescription(view.description);
+    setHeaderIcon(QIcon(view.headerIcon));
+    setRejectionEnabled(view.rejectionEnabled);
+    m_summaryIcon->setIcon(QIcon(view.summaryIcon));
+    m_summaryTitle->setText(view.summaryTitle);
+    m_spinnerHost->setVisible(view.spinnerVisible);
+    m_totalsHost->setVisible(view.totalsVisible);
+    m_total->setColorRole(view.totalMuted ? design::Color::Muted : design::Color::Text);
+    setTotal(view.totalText, view.totalEmphasis);
+    m_units->setText(view.unitsText);
+    m_units->setVisible(view.unitsVisible);
+    m_detail->setText(view.detailText);
+    m_detail->setVisible(view.detailVisible);
+    m_progress->setRange(0, view.progressMaximum);
+    m_progress->setValue(view.progressValue);
+    m_progress->setVisible(view.progressVisible);
+    m_progressArea->setVisible(view.progressVisible);
+    m_percentage->setText(view.percentageText);
+    m_percentage->setVisible(view.percentageVisible);
+    if (!view.currentPath.isEmpty() && m_currentPath->text() != view.currentPath) {
+      m_currentPath->setText(view.currentPath);
+      m_currentPath->setToolTip(view.currentPath);
+      m_currentPath->setCursorPosition(0);
+    }
+    m_currentPath->setVisible(view.currentPathVisible);
+    m_failureDisclosure->setVisible(view.failureDisclosureVisible);
+    m_note->textLabel()->setText(view.noteText);
+    m_note->iconView()->setIcon(QIcon(view.noteIcon));
+    m_note->setVisible(view.noteVisible);
+    m_failureNotice->setText(view.failureNoticeText);
+    m_failureNotice->setVisible(view.failureNoticeVisible);
+    m_leading->setVisible(view.leadingVisible);
+    m_directButton->setEnabled(view.directEnabled);
+    m_directButton->setVisible(view.directVisible);
+    if (!view.footerIcon.isEmpty()) m_footerIcon->setIcon(QIcon(view.footerIcon));
+    m_footerText->setText(view.footerText);
+    m_footerInfo->setVisible(view.footerInfoVisible);
+    m_actionButton->setText(view.actionText);
+    m_actionButton->setIcon(view.actionIcon.isEmpty() ? QIcon{} : QIcon(view.actionIcon));
+    if (view.actionDestructive && !m_actionDestructiveApplied) {
+      m_actionDestructiveApplied = true;
+      setDialogAction(m_actionButton, DialogAction::DestructiveSecondary);
+    }
+    m_actionButton->setEnabled(view.actionEnabled);
+    m_actionButton->setVisible(view.actionVisible);
+    m_cancelButton->setText(view.cancelText);
+  }
+
+  presentation::PowerDialogViewModel& m_viewModel;
+  std::optional<app::PowerStagingProgress> m_lastFailureStatus;
+  bool m_shutdown = false;
+  bool m_failureLayoutApplied = false;
+  bool m_actionDestructiveApplied = false;
+  QVBoxLayout* m_layout = nullptr;
+  QVBoxLayout* m_summary = nullptr;
+  IconView* m_summaryIcon = nullptr;
+  TextLabel* m_summaryTitle = nullptr;
+  QWidget* m_totalsHost = nullptr;
+  QWidget* m_spinnerHost = nullptr;
+  TextLabel* m_total = nullptr;
+  TextLabel* m_units = nullptr;
+  TextLabel* m_percentage = nullptr;
+  TextLabel* m_detail = nullptr;
+  QWidget* m_progressArea = nullptr;
+  QProgressBar* m_progress = nullptr;
+  QLineEdit* m_currentPath = nullptr;
+  Disclosure* m_failureDisclosure = nullptr;
+  TextLabel* m_failureSummary = nullptr;
+  ContentHintBox* m_failureDetails = nullptr;
+  TextLabel* m_remainingFailures = nullptr;
+  PowerWarningNote* m_note = nullptr;
+  Notice* m_failureNotice = nullptr;
+  QDialogButtonBox* m_leading = nullptr;
+  QPushButton* m_directButton = nullptr;
+  QWidget* m_footerInfo = nullptr;
+  IconView* m_footerIcon = nullptr;
+  TextLabel* m_footerText = nullptr;
+  QPushButton* m_actionButton = nullptr;
+  QPushButton* m_cancelButton = nullptr;
+};
+}  // namespace
 
 app::PowerActionDialogOutcome runPowerActionDialog(QWidget* parent, app::PowerActionDialogRequest request,
                                                    const std::chrono::milliseconds minimumPreparationDuration) {
   const bool shutdown = request.action == app::PowerAction::Shutdown;
   const bool direct = request.mode == app::PowerActionDialogMode::Direct;
   presentation::PowerDialogViewModel viewModel(std::move(request), minimumPreparationDuration);
-  const bool preparing = viewModel.preparationRequired();
-  const auto safeText = shutdown ? I18n::tr("Safe shutdown") : I18n::tr("Safe restart");
-  const auto directText = shutdown ? I18n::tr("Direct shutdown") : I18n::tr("Direct restart");
   if (direct) {
     viewModel.start();
-    if (confirmDirectPower(parent, shutdown)) viewModel.confirmDirect();
-    return viewModel.finish(false);
+    const bool confirmed = confirmDirectPower(parent, shutdown);
+    if (confirmed) viewModel.confirmDirect();
+    return viewModel.finish(confirmed);
   }
-  const auto icon = ThemeManager::instance().icon(shutdown ? QStringLiteral(":/icons/shutdown.svg") : QStringLiteral(":/icons/restart.svg"));
-  PanelDialog dialog(parent);
-  dialog.setObjectName(QStringLiteral("powerConfirmDialog"));
-  dialog.setWindowTitle(safeText);
-  dialog.setHeaderStyle(DialogWindow::HeaderStyle::Power);
-  dialog.setHeaderIcon(icon);
-  dialog.setDescription(shutdown ? I18n::tr("Commit staged files to disk, then shut down.") : I18n::tr("Commit staged files to disk, then restart."));
-  auto* frame = new DialogLayout(&dialog, DialogContent::Scrollable, QSize(588, 500), QSize(480, 0));
-  frame->scrollArea()->setObjectName(QStringLiteral("powerConfirmationScroll"));
-  auto* layout = frame->body();
-  layout->setContentsMargins(32, 0, 32, 24);
-  layout->setSpacing(18);
-  auto* card = new Surface(design::Color::Surface, &dialog);
-  card->setObjectName(QStringLiteral("powerSafetyCard"));
-  card->setMinimumHeight(132);
-  card->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 6);
-  auto* summary = new QVBoxLayout(card);
-  summary->setContentsMargins(19, 17, 19, 17);
-  summary->setSpacing(0);
-  auto* heading = new QHBoxLayout();
-  heading->setSpacing(9);
-  auto* summaryIcon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/file_staging.svg")), 18, design::Color::Muted, card);
-  auto* summaryTitle = new TextLabel(I18n::tr("File staging"), TextStyle::Label, card);
-  summaryTitle->setVerticalReference(TextVerticalReference::FontMetrics);
-  auto titleFont = summaryTitle->font();
-  titleFont.setWeight(QFont::Medium);
-  summaryTitle->setFont(titleFont);
-  heading->addWidget(new AlignedGraphic(summaryIcon, summaryTitle, card));
-  heading->addWidget(summaryTitle, 1);
-  summary->addLayout(heading);
-  summary->addSpacing(12);
-  auto* totalsHost = new QWidget(card);
-  totalsHost->setFixedHeight(42);
-  auto* totals = new QHBoxLayout(totalsHost);
-  totals->setContentsMargins(0, 0, 0, 0);
-  totals->setSpacing(8);
-  auto* spinner = new BusyIndicator(card);
-  spinner->setFixedSize(20, 20);
-  auto* total = new TextLabel({}, TextStyle::Title, card);
-  total->setObjectName(QStringLiteral("powerFileCount"));
-  total->setVerticalReference(TextVerticalReference::FontMetrics);
-  auto* spinnerHost = new AlignedGraphic(spinner, total, totalsHost);
-  totals->addWidget(spinnerHost);
-  auto* units = new TextLabel(I18n::tr("staged files"), TextStyle::Caption, card);
-  units->setColorRole(design::Color::Muted);
-  units->setVerticalReference(TextVerticalReference::FontMetrics);
-  totals->addWidget(total, 0, Qt::AlignVCenter);
-  totals->addWidget(units, 0, Qt::AlignBaseline);
-  totals->addStretch();
-  auto* percentage = new TextLabel({}, TextStyle::Caption, card);
-  percentage->setVerticalReference(TextVerticalReference::FontMetrics);
-  percentage->setColorRole(design::Color::Muted);
-  totals->addWidget(percentage);
-  summary->addWidget(totalsHost);
-  summary->addSpacing(3);
-  auto* detail = new TextLabel({}, TextStyle::Caption, card);
-  detail->setObjectName(QStringLiteral("powerStagingDetail"));
-  detail->setColorRole(design::Color::Muted);
-  detail->setWordWrap(true);
-  detail->setVerticalReference(TextVerticalReference::FontMetrics);
-  summary->addWidget(detail);
-  auto* progressArea = new QWidget(card);
-  auto* progressLayout = new QVBoxLayout(progressArea);
-  progressLayout->setContentsMargins(0, 18, 0, 0);
-  progressLayout->setSpacing(12);
-  auto* progress = new QProgressBar(progressArea);
-  progress->setObjectName(QStringLiteral("powerStagingProgress"));
-  progress->setTextVisible(false);
-  progress->setFixedHeight(4);
-  progressLayout->addWidget(progress);
-  auto* currentPath = new QLineEdit(progressArea);
-  currentPath->setObjectName(QStringLiteral("powerStagingCurrentPath"));
-  currentPath->setLayoutDirection(Qt::LeftToRight);
-  currentPath->setReadOnly(true);
-  currentPath->setFrame(false);
-  currentPath->setProperty("dialogPath", true);
-  auto pathFont = currentPath->font();
-  pathFont.setFamilies(DesignSystem::monospaceFamilies());
-  pathFont.setPixelSize(11);
-  currentPath->setFont(pathFont);
-  progressLayout->addWidget(currentPath);
-  summary->addWidget(progressArea);
-  auto* failureDisclosure = new Disclosure(I18n::tr("View failure details"), card);
-  failureDisclosure->setObjectName(QStringLiteral("powerFailureDisclosure"));
-  auto* failureHost = new QWidget(failureDisclosure);
-  auto* failureLayout = new QVBoxLayout(failureHost);
-  failureLayout->setContentsMargins(0, 12, 0, 0);
-  auto* failureSurface = new Surface(design::Color::Surface, failureHost);
-  failureSurface->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 5);
-  auto* failureTextLayout = new QVBoxLayout(failureSurface);
-  failureTextLayout->setContentsMargins(16, 10, 16, 10);
-  failureTextLayout->setSpacing(10);
-  auto* failureSummary = new TextLabel({}, TextStyle::Caption, failureSurface);
-  failureSummary->setColorRole(design::Color::Muted);
-  failureSummary->setWordWrap(true);
-  failureSummary->setLineHeight(1.65);
-  failureTextLayout->addWidget(failureSummary);
-  auto* failureDetails = new ContentHintBox(failureSurface);
-  failureDetails->setObjectName(QStringLiteral("powerStagingFailureDetails"));
-  failureDetails->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-  auto failureFont = failureDetails->font();
-  failureFont.setFamilies(DesignSystem::monospaceFamilies());
-  failureFont.setPixelSize(12);
-  failureDetails->setFont(failureFont);
-  failureDetails->setLineHeight(20);
-  // Keep the complete wrapped document in the body; DialogLayout owns vertical overflow.
-  failureTextLayout->addWidget(failureDetails);
-  auto* remainingFailures = new TextLabel({}, TextStyle::Caption, failureSurface);
-  remainingFailures->setColorRole(design::Color::Muted);
-  remainingFailures->setWordWrap(true);
-  remainingFailures->setLineHeight(1.65);
-  failureTextLayout->addWidget(remainingFailures);
-  failureLayout->addWidget(failureSurface);
-  failureDisclosure->setContent(failureHost);
-  summary->addWidget(failureDisclosure);
-  layout->addWidget(card);
-  auto* note = new PowerWarningNote(shutdown ? I18n::tr("Only staged files are committed automatically. Other uncommitted changes may be lost after shutdown.")
-                                             : I18n::tr("Only staged files are committed automatically. Other uncommitted changes may be lost after restart."),
-                                    &dialog);
-  auto* noteText = note->textLabel();
-  auto* noteIcon = note->iconView();
-  layout->addWidget(note);
-  auto* failureNotice = new Notice(&dialog);
-  failureNotice->setTone(Notice::Tone::Warning);
-  layout->addWidget(failureNotice);
-  failureNotice->hide();
-  layout->addStretch();
-
-  auto* buttons = new QDialogButtonBox(&dialog);
-  auto* actionButton = new QPushButton(safeText, &dialog);
-  actionButton->setIcon(icon);
-  actionButton->setObjectName(shutdown ? QStringLiteral("dangerBtn") : QStringLiteral("restartBtn"));
-  actionButton->setProperty("designPaddingX", 16);
-  setDialogAction(actionButton, DialogAction::Primary);
-  buttons->addButton(actionButton, QDialogButtonBox::AcceptRole);
-  auto* cancelButton = buttons->addButton(I18n::tr("Cancel"), QDialogButtonBox::RejectRole);
-  auto* leading = new QDialogButtonBox(&dialog);
-  auto* directButton = leading->addButton(directText + QChar(0x2026), QDialogButtonBox::ActionRole);
-  directButton->setObjectName(shutdown ? QStringLiteral("directShutdownBtn") : QStringLiteral("directRestartBtn"));
-  directButton->setProperty("designRole", "dangerQuiet");
-  directButton->setProperty("designPaddingX", 5);
-  auto font = directButton->font();
-  font.setPixelSize(12);
-  directButton->setFont(font);
-  directButton->setAutoDefault(false);
-  directButton->setToolTip(shutdown ? I18n::tr("Direct shutdown skips staged file commits.") : I18n::tr("Direct restart skips staged file commits."));
-  QObject::connect(directButton, &QPushButton::clicked, &dialog, [&] {
-    viewModel.beginDirectConfirmation();
-    if (confirmDirectPower(&dialog, shutdown))
-      viewModel.confirmDirect();
-    else
-      viewModel.cancelDirectConfirmation();
-  });
-  auto* leadingHost = new QWidget(&dialog);
-  auto* leadingLayout = new QHBoxLayout(leadingHost);
-  leadingLayout->setContentsMargins(0, 0, 0, 0);
-  leadingLayout->setSpacing(8);
-  leadingLayout->addWidget(leading);
-  auto* footerInfo = new QWidget(leadingHost);
-  auto* footerInfoLayout = new QHBoxLayout(footerInfo);
-  footerInfoLayout->setContentsMargins(0, 0, 0, 0);
-  footerInfoLayout->setSpacing(8);
-  auto* footerIcon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/lock.svg")), 14, design::Color::Muted, footerInfo);
-  auto* footerText = new TextLabel({}, TextStyle::Caption, footerInfo);
-  footerText->setColorRole(design::Color::Muted);
-  footerInfoLayout->addWidget(footerIcon);
-  footerInfoLayout->addWidget(footerText);
-  leadingLayout->addWidget(footerInfo);
-  footerInfo->hide();
-  frame->setActions(buttons, leadingHost);
-  actionButton->setAutoDefault(false);
-  actionButton->setEnabled(!preparing);
-  cancelButton->setDefault(true);
-  cancelButton->setFocus(Qt::OtherFocusReason);
-  QObject::connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
-  QObject::connect(actionButton, &QPushButton::clicked, &viewModel, &presentation::PowerDialogViewModel::confirm);
-  QObject::connect(&viewModel, &presentation::PowerDialogViewModel::accepted, &dialog, &QDialog::accept);
-
-  const auto setTotal = [&](const QString& value, const int size) {
-    total->setText(value);
-    auto font = total->font();
-    font.setPixelSize(size);
-    font.setWeight(size <= 16 ? QFont::Normal : QFont::DemiBold);
-    font.setLetterSpacing(QFont::AbsoluteSpacing, size == 30 ? -.6 : 0);
-    total->setFont(font);
-  };
-  const auto showPrepared = [&] {
-    const auto automaticCommit = viewModel.automaticCommitPresentation();
-    noteText->setText(automaticCommit.description);
-    total->setColorRole(design::Color::Text);
-    spinnerHost->hide();
-    progress->hide();
-    progressArea->hide();
-    percentage->hide();
-    currentPath->hide();
-    failureDisclosure->hide();
-    const bool hasFiles = viewModel.hasStaging() && viewModel.filesToCommit() > 0;
-    if (automaticCommit.unavailable)
-      dialog.setDescription(automaticCommit.description);
-    else if (automaticCommit.paused && !hasFiles)
-      dialog.setDescription(shutdown ? I18n::tr("Automatic staged-file commits are paused for this shutdown.")
-                                     : I18n::tr("Automatic staged-file commits are paused for this restart."));
-    else
-      dialog.setDescription(shutdown ? I18n::tr("Commit staged files to disk, then shut down.") : I18n::tr("Commit staged files to disk, then restart."));
-    summaryTitle->setText(hasFiles ? I18n::tr("Files to commit") : I18n::tr("File staging"));
-    summaryIcon->setIcon(ThemeManager::instance().icon(automaticCommit.unavailable ? QStringLiteral(":/icons/status_warning.svg")
-                                                      : automaticCommit.paused || hasFiles ? QStringLiteral(":/icons/file_staging.svg")
-                                                                                            : QStringLiteral(":/icons/status_success.svg")));
-    setTotal(hasFiles ? countText(viewModel.filesToCommit())
-                     : automaticCommit.unavailable ? automaticCommit.status
-                     : automaticCommit.paused ? I18n::tr("Automatic commits paused") : I18n::tr("No files to commit"),
-             hasFiles ? 30 : 20);
-    units->setVisible(hasFiles);
-    detail->show();
-    detail->setText(hasFiles   ? I18n::tr("Committing many staged files may take longer.")
-                    : shutdown ? I18n::tr("UWF safe shutdown will run directly.")
-                               : I18n::tr("UWF safe restart will run directly."));
-    actionButton->setEnabled(!automaticCommit.unavailable);
-  };
-  QObject::connect(&viewModel, &presentation::PowerDialogViewModel::preparationReady, &dialog, showPrepared);
-  QObject::connect(&viewModel, &presentation::PowerDialogViewModel::preparationBegan, &dialog, [&] {
-    actionButton->setEnabled(false);
-    spinnerHost->show();
-    total->setColorRole(design::Color::Muted);
-    setTotal(I18n::tr("Reading state…"), 15);
-    units->hide();
-    detail->hide();
-  });
-  QObject::connect(&viewModel, &presentation::PowerDialogViewModel::progressChanged, &dialog, [&](const app::PowerStagingProgress& status) {
-    progress->setMaximum(std::max(1, progressValue(status.totalFiles)));
-    progress->setValue(progressValue(status.processedFiles));
-    setTotal(countText(status.processedFiles), 30);
-    units->setText(I18n::tr("/ %1 files").arg(countText(status.totalFiles)));
-    percentage->setText(
-        QString::number(status.totalFiles
-                            ? std::clamp(static_cast<int>(100.0 * static_cast<double>(status.processedFiles) / static_cast<double>(status.totalFiles)), 0, 100)
-                            : 0) +
-        u'%');
-    if (!status.currentPath.isEmpty()) {
-      currentPath->setText(status.currentPath);
-      currentPath->setToolTip(status.currentPath);
-      currentPath->setCursorPosition(0);
-      currentPath->show();
-    }
-  });
-  QObject::connect(&viewModel, &presentation::PowerDialogViewModel::stagingBegan, &dialog, [&] {
-    leading->hide();
-    footerIcon->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/lock.svg")));
-    footerText->setText(I18n::tr("Committing"));
-    footerInfo->show();
-    dialog.setWindowTitle(I18n::tr("Committing staged files"));
-    dialog.setDescription(shutdown ? I18n::tr("Shutdown will continue after committing. Keep the application open.")
-                                   : I18n::tr("Restart will continue after committing. Keep the application open."));
-    summaryTitle->setText(I18n::tr("Committing to disk"));
-    setTotal(QStringLiteral("0"), 30);
-    units->setText(I18n::tr("/ %1 files").arg(countText(viewModel.filesToCommit())));
-    units->show();
-    detail->hide();
-    progress->setRange(0, std::max(1, progressValue(viewModel.filesToCommit())));
-    progress->setValue(0);
-    progress->show();
-    progressArea->show();
-    percentage->show();
-    actionButton->setText(I18n::tr("Committing…"));
-    actionButton->setIcon({});
-    actionButton->setEnabled(false);
-    directButton->setEnabled(false);
-    directButton->hide();
-    dialog.setRejectionEnabled(false);
-    noteText->setText(I18n::tr("File commits have started and cannot be canceled."));
-    noteIcon->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/lock.svg")));
-  });
-  QObject::connect(&viewModel, &presentation::PowerDialogViewModel::failureObserved, &dialog, [&](const app::PowerStagingProgress& status) {
-    const bool canContinue = viewModel.canContinueAfterStagingFailure();
-    layout->setSpacing(12);
-    summary->setContentsMargins(19, 12, 19, 12);
-    leading->hide();
-    footerIcon->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/status_warning.svg")));
-    footerText->setText(I18n::tr("Confirm before continuing"));
-    footerInfo->setVisible(canContinue);
-    dialog.setWindowTitle(canContinue ? I18n::tr("Some files could not be committed") : I18n::tr("Automatic file commits incomplete"));
-    dialog.setDescription(canContinue ? (shutdown ? I18n::tr("Review the failure details before continuing shutdown.")
-                                                  : I18n::tr("Review the failure details before restarting."))
-                                      : I18n::tr("File staging stopped. Resolve the error before trying again."));
-    summaryTitle->setText(I18n::tr("File commits incomplete"));
-    dialog.setHeaderIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/status_warning.svg")));
-    summaryIcon->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/status_warning.svg")));
-    spinnerHost->hide();
-    setTotal(I18n::tr("Automatic file commits incomplete"), 20);
-    totalsHost->hide();
-    total->show();
-    units->hide();
-    detail->hide();
-    percentage->hide();
-    progress->hide();
-    progressArea->hide();
-    currentPath->hide();
-    renderStagingFailureDetails(*failureDetails, *failureSummary, *remainingFailures, status);
-    failureDisclosure->show();
-    failureDisclosure->setOpen(!canContinue);
-    noteText->setText(shutdown ? I18n::tr("If you continue shutdown, uncommitted file changes may be lost.")
-                               : I18n::tr("If you continue restart, uncommitted file changes may be lost."));
-    failureNotice->setText(noteText->text());
-    failureNotice->setVisible(canContinue);
-    note->hide();
-    actionButton->setText(shutdown ? I18n::tr("Shut down anyway") : I18n::tr("Restart anyway"));
-    setDialogAction(actionButton, DialogAction::DestructiveSecondary);
-    actionButton->setEnabled(canContinue);
-    actionButton->setVisible(canContinue);
-    directButton->setEnabled(false);
-    directButton->hide();
-    dialog.setRejectionEnabled(true);
-    cancelButton->setText(canContinue ? I18n::tr("Cancel") : I18n::tr("Close"));
-    cancelButton->setDefault(true);
-    cancelButton->setFocus(Qt::OtherFocusReason);
-  });
-  progress->hide();
-  progressArea->hide();
-  currentPath->hide();
-  failureDisclosure->hide();
-  percentage->hide();
-  if (preparing) {
-    total->setColorRole(design::Color::Muted);
-    setTotal(I18n::tr("Counting staged files…"), 15);
-    units->hide();
-    detail->setText(I18n::tr("Scanning staged paths"));
-  } else {
-    showPrepared();
-  }
+  OwnedModal<PowerActionDialog> dialog(viewModel, shutdown, parent);
   viewModel.start();
-  return viewModel.finish(dialog.exec() == QDialog::Accepted);
+  return viewModel.finish(dialog->exec() == QDialog::Accepted);
 }
 }  // namespace uwf::ui

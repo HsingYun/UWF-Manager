@@ -8,24 +8,24 @@
 
 namespace uwf::app {
 
-EnhancedModeSession::EnhancedModeSession(std::unique_ptr<EnhancedModeActions> actions, EnhancedModeAgentConnection& agent)
-    : m_actions(std::move(actions)), m_agent(&agent) {
-  bind();
-}
-
-EnhancedModeSession::EnhancedModeSession(std::unique_ptr<EnhancedModeActions> actions, std::unique_ptr<EnhancedModeAgentConnection> agent)
-    : m_actions(std::move(actions)), m_ownedAgent(std::move(agent)), m_agent(m_ownedAgent.get()) {
-  bind();
-}
-
-void EnhancedModeSession::bind() {
+EnhancedModeSession::EnhancedModeSession(std::unique_ptr<EnhancedModeActions> actions, std::shared_ptr<EnhancedModeAgentConnection> agent)
+    : m_actions(std::move(actions)), m_agent(std::move(agent)) {
   if (!m_actions || !m_agent) throw std::invalid_argument("enhanced mode requires service actions and an agent");
   connect(m_actions.get(), &EnhancedModeActions::statusChanged, this, &EnhancedModeSession::applyStatus);
+  connect(m_actions.get(), &EnhancedModeActions::refreshFailed, this, &EnhancedModeSession::refreshFailed);
+  connect(m_actions.get(), &EnhancedModeActions::operationFinished, this,
+          [this](const EnhancedModeAction, const EnhancedModeChangeResult& result, const std::exception_ptr failure) {
+            if (!failure && result.status) return;
+            const auto generation = m_observationGeneration;
+            QTimer::singleShot(0, this, [this, generation] {
+              if (m_observationGeneration == generation) emit refreshRequested();
+            });
+          });
   connect(m_actions.get(), &EnhancedModeActions::agentConnectionStateChanged, this, [this](const EnhancedModeAgentState state) {
     m_status.agentState = state;
     emit agentConnectionStateChanged(state);
   });
-  connect(m_agent, &EnhancedModeAgentConnection::connectionStateChanged, this, [this](const bool connected) {
+  connect(m_agent.get(), &EnhancedModeAgentConnection::connectionStateChanged, this, [this](const bool connected) {
     if (!m_status.serviceContractSatisfied()) return;
     const QPointer self(this);
     const auto actions = m_actions;
@@ -39,17 +39,14 @@ void EnhancedModeSession::bind() {
 
 EnhancedModeSession::~EnhancedModeSession() {
   if (m_agent) {
-    disconnect(m_agent, nullptr, this, nullptr);
+    disconnect(m_agent.get(), nullptr, this, nullptr);
     m_agent->stop();
   }
 }
 
-void EnhancedModeSession::refresh() {
-  const QPointer self(this);
-  const auto generation = m_observationGeneration;
+void EnhancedModeSession::requestRefresh() {
   const auto actions = m_actions;
-  auto status = actions->status();
-  if (self && m_observationGeneration == generation) applyStatus(std::move(status));
+  actions->requestRefresh();
 }
 
 void EnhancedModeSession::applyStatus(EnhancedModeStatus status) {
@@ -60,17 +57,16 @@ void EnhancedModeSession::applyStatus(EnhancedModeStatus status) {
   const QPointer self(this);
   const auto current = [&] { return self && self->m_observationGeneration == generation; };
   const auto actions = m_actions;
-  const auto ownedAgent = m_ownedAgent;
   const auto agent = m_agent;
   if (!agent) return;
   if (m_status.serviceContractSatisfied()) {
     const bool running = agent->running();
-    if (!current() || !agent) return;
+    if (!current()) return;
     if (!running) {
       actions->setAgentState(EnhancedModeAgentState::Connecting);
-      if (!current() || !agent) return;
+      if (!current()) return;
       agent->start();
-      if (!current() || !agent) return;
+      if (!current()) return;
       const bool started = agent->running();
       if (!current()) return;
       if (!started) actions->setAgentState(EnhancedModeAgentState::Disconnected);
@@ -86,19 +82,12 @@ void EnhancedModeSession::applyStatus(EnhancedModeStatus status) {
   emit statusChanged(observed);
 }
 
-PreshutdownCommitControl EnhancedModeSession::preshutdownControl() {
+PreshutdownControlSource EnhancedModeSession::preshutdownControlSource() {
   const QPointer self(this);
-  return {[self] { return self ? self->markPreshutdown(true) : PreshutdownControlResult::NotApplicable; },
-          [self] { return self ? self->markPreshutdown(false) : PreshutdownControlResult::NotApplicable; }};
-}
-
-PreshutdownControlResult EnhancedModeSession::markPreshutdown(const bool handled) {
-  if (!m_status.serviceContractSatisfied()) return PreshutdownControlResult::NotApplicable;
-  const auto ownedAgent = m_ownedAgent;
-  const auto agent = m_agent;
-  if (!agent) return PreshutdownControlResult::NotApplicable;
-  const bool acknowledged = handled ? agent->markPreshutdownCommitHandled() : agent->requirePreshutdownCommit();
-  return acknowledged ? PreshutdownControlResult::Acknowledged : PreshutdownControlResult::Unacknowledged;
+  return [self] {
+    if (!self || !self->m_agent || !self->m_status.serviceContractSatisfied()) return PreshutdownCommitControl{};
+    return self->m_agent->preparePreshutdownControl();
+  };
 }
 
 }  // namespace uwf::app

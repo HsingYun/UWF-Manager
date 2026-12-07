@@ -17,6 +17,7 @@ class PagedViewController;
 class PagedWindowLayout final : public QObject {
   Q_OBJECT
  public:
+  [[nodiscard]] static PagedWindowLayout* findForWindow(QWidget* window);
   static PagedWindowLayout& forWindow(QWidget* window);
   [[nodiscard]] QSize requestedSize() const;
   void observeResize(QSize size);

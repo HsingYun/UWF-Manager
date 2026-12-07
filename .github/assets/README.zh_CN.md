@@ -16,7 +16,7 @@ UWF 分别提供当前会话和下次会话的状态。筛选器开关、覆盖�
 
 UWF 取代了早期的增强型写入筛选器（EWF）和基于文件的写入筛选器（FBWF），适用于 Windows 无状态自助终端、收银终端、ATM、医疗设备、机房工作站和数字标牌等场景。
 
-> **说明**：*服务模式*（`uwfmgr filter enable-servicing` / `disable-servicing`，用于挂起筛选器以执行 Windows Update 或计划维护）没有计划实现。
+> **说明**：*服务模式*（`uwfmgr servicing enable` / `disable`，用于挂起筛选器以执行 Windows Update 或计划维护）可通过命令行使用；图形界面未提供对应入口。
 
 ## 功能
 
@@ -64,8 +64,8 @@ HubVisible=false
 ## 构建
 
 - C++20
-- CMake ≥ 3.16
-- Qt 6（Widgets、Svg、Network、LinguistTools）
+- CMake ≥ 3.22
+- Qt ≥ 6.10（Widgets、Svg、LinguistTools）
 - Windows 目标编译器（MSVC、clang-cl、MSYS2 clang64、mingw-w64）
 
 ```sh

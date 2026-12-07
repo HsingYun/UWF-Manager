@@ -2,24 +2,37 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/design/theme/DesignSystem.h"
 
+#include <QApplicationStatic>
+#include <QCoreApplication>
 #include <algorithm>
 
 namespace uwf::ui {
-QFont DesignSystem::defaultFont() {
+Q_APPLICATION_STATIC(DesignSystem, designSystem)
+QFont DesignSystem::buildDefaultFont() {
   auto font = platformFont();
   font.setPixelSize(design::fontSize);
   font.setHintingPreference(QFont::PreferNoHinting);
   font.setStyleStrategy(QFont::PreferAntialias);
   return font;
 }
-DesignSystem& DesignSystem::instance() {
-  static DesignSystem system;
-  return system;
+QFont DesignSystem::defaultFont() {
+  if (!QCoreApplication::instance() || QCoreApplication::closingDown()) return buildDefaultFont();
+  auto& system = instance();
+  if (!system.m_defaultFont) system.m_defaultFont = buildDefaultFont();
+  return *system.m_defaultFont;
 }
-void DesignSystem::setLight(const bool light) {
-  if (m_light == light) return;
+DesignSystem& DesignSystem::instance() { return *designSystem; }
+void DesignSystem::setLight(const bool light) { updateLight(light, {}); }
+void DesignSystem::updateLight(const bool light, const std::function<void()>& afterStateUpdate) {
+  const bool lightChanged = m_light != light;
   m_light = light;
-  emit changed();
+  if (afterStateUpdate) afterStateUpdate();
+  if (lightChanged) emit changed();
+}
+void DesignSystem::setAnimationsEnabled(const bool enabled) {
+  if (m_animationsEnabled == enabled) return;
+  m_animationsEnabled = enabled;
+  emit animationsEnabledChanged(enabled);
 }
 QColor DesignSystem::color(const design::Color role) const {
   const auto index = static_cast<std::size_t>(role);
@@ -59,11 +72,6 @@ QPalette DesignSystem::palette() const {
   for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
     result.setColor(QPalette::Disabled, role, mix(color(Text), color(Surface), .58));
   return result;
-}
-QString DesignSystem::resolveStyle(QString text) const {
-  for (std::size_t index = 0; index < design::colorNames.size(); ++index)
-    text.replace(u'@' + QString::fromLatin1(design::colorNames[index]) + u'@', color(static_cast<design::Color>(index)).name());
-  return text;
 }
 }  // namespace uwf::ui
 #include "moc_DesignSystem.cpp"

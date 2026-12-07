@@ -4,7 +4,7 @@
 
 #include <memory>
 
-#include "presentation/dialogs/Dialogs.h"
+#include "presentation/dialogs/FileDialogProvider.h"
 
 namespace uwf::ui {
 // Concrete application file-picker views over the host-supplied browser.

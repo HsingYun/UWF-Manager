@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStringList>
 #include <QTest>
 #include <QThreadPool>
+#include <QTranslator>
 #include <algorithm>
 #include <array>
 #include <utility>
@@ -184,21 +186,21 @@ class CommitOperationViewModelTests final : public QObject {
     QTest::newRow("empty") << presentation::CommitCounts{} << presentation::CommitCompletion{} << QStringLiteral("No targets to process") << Tone::Neutral
                            << QStringLiteral("No targets to process") << false;
     QTest::newRow("canceled") << presentation::CommitCounts{1, 0} << presentation::CommitCompletion{Cause::Canceled, 1} << QStringLiteral("Commit canceled")
-                              << Tone::Warning << QStringLiteral("1 succeeded; 0 failed.\n1 items were not processed.") << true;
+                              << Tone::Warning << QStringLiteral("1 succeeded; 0 failed.\n1 item(s) were not processed.") << true;
     QTest::newRow("canceled-with-no-remaining-targets") << presentation::CommitCounts{1, 0} << presentation::CommitCompletion{Cause::Canceled, 0}
                                                         << QStringLiteral("Commit canceled") << Tone::Warning << unconfirmed << false;
     QTest::newRow("interrupted") << presentation::CommitCounts{1, 1} << presentation::CommitCompletion{Cause::Interrupted, 1}
                                  << QStringLiteral("Commit interrupted") << Tone::Warning
-                                 << QStringLiteral("1 succeeded; 1 failed.\n1 items were not processed.") << true;
+                                 << QStringLiteral("1 succeeded; 1 failed.\n1 item(s) were not processed.") << true;
     QTest::newRow("unread-branches") << presentation::CommitCounts{1, 0} << presentation::CommitCompletion{Cause::Finished, 0, 1}
                                      << QStringLiteral("Some operations succeeded") << Tone::Warning
-                                     << QStringLiteral("1 succeeded; 0 failed. · 1 branches could not be read") << true;
+                                     << QStringLiteral("1 succeeded; 0 failed. · 1 branch(es) could not be read") << true;
     QTest::newRow("unread-only-with-no-confirmed-targets")
         << presentation::CommitCounts{} << presentation::CommitCompletion{Cause::Finished, 0, 1} << QStringLiteral("Traversal completed with unread content")
-        << Tone::Warning << QStringLiteral("0 succeeded; 0 failed. · 1 branches could not be read") << true;
+        << Tone::Warning << QStringLiteral("0 succeeded; 0 failed. · 1 branch(es) could not be read") << true;
     QTest::newRow("unprocessed-without-unread-branches")
         << presentation::CommitCounts{1, 0} << presentation::CommitCompletion{Cause::Finished, 2} << QStringLiteral("Some operations succeeded")
-        << Tone::Warning << QStringLiteral("1 succeeded; 0 failed.\n2 items were not processed.") << true;
+        << Tone::Warning << QStringLiteral("1 succeeded; 0 failed.\n2 item(s) were not processed.") << true;
   }
   void resultClassification() {
     QFETCH(presentation::CommitCounts, counts);
@@ -342,7 +344,9 @@ class CommitOperationViewModelTests final : public QObject {
     QCOMPARE(model.phase(), Model::Phase::Canceling);
     backend->releaseWrite = true;
     QTRY_COMPARE(model.phase(), Model::Phase::Canceled);
-    QCOMPARE(model.rows().size(), 1);
+    QCOMPARE(model.rows().size(), 2);
+    QCOMPARE(model.rows()[0].status, presentation::CommitRowStatus::Succeeded);
+    QCOMPARE(model.rows()[1].status, presentation::CommitRowStatus::NotProcessed);
     QCOMPARE(model.untouched(), 1);
     QCOMPARE(backend->writes.load(), 1);
   }
@@ -393,7 +397,9 @@ class CommitOperationViewModelTests final : public QObject {
     QCOMPARE(backend->writes.load(), 1);
     QCOMPARE(model.processed(), 1);
     QCOMPARE(model.untouched(), 1);
-    QCOMPARE(model.rows().size(), 1);
+    QCOMPARE(model.rows().size(), 2);
+    QCOMPARE(model.rows()[0].status, presentation::CommitRowStatus::Failed);
+    QCOMPARE(model.rows()[1].status, presentation::CommitRowStatus::NotProcessed);
     QVERIFY(model.text().showReport);
     QVERIFY(!model.text().retryVisible);
     QCOMPARE(model.text().title, QStringLiteral("Commit interrupted"));
@@ -401,6 +407,48 @@ class CommitOperationViewModelTests final : public QObject {
     model.retry();
     QCOMPARE(model.phase(), Model::Phase::Failed);
     QCOMPARE(backend->writes.load(), 1);
+  }
+  void exportRecordsCapturesDefaultRegistryValueNameInSingleLanguage() {
+    class WorkerThreadTrapTranslator final : public QTranslator {
+     public:
+      explicit WorkerThreadTrapTranslator(QThread* uiThread) : m_uiThread(uiThread) {}
+      bool isEmpty() const override { return false; }
+      QString translate(const char* context, const char* source, const char*, int) const override {
+        if (QByteArrayView(context) != "uwf") return {};
+        if (QThread::currentThread() != m_uiThread) return QStringLiteral("WORKER_THREAD_MIXED");
+        if (QByteArrayView(source) == "(Default)") return QStringLiteral("(Default-UI)");
+        if (QByteArrayView(source) == "Reparse points are skipped to keep traversal within the selected scope.") return QStringLiteral("REPARSE-LOCALIZED");
+        return {};
+      }
+
+     private:
+      QThread* m_uiThread;
+    } translator(QThread::currentThread());
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+    const auto restore = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+
+    auto backend = std::make_shared<test::commit::Backend>(true);
+    backend->tree->children.clear();
+    app::CommitNode reparseChild{app::CommitTargetKind::RegistryKey, backend->tree->root.path + QStringLiteral("\\Link"), QString{},
+                                 app::CommitSkip{app::CommitSkipReason::ReparsePoint, QStringLiteral("arbitrary-provider-detail")}, {}};
+    backend->tree->children.insert(backend->tree->root.identity(),
+                                   {{app::CommitTargetKind::RegistryValue, backend->tree->root.path, QString{}, {}}, reparseChild});
+    Model model(backend->request(), backend);
+    model.start();
+    QTRY_COMPARE(model.phase(), Model::Phase::Ready);
+
+    QString saved;
+    QSignalSpy exported(&model, &Model::exportFinished);
+    model.exportRecords(QStringLiteral("records.txt"), [&](const QString&, const QString& text) {
+      saved = text;
+      return app::TextFileWriteResult{};
+    });
+    QTRY_COMPARE(exported.count(), 1);
+    QVERIFY2(saved.contains(QStringLiteral("Succeeded")), qPrintable(saved));
+    QVERIFY2(saved.contains(QStringLiteral("(Default-UI)")), qPrintable(saved));
+    QVERIFY2(saved.contains(QStringLiteral("REPARSE-LOCALIZED")), qPrintable(saved));
+    QVERIFY2(!saved.contains(QStringLiteral("arbitrary-provider-detail")), qPrintable(saved));
+    QVERIFY2(!saved.contains(QStringLiteral("WORKER_THREAD_MIXED")), qPrintable(saved));
   }
 };
 }  // namespace

@@ -2,6 +2,8 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
+#include <optional>
+
 #include "presentation/controls/layout/Surface.h"
 class QAction;
 class QHBoxLayout;
@@ -21,8 +23,10 @@ class CommandBar final : public Surface {
   void resizeEvent(QResizeEvent*) override;
 
  private:
+  void updateButton(QToolButton* button, bool compact);
   void arrange();
   QHBoxLayout* m_layout;
   QList<QToolButton*> m_buttons;
+  std::optional<bool> m_compact;
 };
 }  // namespace uwf::ui

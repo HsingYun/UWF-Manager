@@ -25,6 +25,7 @@ class StatusSurface final : public Surface {
   void discardRequested();
 
  private:
+  void renderMessage();
   IconView* m_icon;
   TextLabel* m_text;
   TextLabel* m_pending;
@@ -36,7 +37,6 @@ class StatusSurface final : public Surface {
   QString m_detail;
   std::size_t m_pendingCount = 0;
   bool m_writable = true;
-  QString m_displayText;
-  bool m_ready = true;
+  QString m_message;
 };
 }  // namespace uwf::ui

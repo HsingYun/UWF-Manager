@@ -45,15 +45,15 @@ void ConfigurationWorkflowViewModelTests::oneEditSessionCollectsEveryEntryPoint(
   const auto parsed = app::parseUwfmgrText("uwfmgr.exe filter disable\nuwfmgr.exe volume protect D:\nuwfmgr.exe volume unprotect C:");
   QList<app::UwfmgrCommand> commands;
   for (const auto& command : parsed) commands.append(command);
-  const auto report = model.importCommands(commands);
+  const auto report = model.editSession().importCommands(commands);
   QCOMPARE(report.size(), 3);
   for (const auto& row : report) QCOMPARE(row.status, app::ImportResult::Status::Success);
-  const auto pending = model.pendingChanges();
+  const auto pending = model.editSession().pendingChanges();
   QCOMPARE(pending.setFilterEnabled, std::optional<bool>(false));
   QCOMPARE(pending.volumeProtect.at(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeCName)), false);
   QCOMPARE(pending.volumeProtect.at(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeDName)), true);
   QVERIFY(first->status()->editProtection(true));
-  QVERIFY(!model.pendingChanges().volumeProtect.contains(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeCName)));
+  QVERIFY(!model.editSession().pendingChanges().volumeProtect.contains(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeCName)));
 }
 
 void ConfigurationWorkflowViewModelTests::unicodePathsShareExclusionAndStagingDecisions() {
@@ -62,7 +62,7 @@ void ConfigurationWorkflowViewModelTests::unicodePathsShareExclusionAndStagingDe
   const QString alternate = QStringLiteral("C:\\Fixture\\äPFEL");
   const QString child = alternate + QStringLiteral("\\state.bin");
   app::FileStagingConflictPolicy conflicts;
-  conflicts.setFileExclusions({parent});
+  conflicts.setFileExclusionSource([parent] { return QStringList{parent}; });
   QVERIFY(conflicts.conflictingExclusion(child, app::FileStagingKind::File).has_value());
   QVERIFY(app::paths::contains(parent, child));
   QCOMPARE(app::fileExclusionCoverage(QStringList{parent}, child).directWriteExclusion, parent);

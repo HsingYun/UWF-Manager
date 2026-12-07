@@ -7,8 +7,10 @@
 #include <QLabel>
 #include <QSignalBlocker>
 #include <QSizePolicy>
+#include <QStandardItemModel>
 #include <QStyle>
 #include <QVBoxLayout>
+#include <utility>
 
 #include "presentation/appearance/I18n.h"
 #include "presentation/controls/feedback/Notice.h"
@@ -18,7 +20,6 @@
 #include "presentation/controls/layout/FlowLayout.h"
 #include "presentation/controls/layout/Surface.h"
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/dialogs/DialogAppearance.h"
 
 namespace uwf::ui {
 
@@ -26,7 +27,7 @@ namespace {
 
 QLabel* makeKey(const char* source) {
   auto* l = I18n::text(new TextLabel({}, TextStyle::Caption), [source] { return I18n::tr(source); });
-  l->setProperty("designTone", "muted");
+  l->setColorRole(design::Color::Muted);
   l->setObjectName("inlineKey");
   return l;
 }
@@ -45,7 +46,7 @@ QWidget* makeBareCard(QLayout* inner) {
 
 }  // namespace
 
-VolumeStatusPanel::VolumeStatusPanel(std::shared_ptr<presentation::VolumeStatusViewModel> model, QWidget* parent)
+VolumeStatusPanel::VolumeStatusPanel(std::shared_ptr<presentation::VolumeConfigurationViewModel> model, QWidget* parent)
     : QWidget(parent), m_viewModel(std::move(model)) {
   auto* outer = new QVBoxLayout(this);
   outer->setContentsMargins(0, 0, 0, 0);
@@ -110,11 +111,11 @@ VolumeStatusPanel::VolumeStatusPanel(std::shared_ptr<presentation::VolumeStatusV
   m_cardLayout = card->layout();
   outer->addWidget(card);
 
-  connect(m_protectNext, &QAbstractButton::toggled, m_viewModel.get(), &presentation::VolumeStatusViewModel::editProtection);
+  connect(m_protectNext, &QAbstractButton::toggled, this, [this](const bool checked) { m_viewModel->editProtection(checked); });
   connect(m_bindNext, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           [this] { m_viewModel->editBinding(static_cast<core::VolumeBinding>(m_bindNext->currentData().toInt())); });
-  connect(m_viewModel.get(), &presentation::VolumeStatusViewModel::availabilityChanged, this, &VolumeStatusPanel::renderState);
-  connect(m_viewModel.get(), &presentation::VolumeStatusViewModel::stateChanged, this, [this] {
+  connect(m_viewModel.get(), &presentation::VolumeConfigurationViewModel::statusAvailabilityChanged, this, &VolumeStatusPanel::renderState);
+  connect(m_viewModel.get(), &presentation::VolumeConfigurationViewModel::statusStateChanged, this, [this] {
     renderEditor();
     renderState();
   });
@@ -135,6 +136,7 @@ void VolumeStatusPanel::setLayoutSize(const QSize& size) {
 }
 
 void VolumeStatusPanel::setUnsupported(const QString& reason) {
+  m_hasStickyNotice = true;
   m_banner->setText(I18n::tr("This volume is not supported by UWF: ") + reason);
   m_banner->setTone(Notice::Tone::Warning);
   m_banner->show();
@@ -148,18 +150,22 @@ void VolumeStatusPanel::setNotice(const QString& text) {
 }
 
 void VolumeStatusPanel::renderState() const {
-  m_protectNext->setEnabled(m_viewModel->controlsEnabled());
+  m_protectNext->setEnabled(m_viewModel->statusControlsEnabled());
   m_bindNext->setEnabled(m_viewModel->bindingEnabled());
+  if (auto* items = qobject_cast<QStandardItemModel*>(m_bindNext->model()); items && items->rowCount() > 0)
+    items->item(0)->setEnabled(m_viewModel->driveLetterBindingAllowed());
   m_protectCur->setText(m_viewModel->currentProtectionText());
-  static_cast<TextLabel*>(m_protectCur)->setColorRole(m_viewModel->currentProtected() ? design::Color::Success : design::Color::Muted);
+  m_protectCur->setColorRole(m_viewModel->currentProtection().value_or(false) ? design::Color::Success : design::Color::Muted);
 }
 
 void VolumeStatusPanel::renderEditor() {
   if (!m_hasStickyNotice) m_banner->hide();
   const QSignalBlocker protectionSignals(m_protectNext);
   const QSignalBlocker bindingSignals(m_bindNext);
-  m_protectNext->setChecked(m_viewModel->draft().protectedVolume);
-  setComboValue(m_bindNext, static_cast<int>(m_viewModel->draft().binding));
+  const auto protection = m_viewModel->statusDraft().effectiveProtection();
+  m_protectNext->setUnknown(!protection.has_value());
+  m_protectNext->setChecked(protection.value_or(false));
+  setComboValue(m_bindNext, static_cast<int>(m_viewModel->statusDraft().binding));
 }
 
 }  // namespace uwf::ui

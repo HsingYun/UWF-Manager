@@ -6,8 +6,11 @@
 #include <QPointer>
 
 #include "application/execution/BackgroundWork.h"
+#include "application/operations/contracts/OperationError.h"
 
 namespace uwf::app {
+EnhancedModeActions::~EnhancedModeActions() { m_stop.request_stop(); }
+
 void EnhancedModeActions::requestChange(const EnhancedModeAction action, const QString& description) {
   if (m_operationInProgress) return;
   // Reserve admission before calling the host's preparation boundary. Nested
@@ -20,9 +23,9 @@ void EnhancedModeActions::requestChange(const EnhancedModeAction action, const Q
     auto work = prepareChange(action, description);
     if (!guard) return;
     watcher = new QFutureWatcher<Result>(this);
-    connect(watcher.data(), &QFutureWatcher<Result>::finished, this, [this, watcher = watcher.data()] {
+    connect(watcher.data(), &QFutureWatcher<Result>::finished, this, [this, action, watcher = watcher.data()] {
       watcher->deleteLater();
-      auto outcome = watcher->future().takeResult();
+      auto outcome = takeBackgroundOutcome(watcher->future());
       if (auto* result = std::get_if<EnhancedModeChangeResult>(&outcome)) {
         const QPointer guard(this);
         try {
@@ -30,26 +33,32 @@ void EnhancedModeActions::requestChange(const EnhancedModeAction action, const Q
         } catch (...) {
           if (guard) {
             m_operationInProgress = false;
-            emit operationFinished({}, std::current_exception());
+            emit operationFinished(action, {}, std::current_exception());
           }
           return;
         }
         if (!guard) return;
         m_operationInProgress = false;
-        emit operationFinished(*result, {});
+        emit operationFinished(action, *result, {});
       } else {
         m_operationInProgress = false;
-        emit operationFinished({}, std::get<std::exception_ptr>(outcome));
+        emit operationFinished(action, {}, std::get<std::exception_ptr>(outcome));
       }
     });
     emit operationStarted();
     if (!guard) return;
-    watcher->setFuture(launchBackground([work = std::move(work)](std::stop_token) { return work(); }));
+    watcher->setFuture(launchBackground(
+        [work = std::move(work)](const std::stop_token stop) {
+          if (stop.stop_requested())
+            throw OperationError(std::make_error_code(std::errc::operation_canceled), "Enhanced mode change was canceled", WriteEffect::None);
+          return work();
+        },
+        m_stop.get_token()));
   } catch (...) {
     if (guard) {
       if (watcher) watcher->deleteLater();
       m_operationInProgress = false;
-      emit operationFinished({}, std::current_exception());
+      emit operationFinished(action, {}, std::current_exception());
     }
     return;
   }

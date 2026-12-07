@@ -3,27 +3,32 @@
 #pragma once
 
 #include <QHash>
-#include <QPointer>
 #include <QString>
 #include <QWidget>
 #include <memory>
 #include <optional>
 
-#include "domain/uwf/model/UwfModel.h"
-#include "presentation/viewmodels/common/ViewModelFactory.h"
+#include "application/commit/contracts/CommitPlan.h"
 #include "presentation/viewmodels/configuration/VolumeConfigurationViewModel.h"
 
+namespace uwf::presentation {
+class FileStagingViewModel;
+class ViewModelFactory;
+}  // namespace uwf::presentation
+
 class QAction;
+class QHBoxLayout;
 class QLabel;
 class QPushButton;
-class QTabWidget;
 class QStackedWidget;
+class QVBoxLayout;
 
 namespace uwf::ui {
 
 class VolumeStatusPanel;
 class FileStagingWidget;
 class ExclusionListWidget;
+class TabView;
 class TextLabel;
 class Notice;
 namespace dialogs {
@@ -36,15 +41,12 @@ class VolumeTab : public QWidget {
   enum class InfoPage { FileExclusions, RegistryExclusions, FileStaging };
   VolumeTab(std::shared_ptr<presentation::VolumeConfigurationViewModel> model, dialogs::FileDialogProvider& fileDialogs,
             std::shared_ptr<presentation::FileStagingViewModel> stagingModel, std::shared_ptr<presentation::ViewModelFactory> viewModelFactory,
-            QWidget* parent = nullptr, presentation::MainWindowViewModel* windowModel = nullptr);
+            QWidget* parent = nullptr, bool compatibilityMode = false);
   [[nodiscard]] presentation::VolumeConfigurationViewModel& viewModel() const { return *m_viewModel; }
 
   void setLayoutSize(const QSize& size);
-  void markUnsupported() const;
-  // Limited file systems retain volume controls while disabling file-specific operations.
-  void markLimitedFileSystem() const;
 
-  [[nodiscard]] QString driveLetter() const { return QString::fromStdString(m_volume.driveLetter); }
+  [[nodiscard]] QString driveLetter() const { return m_viewModel->driveLetter(); }
   [[nodiscard]] QString volumeIdentity() const { return m_viewModel->volumeIdentity(); }
   // Page identity survives differing tab indexes on volumes with registry controls.
   [[nodiscard]] InfoPage activeInfoPage() const;
@@ -56,10 +58,14 @@ class VolumeTab : public QWidget {
 
  signals:
   void refreshRequested();
+  void overlayFilesRequested();
+  void revealFileRequested(const QString& path);
   void selectionDetailChanged(const QString& detail);
   void statusHint(const QString& text, int msec);
-  void commitFileRequested(const QString& path);
-  void commitFileDeletionRequested(const QString& path);
+  void commitFileRequested(const QString& path, const std::optional<uwf::app::FileCommitTarget>& fileTarget = {},
+                           const std::optional<uwf::app::CommitTargetKind>& expectedKind = {});
+  void commitFileDeletionRequested(const QString& path, const std::optional<uwf::app::FileCommitTarget>& fileTarget = {},
+                                   const std::optional<uwf::app::CommitTargetKind>& expectedKind = {});
   // nullopt selects the whole key; a present empty name selects its default value.
   void commitRegistryRequested(const QString& key, const std::optional<QString>& valueName);
   void commitRegistryDeletionRequested(const QString& key, const std::optional<QString>& valueName);
@@ -79,22 +85,23 @@ class VolumeTab : public QWidget {
  private:
   // Target-specific capabilities come from the volume model. Registry actions
   // are presented only on the system volume's page.
-  void renderCommitAvailability(bool diagnostic) const;
+  QHBoxLayout* buildHeader(QVBoxLayout* layout);
+  void buildCommitMenu(QHBoxLayout* heading, bool showRegistry);
+  void buildInfoTabs(QVBoxLayout* layout, bool showRegistry, std::shared_ptr<presentation::FileStagingViewModel> stagingModel);
+  void renderCommitAvailability() const;
+  void pickFileCommitTarget(bool directory, bool deletion, const QString& title);
   void renderRuntimeNotice();
   [[nodiscard]] bool canCommitFiles() const;
   [[nodiscard]] bool canCommitRegistry() const;
+  [[nodiscard]] bool canCommitRegistryDeletion() const;
 
-  void refreshThemedIcons();
-  void renderVolumeMetadata();
+  void renderVolumeMetadata(const presentation::VolumeConfigurationViewModel::HeaderPresentation& header);
   void renderState();
 
-  [[nodiscard]] std::optional<QString> diagnostic() const;
   QWidget* pageHost(QWidget* content) const;
 
   std::shared_ptr<presentation::ViewModelFactory> m_viewModelFactory;
-  QPointer<presentation::MainWindowViewModel> m_windowModel;
   std::shared_ptr<presentation::VolumeConfigurationViewModel> m_viewModel;
-  core::VolumeInfo m_volume;
   QLabel* m_headingLabel = nullptr;
   TextLabel* m_volumeLabel = nullptr;
   TextLabel* m_capacityLabel = nullptr;
@@ -117,10 +124,10 @@ class VolumeTab : public QWidget {
   ExclusionListWidget* m_regs = nullptr;
   FileStagingWidget* m_fileStaging = nullptr;
   QStackedWidget* m_listCommands = nullptr;
-  QTabWidget* m_infoTabs = nullptr;
+  TabView* m_infoTabs = nullptr;
   QHash<QWidget*, QStackedWidget*> m_pageHosts;
-  bool m_showRegistry = false;
   dialogs::FileDialogProvider& m_fileDialogs;
+  bool m_compatibilityMode = false;
 };
 
 }  // namespace uwf::ui

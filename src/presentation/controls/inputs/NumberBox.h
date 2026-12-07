@@ -17,9 +17,11 @@ class NumberBox : public QDoubleSpinBox {
  protected:
   void resizeEvent(QResizeEvent* event) override;
   void changeEvent(QEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
 
  private:
   void placeFields();
   TextLabel* m_unit = nullptr;
+  bool m_placingFields = false;
 };
 }  // namespace uwf::ui

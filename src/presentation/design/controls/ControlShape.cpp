@@ -16,13 +16,17 @@ void paintControlShape(QPainter& painter, const QRectF& rect, const qreal radius
   outside.addRoundedRect(rect, corner, corner);
   if (fill.isValid() && fill.alpha()) painter.fillPath(outside, fill);
   if ((border.isValid() && border.alpha()) || (bottomBorder.isValid() && bottomBorder.alpha())) {
-    QPainterPath inside;
-    const qreal innerCorner = std::max(0.0, corner - 1);
-    inside.addRoundedRect(rect.adjusted(1, 1, -1, -1), innerCorner, innerCorner);
-    const auto edge = outside.subtracted(inside);
+    QPainterPath edge = outside;
+    const QRectF inner = rect.adjusted(1, 1, -1, -1);
+    if (inner.width() > 0 && inner.height() > 0) {
+      QPainterPath inside;
+      const qreal innerCorner = std::clamp(corner - 1, 0.0, std::min(inner.width(), inner.height()) / 2);
+      inside.addRoundedRect(inner, innerCorner, innerCorner);
+      edge = outside.subtracted(inside);
+    }
     painter.fillPath(edge, border);
     if (bottomBorder.isValid()) {
-      painter.setClipRect(QRectF(rect.left(), rect.bottom() - 1, rect.width(), 1));
+      painter.setClipRect(QRectF(rect.left(), rect.bottom() - 1, rect.width(), 1), Qt::IntersectClip);
       painter.fillPath(edge, bottomBorder);
     }
   }

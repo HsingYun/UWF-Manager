@@ -2,6 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -12,8 +13,12 @@
 namespace uwf::windows {
 // Read-only Windows observations, independent of provider execution and routing.
 [[nodiscard]] compat::Response readRomDisposition(const compat::Context& context);
-[[nodiscard]] compat::VolumeAdmissionResult inspectVolumeAdmission(const std::string& volume, bool currentFilter, compat::VolumeAdmissionPurpose purpose,
-                                                                   const compat::Context& context);
+[[nodiscard]] compat::VolumeAdmissionResult inspectVolumeAdmission(const std::string& volume, bool currentFilter, const compat::Context& context);
+struct VolumeAdmissionWithHorm {
+  compat::VolumeAdmissionResult admission;
+  std::optional<bool> hormProtected;
+};
+[[nodiscard]] VolumeAdmissionWithHorm inspectVolumeAdmissionWithHorm(const std::string& volume, bool currentFilter, const compat::Context& context);
 [[nodiscard]] compat::Response readHormVolumeProtection(const compat::Context& context);
 struct HormVolumeProtectionDetails {
   bool allProtected = true;
@@ -25,5 +30,5 @@ using HormVolumeProtectionDetailsResult = std::variant<HormVolumeProtectionDetai
 [[nodiscard]] HormVolumeProtectionDetailsResult readHormVolumeProtectionDetails(const compat::Context& context);
 [[nodiscard]] compat::Response readCapturedSettingsAvailable(const compat::Context& context);
 [[nodiscard]] compat::Response readShutdownPrivilegeAvailable(const compat::Context& context);
-[[nodiscard]] compat::ServicingAdmissionResult readServicingAdmission(bool enabled, const compat::Context& context);
+[[nodiscard]] compat::ServicingAdmissionResult readServicingAdmission(const compat::Context& context);
 }  // namespace uwf::windows

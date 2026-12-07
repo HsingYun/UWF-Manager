@@ -4,12 +4,13 @@
 
 #include <QPointer>
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
 
-#include "application/commit/contracts/CommitBatchRequest.h"
-#include "presentation/viewmodels/commit/CommitBatchViewModel.h"
+#include "application/commit/CommitPlanner.h"
+#include "application/commit/CommitWorkflow.h"
 #include "presentation/viewmodels/common/PresentationText.h"
 #include "presentation/viewmodels/common/PresentationTiming.h"
 #include "presentation/viewmodels/common/TextFileExport.h"
@@ -24,24 +25,18 @@ namespace {
 struct PreparationOutcome {
   app::CommitPlan plan;
   QList<app::CommitNode> targets;
+  qsizetype retainedContainers = 0;
   app::CommitTraversalProgress progress;
   QString error;
+  std::exception_ptr failure;
 };
+int clampedCount(const qsizetype count) { return static_cast<int>(std::min<qsizetype>(count, std::numeric_limits<int>::max())); }
 struct ExecutionOutcome {
   QList<CommitReportRow> rows;
-  int untouched = 0;
   CommitCounts counts;
+  int untouched = 0;
   QString error;
 };
-QString currentError(std::exception_ptr failure = std::current_exception()) {
-  try {
-    std::rethrow_exception(failure);
-  } catch (const std::exception& error) {
-    return QString::fromUtf8(error.what());
-  } catch (...) {
-    return PresentationText::tr("The operation failed with an unknown error.");
-  }
-}
 PreparationOutcome preparationFailure(const app::CommitRequest& request, app::CommitPlan previous, QString error) {
   PreparationOutcome result;
   result.plan = std::move(previous);
@@ -75,19 +70,49 @@ PreparationOutcome preparationFailure(const app::CommitRequest& request, app::Co
   result.progress.path = result.error;
   return result;
 }
-QString recordsText(const app::CommitPlan& plan) {
-  QStringList lines{
-      QStringList{PresentationText::tr("Path"), PresentationText::tr("Result"), PresentationText::tr("Error"), PresentationText::tr("Attempts")}.join(u'\t')};
+struct RecordLabels {
+  QString header;
+  QString succeeded;
+  QString failed;
+  QString skipped;
+  app::CommitSkipTemplates skip;
+  app::CommitMessageTemplates messages;
+  QString defaultValueName;
+};
+RecordLabels captureRecordLabels() {
+  return {
+      QStringList{PresentationText::tr("Path"), PresentationText::tr("Result"), PresentationText::tr("Error"), PresentationText::tr("Attempts")}.join(u'\t'),
+      PresentationText::tr("Succeeded"),
+      PresentationText::tr("Failed"),
+      PresentationText::tr("Skipped"),
+      app::captureCommitSkipTemplates(),
+      app::captureCommitMessageTemplates(),
+      PresentationText::tr("(Default)")};
+}
+QString recordsText(const app::CommitPlan& plan, const RecordLabels& labels) {
+  QStringList lines{labels.header};
   for (const auto& record : plan.records) {
     auto escaped = [](QString value) {
       return value.replace(u'\t', QStringLiteral("\\t")).replace(u'\r', QStringLiteral("\\r")).replace(u'\n', QStringLiteral("\\n"));
     };
-    const auto status = record.status == app::TraversalStatus::Succeeded ? PresentationText::tr("Succeeded")
-                        : record.status == app::TraversalStatus::Failed  ? PresentationText::tr("Failed")
-                                                                         : PresentationText::tr("Skipped");
-    lines.append(
-        QStringList{escaped(record.node.display()), status, escaped(record.errorHistory.join(QStringLiteral("; "))), QString::number(record.attempts)}.join(
-            u'\t'));
+    const auto& status = record.status == app::TraversalStatus::Succeeded ? labels.succeeded
+                         : record.status == app::TraversalStatus::Failed  ? labels.failed
+                                                                          : labels.skipped;
+    QStringList notes = record.errorHistory;
+    if (record.status == app::TraversalStatus::Skipped && record.node.skip) {
+      if (!record.error.isEmpty()) notes.removeAll(record.error);
+      const QString reason = app::formatCommitSkip(record.node, labels.skip);
+      if (!reason.isEmpty() && !notes.contains(reason)) notes.append(reason);
+    } else if (record.status == app::TraversalStatus::Failed && record.message.kind != app::CommitMessageKind::None) {
+      const QString localized = app::formatCommitMessage(record.message, labels.messages);
+      if (!localized.isEmpty()) {
+        if (!record.error.isEmpty()) notes.removeAll(record.error);
+        if (!notes.contains(localized)) notes.append(localized);
+      }
+    }
+    lines.append(QStringList{escaped(commitNodeDisplay(record.node, labels.defaultValueName)), status, escaped(notes.join(QStringLiteral("; "))),
+                             QString::number(record.attempts)}
+                     .join(u'\t'));
   }
   return lines.join(QStringLiteral("\r\n"));
 }
@@ -125,8 +150,10 @@ void CommitOperationViewModel::prepare(const app::CommitPreparationIntent intent
   m_live->progress = m_progress;
   const auto ticket = m_loading.begin();
   QPointer<CommitOperationViewModel> self(this);
+  auto defaultValueName = PresentationText::tr("(Default)");
   m_task.start(
-      [backend = m_backend, request = m_request, previous = m_plan, live = m_live](std::stop_token token) mutable {
+      [backend = m_backend, request = m_request, previous = m_plan, live = m_live,
+       defaultValueName = std::move(defaultValueName)](std::stop_token token) mutable {
         PreparationOutcome result;
         result.plan = previous;
         try {
@@ -134,37 +161,44 @@ void CommitOperationViewModel::prepare(const app::CommitPreparationIntent intent
             std::lock_guard lock(live->mutex);
             live->progress = progress;
           });
-          result.targets = result.plan.targets();
+          auto analysis = result.plan.analyze();
+          result.targets = std::move(analysis.targets);
+          result.retainedContainers = analysis.retainedContainers;
           result.progress = result.plan.progress();
-          result.progress.path = result.plan.request.target.display();
+          result.progress.path = commitNodeDisplay(result.plan.request.target, defaultValueName);
           for (const auto& record : std::as_const(result.plan.records))
             if (record.status == app::TraversalStatus::Failed) {
-              result.progress.path = record.node.display();
+              result.progress.path = commitNodeDisplay(record.node, defaultValueName);
               break;
             }
         } catch (...) {
-          result = preparationFailure(request, std::move(result.plan), currentError());
+          result.failure = std::current_exception();
         }
         return result;
       },
       [this, self, ticket](AsyncResult<PreparationOutcome> outcome) mutable {
         if (!m_loading.isCurrent(ticket)) return;
-        auto result = std::holds_alternative<PreparationOutcome>(outcome)
-                          ? std::get<PreparationOutcome>(std::move(outcome))
-                          : preparationFailure(m_request, m_plan, currentError(std::get<std::exception_ptr>(outcome)));
-        m_pulse.stop();
-        m_progress = result.progress;
-        if (!result.plan.records.isEmpty()) m_request.target.kind = result.plan.request.target.kind;
-        emit stateChanged();
-        if (!self || !m_loading.isCurrent(ticket)) return;
+    PreparationOutcome result;
+    if (!std::holds_alternative<PreparationOutcome>(outcome)) {
+      result = preparationFailure(m_request, m_plan, app::formatCommitException(std::get<std::exception_ptr>(outcome)));
+    } else {
+      result = std::get<PreparationOutcome>(std::move(outcome));
+      if (result.failure) result = preparationFailure(m_request, std::move(result.plan), app::formatCommitException(result.failure));
+    }
+    m_pulse.stop();
         const bool recursive =
             result.plan.request.target.kind == app::CommitTargetKind::Folder || result.plan.request.target.kind == app::CommitTargetKind::RegistryKey;
         const bool failed = !result.error.isEmpty();
+        if (recursive || failed) {
+          m_progress = result.progress;
+          if (!result.plan.records.isEmpty()) m_request.target.kind = result.plan.request.target.kind;
+        }
         auto publish = [this, result = std::move(result)]() mutable {
           m_plan = std::move(result.plan);
           if (!m_plan.records.isEmpty()) m_request = m_plan.request;
           m_progress = std::move(result.progress);
           m_targets = std::move(result.targets);
+          m_retainedContainers = result.retainedContainers;
           m_error = std::move(result.error);
           m_phase = !m_error.isEmpty() ? Phase::Failed : m_progress.failed ? Phase::Partial : m_targets.isEmpty() ? Phase::Empty : Phase::Ready;
           emit stateChanged();
@@ -172,8 +206,11 @@ void CommitOperationViewModel::prepare(const app::CommitPreparationIntent intent
         if (!recursive && !failed) {
           m_loading.cancel();
           publish();
-        } else
+        } else {
+          emit stateChanged();
+          if (!self || !m_loading.isCurrent(ticket)) return;
           m_loading.publish(ticket, std::move(publish));
+        }
       });
   m_pulse.start();
   emit stateChanged();
@@ -197,58 +234,79 @@ void CommitOperationViewModel::commit() {
   m_processed = 0;
   m_live = std::make_shared<LiveProgress>();
   m_live->progress = m_progress;
+  auto templates = captureCommitReportTemplates();
   m_task.start(
-      [backend = m_backend, targets = m_targets, operation = m_request.operation, live = m_live](std::stop_token token) {
+      [backend = m_backend, targets = m_targets, operation = m_request.operation, live = m_live, templates = std::move(templates)](std::stop_token token) {
         ExecutionOutcome result;
+        result.rows.reserve(targets.size());
         int attempted = 0;
-        app::CommitBatchRequest batch{static_cast<int>(targets.size()), operation, [&targets](int index) { return targets[index].display(); },
+        app::CommitBatchRequest batch{static_cast<int>(targets.size()),
+                                      [&targets, &templates](int index) { return commitNodeDisplay(targets[index], templates.defaultValueName); },
                                       [backend, &targets, operation, &attempted](int index, const QString&) {
                                         ++attempted;
                                         return backend->execute(targets[index], operation);
                                       }};
-        CommitBatchViewModel execution(batch, targets);
         try {
-          execution.run({[token](int) { return !token.stop_requested(); },
-                         [live](int processed, const QString& path) {
-                           std::lock_guard lock(live->mutex);
-                           live->processed = processed;
-                           live->progress.path = path;
-                         },
-                         [live](const app::CommitTargetResult&, const QString&) {
-                           std::lock_guard lock(live->mutex);
-                           ++live->processed;
-                         }});
-          result.untouched = execution.untouched();
+          // Localized templates are pre-captured on the UI thread so report
+          // formatting, counting, and failure logging stay entirely off-thread.
+          result.untouched = app::executeCommitBatch(batch, {[token](int) { return !token.stop_requested(); },
+                                                             [live](int processed, const QString& path) {
+                                                               std::lock_guard lock(live->mutex);
+                                                               live->processed = processed;
+                                                               live->progress.path = path;
+                                                             },
+                                                             [live, &result, &targets, &templates](const app::CommitTargetResult& itemResult, const QString&) {
+                                                               const auto index = result.rows.size();
+                                                               auto row = makeCommitReportRow(itemResult, targets[index], templates);
+                                                               if (row.status == CommitRowStatus::Succeeded)
+                                                                 ++result.counts.succeeded;
+                                                               else
+                                                                 ++result.counts.failed;
+                                                               result.rows.append(std::move(row));
+                                                               std::lock_guard lock(live->mutex);
+                                                               ++live->processed;
+                                                             }})
+                                 .untouched;
+        } catch (const std::exception& error) {
+          result.error = QString::fromUtf8(error.what());
+          result.untouched = static_cast<int>(targets.size()) - attempted;
         } catch (...) {
-          result.error = currentError();
+          result.error = templates.unknownError;
           result.untouched = static_cast<int>(targets.size()) - attempted;
         }
-        result.rows = execution.rows();
         if (attempted > result.rows.size()) {
           app::CommitTargetResult unknown;
           unknown.failureDetail = result.error;
           unknown.failureEffect = app::WriteEffect::Uncertain;
-          result.rows.append(makeCommitReportRow(unknown, targets[attempted - 1]));
+          result.rows.append(makeCommitReportRow(unknown, targets[attempted - 1], templates));
+          ++result.counts.failed;
         }
-        result.counts = countCommitResults(result.rows);
+        const bool interrupted = !result.error.isEmpty();
+        for (qsizetype i = result.rows.size(); i < targets.size(); ++i) result.rows.append(makeNotProcessedCommitReportRow(targets[i], templates, interrupted));
         return result;
       },
       [this](AsyncResult<ExecutionOutcome> outcome) {
         ExecutionOutcome result;
         if (const auto* failure = std::get_if<std::exception_ptr>(&outcome)) {
-          result.error = currentError(*failure);
+          result.error = PresentationText::exceptionMessage(*failure);
           result.untouched = total();
-        } else
+          const auto templates = captureCommitReportTemplates();
+          result.rows.reserve(m_targets.size());
+          for (const auto& target : std::as_const(m_targets)) result.rows.append(makeNotProcessedCommitReportRow(target, templates, true));
+        } else {
           result = std::get<ExecutionOutcome>(std::move(outcome));
+        }
         m_pulse.stop();
         m_rows = std::move(result.rows);
-        m_processed = static_cast<int>(m_rows.size());
+        m_processed = result.counts.succeeded + result.counts.failed;
         m_untouched = result.untouched;
         m_counts = result.counts;
         m_error = std::move(result.error);
         if (!m_error.isEmpty()) m_progress.path = m_error;
         m_phase = !m_error.isEmpty() ? Phase::Failed : m_untouched ? Phase::Canceled : Phase::Complete;
+        const QPointer self(this);
         emit stateChanged();
+        if (self) emit executionFinished();
       });
   m_pulse.start();
   emit stateChanged();
@@ -265,23 +323,26 @@ bool CommitOperationViewModel::cancel() {
   m_loading.cancel();
   m_pulse.stop();
   m_phase = Phase::Canceled;
+  emit stateChanged();
   return true;
 }
 void CommitOperationViewModel::exportRecords(const QString& path, app::TextFileWriter writer) {
-  if (path.isEmpty()) return;
-  auto* task = new AsyncTask(this);
-  task->start([path, plan = m_plan, writer = std::move(writer)](std::stop_token) { return exportTextFile(path, recordsText(plan), writer); },
-              [this, task](AsyncResult<QString> result) {
-                task->deleteLater();
-                emit exportFinished(std::holds_alternative<QString>(result) ? std::get<QString>(std::move(result))
-                                                                            : currentError(std::get<std::exception_ptr>(result)));
-              });
+  if (path.isEmpty() || m_export.isRunning()) return;
+  auto labels = captureRecordLabels();
+  startTextFileExport(
+      m_export, path, std::move(writer), [plan = m_plan, labels = std::move(labels)] { return recordsText(plan, labels); },
+      [this](QString error) {
+        const QPointer self(this);
+        emit stateChanged();
+        if (self) emit exportFinished(error);
+      });
+  emit stateChanged();
 }
 CommitCompletion CommitOperationViewModel::completion() const {
   const auto cause = m_phase == Phase::Canceled                       ? CommitCompletion::Cause::Canceled
                      : m_phase == Phase::Failed && m_executionStarted ? CommitCompletion::Cause::Interrupted
                                                                       : CommitCompletion::Cause::Finished;
-  return {cause, m_untouched, m_progress.failed};
+  return {cause, m_untouched, m_progress.failed, m_retainedContainers};
 }
 CommitOperationText CommitOperationViewModel::text() const {
   CommitOperationText view;
@@ -290,13 +351,16 @@ CommitOperationText CommitOperationViewModel::text() const {
   view.destructive = deleting;
   view.close = PresentationText::tr("Cancel");
   view.note = deleting ? PresentationText::tr("Nothing has been deleted or committed.") : PresentationText::tr("No changes have been committed.");
-  view.count = registry ? PresentationText::tr("%1 values · %2 keys").arg(m_progress.items).arg(m_progress.containers)
-                        : PresentationText::tr("%1 files · %2 folders").arg(m_progress.items).arg(m_progress.containers);
-  if (m_progress.failed) view.count += PresentationText::tr(" · %1 branches could not be read").arg(m_progress.failed);
+  const int itemCount = clampedCount(m_progress.items);
+  const int containerCount = clampedCount(m_progress.containers);
+  view.count =
+      registry ? PresentationText::tr("%n value(s)", nullptr, itemCount) + QStringLiteral(" · ") + PresentationText::tr("%n key(s)", nullptr, containerCount)
+               : PresentationText::tr("%n file(s)", nullptr, itemCount) + QStringLiteral(" · ") + PresentationText::tr("%n folder(s)", nullptr, containerCount);
+  if (m_progress.failed) view.count += PresentationText::tr(" · %n branch(es) could not be read", nullptr, clampedCount(m_progress.failed));
   view.detail =
       deleting ? PresentationText::tr("Deletion and commit cannot be undone. Only the selected scope is processed; pending UWF configuration is not applied.")
                : PresentationText::tr("Restarting cannot undo a commit. Only the selected scope is processed; pending UWF configuration is not applied.");
-  view.exportEnabled = !m_plan.records.isEmpty() && m_phase != Phase::Preparing;
+  view.exportEnabled = !m_plan.records.isEmpty() && m_phase != Phase::Preparing && !m_export.isRunning();
   switch (m_request.target.kind) {
     case app::CommitTargetKind::File:
       view.title = deleting ? PresentationText::tr("Delete and commit this file?") : PresentationText::tr("Commit file changes?");
@@ -328,8 +392,8 @@ CommitOperationText CommitOperationViewModel::text() const {
     case Phase::Partial:
       view.title = PresentationText::tr("Traversal completed with unread content");
       view.heading = PresentationText::tr("Successful and failed records are retained");
-      view.description =
-          PresentationText::tr("%1 branches could not be read. Continue with discovered content, or retry only the failed items.").arg(m_progress.failed);
+      view.description = PresentationText::tr("%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.", nullptr,
+                                              clampedCount(m_progress.failed));
       view.primary = PresentationText::tr("Continue…");
       view.primaryVisible = true;
       view.primaryEnabled = !m_targets.isEmpty();
@@ -339,18 +403,29 @@ CommitOperationText CommitOperationViewModel::text() const {
       view.warning = true;
       view.activePath = true;
       break;
-    case Phase::Ready:
-      view.heading = m_partialAccepted ? PresentationText::tr("Process only successfully traversed content") : PresentationText::tr("Preparation complete");
+    case Phase::Ready: {
+      const bool retainedDeletion = deleting && !m_partialAccepted && m_retainedContainers > 0;
+      view.heading = m_partialAccepted  ? PresentationText::tr("Process only successfully traversed content")
+                     : retainedDeletion ? PresentationText::tr("Some parent folders or keys will be retained")
+                                        : PresentationText::tr("Preparation complete");
       view.description =
           m_partialAccepted
               ? deleting ? PresentationText::tr("Delete and commit only discovered targets. Unread branches and their parent folders or keys are retained.")
                          : PresentationText::tr("Commit only successfully traversed content. Unread branches remain unchanged.")
+          : retainedDeletion
+              ? PresentationText::tr("Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.")
           : deleting ? PresentationText::tr("Permanently delete the selected content and commit the deletions.")
                      : PresentationText::tr("Commit changes in the selected scope.");
       view.primaryVisible = true;
       view.primaryEnabled = !m_targets.isEmpty();
-      view.success = true;
+      if (retainedDeletion) {
+        view.icon = QStringLiteral(":/icons/status_warning.svg");
+        view.warning = true;
+      } else {
+        view.success = true;
+      }
       break;
+    }
     case Phase::Empty:
       view.title = PresentationText::tr("No actionable content");
       view.heading = PresentationText::tr("Traversal complete");

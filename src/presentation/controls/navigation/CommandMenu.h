@@ -13,6 +13,8 @@ class CommandMenu : public QMenu {
   CommandMenu(const QString& title, QWidget* parent = nullptr);
   void setAnchor(QWidget* anchor);
   void setMaximumVisibleHeight(int height);
+  QAction* exec();
+  QAction* exec(const QPoint& pos, QAction* action = nullptr);
 
  protected:
   void showEvent(QShowEvent* event) override;
@@ -23,5 +25,6 @@ class CommandMenu : public QMenu {
   int m_visibleHeight = 0;
   QList<QPointer<QAction>> m_scrollActions;
   QPointer<QAction> m_scrollAction;
+  QPointer<QAction> m_triggeredAction;
 };
 }  // namespace uwf::ui

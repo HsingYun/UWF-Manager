@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEnterEvent>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QHoverEvent>
@@ -23,8 +24,10 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QScrollBar>
 #include <QStatusBar>
@@ -32,43 +35,56 @@
 #include <QTabWidget>
 #include <QTableView>
 #include <QTextEdit>
-#include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 #include <QWindow>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <utility>
 
+#include "PreviewFileSystem.h"
 #include "PreviewFixtures.h"
+#include "PreviewRegistry.h"
 #include "PreviewHost.h"
 #include "application/commit/CommitWorkflow.h"
 #include "application/configuration/commands/UwfmgrCommandCodec.h"
-#include "application/operations/contracts/OperationError.h"
-#include "application/overlay/files/OverlayFilesQueryManager.h"
+#include "application/enhanced/EnhancedModeManager.h"
 #include "application/staging/editing/FileStagingDraft.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
 #include "application/uwf/adapters/UwfReadState.h"
-#include "composition/desktop/MainWindowComposition.h"
-#include "composition/desktop/ViewModelComposition.h"
+#include "application/uwf/adapters/UwfApplicationStateSource.h"
+#include "composition/desktop/DesktopComposition.h"
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
-#include "presentation/appearance/WindowAppearance.h"
 #include "presentation/controls/navigation/Disclosure.h"
 #include "presentation/controls/tables/PathEntryListView.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/dialogs/Dialogs.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/models/PageProxyModel.h"
+#include "presentation/platform/TrayController.h"
+#include "presentation/platform/WindowAppearance.h"
+#include "presentation/viewmodels/common/ViewModelFactory.h"
+#include "presentation/viewmodels/configuration/ImportViewModel.h"
+#include "presentation/viewmodels/diagnostics/LogViewModel.h"
+#include "presentation/viewmodels/diagnostics/SystemInformationViewModel.h"
+#include "presentation/viewmodels/enhanced/EnhancedModeViewModel.h"
 #include "presentation/viewmodels/files/FilePickerViewModel.h"
+#include "presentation/viewmodels/overlay/OverlayFilesViewModel.h"
+#include "presentation/viewmodels/overlay/OverlayViewModel.h"
+#include "presentation/viewmodels/registry/RegistryPickerViewModel.h"
 #include "presentation/viewmodels/staging/FileStagingResultText.h"
+#include "presentation/viewmodels/staging/FileStagingViewModel.h"
 #include "presentation/views/commit/CommitInteractionAdapter.h"
-#include "presentation/views/commit/CommitOperationDialog.h"
 #include "presentation/views/commit/CommitReportDialog.h"
 #include "presentation/views/configuration/importing/ImportDialog.h"
 #include "presentation/views/configuration/overlay/HormUsageDialog.h"
@@ -76,7 +92,7 @@
 #include "presentation/views/configuration/overlay/OverlayAdvancedDialog.h"
 #include "presentation/views/configuration/overlay/OverlayMaintenanceDialogs.h"
 #include "presentation/views/configuration/review/ApplyPlanDialog.h"
-#include "presentation/views/diagnostics/AboutDialog.h"
+#include "application/diagnostics/DiagnosticReportService.h"
 #include "presentation/views/diagnostics/LogViewerDialog.h"
 #include "presentation/views/diagnostics/SystemInformationDialog.h"
 #include "presentation/views/enhanced/EnhancedModeDialog.h"
@@ -86,17 +102,18 @@
 #include "presentation/views/power/PowerActionDialog.h"
 #include "presentation/views/registry/RegistryPickerDialog.h"
 #include "presentation/views/shell/MainWindow.h"
-#include "presentation/views/shell/TrayController.h"
+#include "presentation/views/shell/WindowWorkflowFactory.h"
 #include "simulation/app/ConfigurationState.h"
 #include "simulation/app/EnhancedMode.h"
 #include "simulation/app/MemoryFileStagingStore.h"
 #include "simulation/app/OverlayPolicy.h"
-#include "simulation/ui/FileDialogStub.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 using namespace uwf;
 using namespace uwf::preview;
 
 int main(int argc, char** argv) {
+  QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
   QApplication application(argc, argv);
   const auto arguments = application.arguments();
   const auto value = [&](const QString& name, const QString& fallback = QString{}) {
@@ -115,6 +132,7 @@ int main(int argc, char** argv) {
   const bool docs = arguments.contains(QStringLiteral("--docs"));
   const bool visibleCapture = arguments.contains(QStringLiteral("--visible-capture"));
   if (docs && QGuiApplication::platformName() != QLatin1String("windows")) return 6;
+  const bool importPage = page == QLatin1String("import");
   const bool mainPage = page == QLatin1String("main") || page == QLatin1String("overview");
   const bool stagingScenario = mainPage && scenario.startsWith(QLatin1String("staging-"));
   QElapsedTimer reviewTimer;
@@ -123,21 +141,25 @@ int main(int argc, char** argv) {
       ui::I18n::parseLanguageCode(
           value(QStringLiteral("--language"), arguments.contains(QStringLiteral("--english")) ? QStringLiteral("en") : QStringLiteral("zh_CN")))
           .value_or(ui::I18n::Lang::En));
-  ui::ThemeManager::instance().apply(
-      arguments.contains(QStringLiteral("--dark")) || (interactive && !arguments.contains(QStringLiteral("--light"))) ? app::Theme::Dark : app::Theme::Light);
+  const auto theme = arguments.contains(QStringLiteral("--dark")) || (interactive && !arguments.contains(QStringLiteral("--light")))
+                         ? app::Theme::Dark : app::Theme::Light;
+  const auto previewTheme = [theme] { return theme; };
+  ui::ThemeManager::instance().applyStartupTheme(std::nullopt, {previewTheme, previewTheme});
   std::unique_ptr<QWidget> documentBackground;
   if (docs) {
-    auto* screen = application.primaryScreen();
-    const auto available = screen->availableGeometry();
-    documentBackground = std::make_unique<QWidget>(nullptr, Qt::Tool | Qt::FramelessWindowHint);
-    documentBackground->setStyleSheet(QStringLiteral("background: white;"));
-    documentBackground->setGeometry(available);
-    documentBackground->show();
+    if (auto* screen = application.primaryScreen()) {
+      const auto available = screen->availableGeometry();
+      documentBackground = std::make_unique<QWidget>(nullptr, Qt::Tool | Qt::FramelessWindowHint);
+      documentBackground->setStyleSheet(QStringLiteral("background: white;"));
+      documentBackground->setGeometry(available);
+      documentBackground->show();
+    }
   }
   const auto uwfSystem = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  uwfSystem->setTraceEnabled(false);
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto& staging = *stagingOwner;
-  PreviewApplicationStateSource source;
+  app::ApplicationState source;
   auto serviceOwner = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   uwf::simulation::application::MemoryEnhancedModeAgent agent;
   source.snapshot = uwf::simulation::application::editableSnapshot();
@@ -150,8 +172,8 @@ int main(int argc, char** argv) {
   source.snapshot.next.fileExclusions = source.snapshot.current.fileExclusions;
   source.snapshot.current.registryExclusions = {"HKEY_LOCAL_MACHINE\\SOFTWARE\\MyApp", "HKEY_LOCAL_MACHINE\\SOFTWARE\\HsingYun\\UWF Manager"};
   source.snapshot.next.registryExclusions = source.snapshot.current.registryExclusions;
-  source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "系统", 512ULL << 30, 256ULL << 30, core::VolumeSupport::Supported},
-                    {"D:", uwf::simulation::application::fixtureVolumeDName, "NTFS", "数据", 1ULL << 40, 608ULL << 30, core::VolumeSupport::Supported}};
+  source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "系统", 512ULL << 30, 256ULL << 30, core::VolumeSupport::Supported, {true, true}},
+                    {"D:", uwf::simulation::application::fixtureVolumeDName, "NTFS", "数据", 1ULL << 40, 608ULL << 30, core::VolumeSupport::Supported, {true, true}}};
   if (scenario == QLatin1String("unsupported-exfat"))
     source.volumes.push_back({"E:",
                               "Volume{bd2f3e85-b66d-40ed-9c1a-191b4e83f34c}",
@@ -207,24 +229,28 @@ int main(int argc, char** argv) {
   }
   if (state == QStringLiteral("filter-off")) source.snapshot.current.filter.enabled = source.snapshot.next.filter.enabled = false;
   if (page == QLatin1String("overlay-advanced") || scenario.startsWith(QLatin1String("overlay-"))) {
-    source.policy = uwf::simulation::application::diskPersistentPolicy();
+    source.overlayPolicy = uwf::simulation::application::diskPersistentPolicy();
     source.snapshot.current.overlay.type = source.snapshot.next.overlay.type = core::OverlayType::Disk;
     if (scenario == QLatin1String("readonly")) source.snapshot.elevated = false;
-    if (scenario == QLatin1String("dll-failure")) source.policy.transportAvailable = false;
+    if (scenario == QLatin1String("dll-failure")) source.overlayPolicy.transportAvailable = false;
     if (scenario == QLatin1String("read-failure")) {
-      source.policy.current.flags = source.policy.next.flags = {app::PolicyObservationStatus::Failed};
-      source.policy.resetPersistentState = {app::PolicyObservationStatus::Failed};
+      source.overlayPolicy.current.flags = source.overlayPolicy.next.flags = app::PolicyObservation<app::OverlayFlags>::failed({});
+      source.overlayPolicy.resetPersistentState = app::PolicyObservation<std::int64_t>::failed({});
     }
-    if (scenario == QLatin1String("unsupported")) source.policy.resetPersistentState = {app::PolicyObservationStatus::Unsupported};
-    if (scenario == QLatin1String("saved-selector")) source.policy.resetPersistentState.value = 255;
-    if (scenario == QLatin1String("reset-pending")) source.policy.resetPersistentState.value = 1;
+    if (scenario == QLatin1String("unsupported")) source.overlayPolicy.resetPersistentState = app::PolicyObservation<std::int64_t>::unsupported();
+    if (scenario == QLatin1String("saved-selector")) source.overlayPolicy.resetPersistentState.setValue(255);
+    if (scenario == QLatin1String("reset-pending")) source.overlayPolicy.resetPersistentState.setValue(1);
     if (scenario == QLatin1String("disk-off") || scenario == QLatin1String("ram")) {
       source.snapshot.current.filter.enabled = false;
-      source.policy.current.filterEnabled.value = false;
+      source.overlayPolicy.current.filterEnabled.setValue(false);
     }
     if (scenario == QLatin1String("ram") || scenario == QLatin1String("active") || scenario == QLatin1String("rom-active")) {
-      source.policy.current.overlayType.value = source.policy.next.overlayType.value = 0;
-      source.policy.current.flags.value = source.policy.next.flags.value = app::OverlayFlags{scenario == QLatin1String("rom-active") ? 5U : 1U};
+      source.overlayPolicy.current.overlayType.setValue(0);
+      source.overlayPolicy.next.overlayType.setValue(0);
+      const app::OverlayFlags flags{scenario == QLatin1String("rom-active") ? (compat::flags::passthrough | compat::flags::readOnlyMedia)
+                                                                            : compat::flags::passthrough};
+      source.overlayPolicy.current.flags.setValue(flags);
+      source.overlayPolicy.next.flags.setValue(flags);
       source.snapshot.current.overlay.type = source.snapshot.next.overlay.type = core::OverlayType::RAM;
     }
   }
@@ -235,13 +261,14 @@ int main(int argc, char** argv) {
                        page == QLatin1String("full-commit") || page == QLatin1String("horm");
   const bool swapMode = runtimeMode.startsWith(QLatin1String("swap-")) || page == QLatin1String("swap");
   if (romMode || swapMode || maintenancePage) {
-    source.policy = uwf::simulation::application::diskPersistentPolicy();
+    source.overlayPolicy = uwf::simulation::application::diskPersistentPolicy();
     source.snapshot.current.filter.enabled = !swapMode;
     source.snapshot.current.overlay.type = source.snapshot.next.overlay.type = core::OverlayType::RAM;
-    source.policy.current.filterEnabled.value = !swapMode;
-    source.policy.current.overlayType.value = source.policy.next.overlayType.value = 0;
-    source.policy.current.flags.value = app::OverlayFlags{romMode && runtimeMode != QLatin1String("rom-next") ? 4U : 0U};
-    source.policy.next.flags.value = app::OverlayFlags{romMode ? 4U : 0U};
+    source.overlayPolicy.current.filterEnabled.setValue(!swapMode);
+    source.overlayPolicy.current.overlayType.setValue(0);
+    source.overlayPolicy.next.overlayType.setValue(0);
+    source.overlayPolicy.current.flags.setValue(app::OverlayFlags{romMode && runtimeMode != QLatin1String("rom-next") ? compat::flags::readOnlyMedia : 0U});
+    source.overlayPolicy.next.flags.setValue(app::OverlayFlags{romMode ? compat::flags::readOnlyMedia : 0U});
     if (runtimeMode.startsWith(QLatin1String("horm-")) || page == QLatin1String("horm")) {
       for (auto& volume : source.snapshot.current.volumes) volume.isProtected = true;
       for (auto& volume : source.snapshot.next.volumes) volume.isProtected = true;
@@ -249,84 +276,93 @@ int main(int argc, char** argv) {
   }
   if (runtimeMode == QLatin1String("horm-filter-off")) {
     source.snapshot.current.filter.enabled = source.snapshot.next.filter.enabled = false;
-    source.policy.current.filterEnabled.value = source.policy.next.filterEnabled.value = false;
+    source.overlayPolicy.current.filterEnabled.setValue(false);
+    source.overlayPolicy.next.filterEnabled.setValue(false);
   }
   if (stagingScenario) {
     const bool alreadyPersistent = scenario == QLatin1String("staging-already-persistent");
-    source.policy = uwf::simulation::application::diskPersistentPolicy();
+    source.overlayPolicy = uwf::simulation::application::diskPersistentPolicy();
     source.snapshot.current.overlay.type = source.snapshot.next.overlay.type = core::OverlayType::Disk;
     source.snapshot.current.filter.enabled = source.snapshot.next.filter.enabled = !alreadyPersistent;
-    source.policy.current.filterEnabled.value = source.policy.next.filterEnabled.value = !alreadyPersistent;
+    source.overlayPolicy.current.filterEnabled.setValue(!alreadyPersistent);
+    source.overlayPolicy.next.filterEnabled.setValue(!alreadyPersistent);
   }
-  const auto system = std::make_shared<PreviewSystemInformation>();
-  auto ports = host::desktopPorts();
-  ports.systemInformation = system;
-  ports.volumes = std::make_shared<PreviewVolumeRepository>(source.volumes);
-  if (stagingScenario) {
-    ports.traversal = std::make_shared<PreviewCommitTraversalSource>();
-    ports.files = std::make_shared<PreviewFileBrowser>();
+  auto ports = host::desktopPorts(source.volumes, uwfSystem, page == QLatin1String("picker") ? scenario : QString{});
+  const bool aboutPage = page == QLatin1String("about");
+  if (aboutPage) {
+    const auto target = value(QStringLiteral("--export-path"), QStringLiteral("C:/Program Files/UWF Manager/Service/UWF.ini"));
+    ports.applicationDirectory = QFileInfo(target).absolutePath();
+    using Outcome = app::TextFileCreationResult::Outcome;
+    const auto exists = std::make_shared<std::atomic_bool>(scenario == QLatin1String("about-exists"));
+    const auto error = value(QStringLiteral("--export-error"), QStringLiteral("Access denied (0x00000005)."));
+    ports.createText = [exists, fail = scenario == QLatin1String("about-failure"), error](const QString&, const QString&) {
+      if (fail) return app::TextFileCreationResult{Outcome::Failed, error};
+      return app::TextFileCreationResult{exists->exchange(true) ? Outcome::AlreadyExists : Outcome::Created, {}};
+    };
   }
-  auto runtimeState = previewUwfState({source.volumes, source.snapshot, source.policy}, system->systemDriveLetter().toStdString());
-  runtimeState.runtime.hormEnabled = runtimeMode == QLatin1String("horm-active") || runtimeMode == QLatin1String("horm-disable");
-  if (runtimeState.runtime.hormEnabled) runtimeState.runtime.romDisposition = 2;
-  if (runtimeMode == QLatin1String("rom-commit-pending")) runtimeState.runtime.romDisposition = 4;
-  if (runtimeMode == QLatin1String("horm-no-hiberfile")) runtimeState.runtime.hiberfileExists = false;
+  const auto system = ports.systemInformation;
+  auto runtimeState = previewUwfState(source, system->systemDriveLetter().toStdString());
+  for (const auto& entry : std::as_const(staging.entries)) {
+    const auto target = ports.traversal->resolveFileTarget(entry.path);
+    const simulation::FakeUwfBackend::FileAddress address{target.volumeId, target.relativePath.toStdString()};
+    if (entry.kind == app::FileStagingKind::Directory)
+      runtimeState.durable.directories.insert(address);
+    else
+      runtimeState.durable.files[address] = "staged file";
+  }
+  const auto systemVolume = compat::normalizeVolumeId(source.volumes.front().volumeName);
+  if (page == QLatin1String("overlay") && scenario != QLatin1String("empty")) seedPreviewOverlayFiles(runtimeState, systemVolume, docs);
+  if (page == QLatin1String("commit")) {
+    for (const auto path : {R"(\Test\one.txt)", R"(\Test\Branch\two.txt)"}) {
+      runtimeState.durable.files[{systemVolume, path}] = "original file";
+      runtimeState.overlay.files[{systemVolume, path}] = "edited file";
+    }
+    for (const auto path : {R"(\Test)", R"(\Test\Branch)"}) runtimeState.durable.directories.insert({systemVolume, path});
+  }
+  runtimeState.runtime.horm.enabled = runtimeMode == QLatin1String("horm-active") || runtimeMode == QLatin1String("horm-disable");
+  if (runtimeState.runtime.horm.enabled) runtimeState.runtime.horm.romDisposition = 2;
+  if (runtimeMode == QLatin1String("rom-commit-pending")) runtimeState.runtime.horm.romDisposition = 4;
+  if (runtimeMode == QLatin1String("horm-no-hiberfile")) runtimeState.runtime.horm.hiberfileExists = false;
   if (runtimeMode == QLatin1String("horm-unprotected"))
-    runtimeState.runtime.hormFixedVolumeSafety = uwf::simulation::FakeUwfBackend::SafetyObservation::Rejected;
-  if (runtimeMode == QLatin1String("horm-state-changed")) runtimeState.runtime.romDisposition = 3;
+    runtimeState.runtime.horm.fixedVolumeSafety = uwf::simulation::FakeUwfBackend::SafetyObservation::Rejected;
+  if (runtimeMode == QLatin1String("horm-state-changed")) runtimeState.runtime.horm.romDisposition = 3;
   if (runtimeMode == QLatin1String("swap-selected") || runtimeMode == QLatin1String("swap-pending")) {
     runtimeState.next.overlayType = 1;
     runtimeState.next.volumes.at(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeDName)).swapfileSize = 1;
   }
-  const auto seedPreviewSystem = [uwfSystem, runtimeMode, &source](uwf::simulation::FakeUwfBackend::State state) {
+  std::vector<app::OverlayHormBlockedVolume> blockedVolumes;
+  if (runtimeMode == QLatin1String("horm-unprotected")) {
+    blockedVolumes = {{QStringLiteral("66666666-7777-8888-9999-aaaaaaaaaaaa"), QStringLiteral("D:")},
+                      {QStringLiteral("22222222-3333-4444-5555-666666666666"), QStringLiteral("F:")},
+                      {QStringLiteral("aaaaaaaa-bbbb-cccc-dddd-111111111111"), {}},
+                      {QStringLiteral("bbbbbbbb-cccc-dddd-eeee-222222222222"), {}},
+                      {QStringLiteral("cccccccc-dddd-eeee-ffff-333333333333"), {}}};
+  }
+  const auto seedPreviewSystem = [&](uwf::simulation::FakeUwfBackend::State state) {
+    // The boot partition and the HORM fixture's hidden volumes are outside the drive picker.
+    state.runtime.host.physicalVolumes.emplace("dddddddd-eeee-ffff-aaaa-444444444444", compat::VolumeAdmission{true, true});
+    for (const auto& volume : blockedVolumes) state.runtime.host.physicalVolumes.emplace(volume.volumeId.toStdString(), compat::VolumeAdmission{true, true});
+    seedPreviewFiles(state, source.volumes);
+    seedPreviewRegistry(state);
     uwfSystem->seed(std::move(state));
-    auto facts = uwfSystem->state();
-    std::vector<std::string> targets;
-    for (const auto& [id, configured] : facts.next.volumes)
-      if (configured.present.value == true) targets.push_back(id);
-    // Include an additional partition identity outside the picker inventory.
-    targets.push_back("dddddddd-eeee-ffff-aaaa-444444444444");
-    if (runtimeMode == QLatin1String("horm-unprotected")) {
-      targets.insert(targets.end(), {"66666666-7777-8888-9999-aaaaaaaaaaaa", "22222222-3333-4444-5555-666666666666", "aaaaaaaa-bbbb-cccc-dddd-111111111111",
-                                     "bbbbbbbb-cccc-dddd-eeee-222222222222", "cccccccc-dddd-eeee-ffff-333333333333"});
-    }
-    std::ranges::sort(targets);
-    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-    facts.runtime.protectScope = compat::Fact<std::vector<std::string>>::known(std::move(targets));
-    uwfSystem->updateState(std::move(facts));
-    // Keep the core UI snapshot and provider facts in agreement through the
-    // production projection, including the system-volume GUID/protection.
-    source.snapshot.runtime = app::publishedUwfSnapshot(uwfSystem->state(), app::UwfCapability::Available, source.snapshot.elevated,
-                                                        {source.snapshot.runtime.currentConsumptionMb, source.snapshot.runtime.availableSpaceMb})
-                                  .runtime;
   };
   seedPreviewSystem(std::move(runtimeState));
-  // Replace all production maintenance observations with preview fixtures.
-  ports.maintenanceObservations = {};
-
+  if (page == QLatin1String("overlay") && scenario == QLatin1String("failure"))
+    uwfSystem->setCapability(compat::GetOverlayFiles{systemVolume}, {compat::Support::Unavailable, "Preview overlay diagnostics unavailable"});
   ports.maintenanceObservations.hibernationCapabilities = [uwfSystem, runtimeMode](const std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Preview power-capability observation canceled");
     return app::OverlayHibernationCapabilities{
-        runtimeMode != QLatin1String("horm-no-s4"), uwfSystem->snapshot().runtime.hiberfileExists,
+        runtimeMode != QLatin1String("horm-no-s4"), uwfSystem->snapshot().runtime.horm.hiberfileExists,
         runtimeMode == QLatin1String("horm-reduced-hiberfile") ? app::HibernationFileType::Reduced : app::HibernationFileType::Full};
   };
 
-  ports.maintenanceObservations.hormVolumeProtection = [uwfSystem](const std::stop_token stop) {
+  ports.maintenanceObservations.hormVolumeProtection = [uwfSystem, blockedVolumes](const std::stop_token stop) {
     if (stop.stop_requested()) throw std::runtime_error("Preview observation canceled");
-    const auto safety = uwfSystem->snapshot().runtime.hormFixedVolumeSafety;
+    const auto safety = uwfSystem->snapshot().runtime.horm.fixedVolumeSafety;
     if (safety == uwf::simulation::FakeUwfBackend::SafetyObservation::Unknown)
       throw std::runtime_error("The preview runtime volume observation is unavailable");
     const bool protectedVolumes = safety == uwf::simulation::FakeUwfBackend::SafetyObservation::Satisfied;
-    app::OverlayHormVolumeProtection result{protectedVolumes, {}, {}};
-    if (!protectedVolumes) {
-      // Runtime blockers are layout fixtures independent of the storage-picker inventory.
-      result.blockedVolumes = {{QStringLiteral("66666666-7777-8888-9999-aaaaaaaaaaaa"), QStringLiteral("D:")},
-                               {QStringLiteral("22222222-3333-4444-5555-666666666666"), QStringLiteral("F:")},
-                               {QStringLiteral("aaaaaaaa-bbbb-cccc-dddd-111111111111"), {}},
-                               {QStringLiteral("bbbbbbbb-cccc-dddd-eeee-222222222222"), {}},
-                               {QStringLiteral("cccccccc-dddd-eeee-ffff-333333333333"), {}}};
-    }
-    return result;
+    return app::OverlayHormVolumeProtection{protectedVolumes, blockedVolumes, {}};
   };
   if (runtimeMode == QLatin1String("rom-state-unknown"))
     uwfSystem->setCapability(compat::GetBoolean{compat::BooleanProperty::OverlayCommit}, {compat::Support::Unavailable, "Fixture read failure"});
@@ -336,22 +372,65 @@ int main(int argc, char** argv) {
     uwfSystem->setCapability(compat::GetBoolean{compat::BooleanProperty::HormEnabled}, {compat::Support::Unavailable, "Fixture read failure"});
   if (runtimeMode == QLatin1String("horm-unavailable"))
     uwfSystem->setCapability(compat::SetBoolean{compat::BooleanProperty::HormEnabled, true}, {compat::Support::Unsupported, "Fixture unsupported"});
-  source.backend = uwfSystem;
-  source.hormObservationUnavailable = runtimeMode == QLatin1String("horm-unknown") || runtimeMode == QLatin1String("mode-unknown");
-  auto services = composition::mainWindowServices(uwfSystem, source, stagingOwner, ports, serviceOwner, &agent);
-  services.viewModelFactory = composition::createViewModelFactory(uwfSystem, ports);
+  std::stop_source previewShutdown;
+  const auto capability = source.snapshot.uwfAvailable ? app::UwfCapability::Available : app::UwfCapability::Unavailable;
+  if (capability == app::UwfCapability::Unavailable)
+    uwfSystem->setCapability(compat::GetBoolean{compat::BooleanProperty::FilterEnabled},
+                             {compat::Support::Unsupported, source.snapshot.unavailableReason});
+  const auto publishedUwf = simulation::makeSimulatedUwf(uwfSystem);
+  const auto projectRuntime = [&] {
+    source.snapshot.runtime = app::publishedUwfSnapshot(publishedUwf->state(), capability, source.snapshot.elevated,
+                                                        {source.snapshot.runtime.currentConsumptionMb, source.snapshot.runtime.availableSpaceMb})
+                                  .runtime;
+  };
+  projectRuntime();
+  const auto stateSource = app::uwfApplicationStateSource(publishedUwf, ports.volumes, source.snapshot.elevated);
+  auto services = composition::mainWindowServices(
+      {.system = publishedUwf,
+       .state = stateSource.get(),
+       .staging = stagingOwner,
+       .ports = ports,
+       .enhancedMode = serviceOwner,
+       .agentFactory = [&agent]() -> std::shared_ptr<app::EnhancedModeAgentConnection> {
+         return std::shared_ptr<app::EnhancedModeAgentConnection>(&agent, [](app::EnhancedModeAgentConnection*) {});
+       }});
   const auto factory = services.viewModelFactory;
-  ui::MainWindow window(std::move(services), {.uwfCapability = app::UwfCapability::Available,
-                                              .compatibilityMode = state == QLatin1String("compatibility"),
-                                              .hubVisible = docs && page == QLatin1String("overview")});
-  uwf::simulation::FileDialogStub fileDialogs;
-  PreviewEnhancedActions enhanced;
-  enhanced.current.agentState = app::EnhancedModeAgentState::Connected;
-  const auto registry = std::make_shared<PreviewRegistryBrowser>();
+  std::unique_ptr<presentation::MainWindowViewModel> importWorkspace;
+  std::unique_ptr<ui::MainWindow> window;
+  const bool power = page == QStringLiteral("shutdown") || page == QStringLiteral("restart");
+  const bool standalonePage = maintenancePage || power || page == QLatin1String("horm-usage") || page == QLatin1String("overlay-advanced") ||
+                              page == QLatin1String("picker") || page == QLatin1String("enhanced") || page == QLatin1String("registry") ||
+                              page == QLatin1String("review") || page == QLatin1String("hub") || page == QLatin1String("system") ||
+                              page == QLatin1String("logs") || page == QLatin1String("commit") || page == QLatin1String("dialogs");
+  if (importPage) {
+    importWorkspace = services.workflows->mainWindow(factory, system->totalRamMb(), system->systemDriveLetter(), nullptr);
+  } else if (mainPage || aboutPage || page == QLatin1String("overlay") || !standalonePage) {
+    window = std::make_unique<ui::MainWindow>(std::move(services),
+        ui::MainWindowStartup{.compatibilityMode = state == QLatin1String("compatibility"),
+                              .hubVisible = docs && page == QLatin1String("overview")});
+  }
+  auto& fileDialogs = *ports.fileDialogs;
+  std::shared_ptr<app::EnhancedModeManager> previewEnhanced;
   std::unique_ptr<QMenu> menu;
   std::unique_ptr<QDialog> panel;
   std::shared_ptr<presentation::ApplyPlanViewModel> reviewModel;
   std::unique_ptr<QWidget> component;
+  // Destroy preview UI objects and drain background workers before tearing down
+  // preview services, ports, and the simulated UWF backend.
+  const auto drainWorkers = qScopeGuard([&] {
+    previewShutdown.request_stop();
+    component.reset();
+    menu.reset();
+    panel.reset();
+    reviewModel.reset();
+    previewEnhanced.reset();
+    window.reset();
+    importWorkspace.reset();
+    if (auto* pool = QThreadPool::globalInstance()) {
+      pool->clear();
+      pool->waitForDone();
+    }
+  });
   if (maintenancePage) {
     const auto maintenance = factory->overlayMaintenance();
     maintenance->setInteractionContext(source.snapshot.elevated, false);
@@ -364,17 +443,17 @@ int main(int argc, char** argv) {
       panel = std::make_unique<ui::HormDialog>(maintenance);
     else {
       auto editor = std::make_shared<app::OverlayPolicyEditor>();
-      editor->reset(source.policy, source.snapshot);
+      editor->reset(source.overlayPolicy, source.snapshot);
       auto advanced = std::make_shared<presentation::OverlayAdvancedViewModel>(std::move(editor));
       auto dialog = std::make_unique<ui::OverlayAdvancedDialog>(std::move(advanced), maintenance);
-      dialog->findChild<QTabWidget*>(QStringLiteral("overlayAdvancedTabs"))->setCurrentIndex(1);
+      if (auto* tabs = dialog->findChild<QTabWidget*>(QStringLiteral("overlayAdvancedTabs"))) tabs->setCurrentIndex(1);
       panel = std::move(dialog);
     }
   } else if (page == QLatin1String("horm-usage")) {
     panel = std::make_unique<ui::HormUsageDialog>();
   } else if (page == QLatin1String("overlay-advanced")) {
     auto editor = std::make_shared<app::OverlayPolicyEditor>();
-    editor->reset(source.policy, source.snapshot);
+    editor->reset(source.overlayPolicy, source.snapshot);
     if (scenario == QLatin1String("conflict-type")) editor->setOverlayChanges({.type = core::OverlayType::RAM});
     if (scenario == QLatin1String("conflict-reset")) {
       editor->importChanges({.persistent = false, .reset = app::PersistentReset::Clear});
@@ -406,15 +485,13 @@ int main(int argc, char** argv) {
   std::unique_ptr<ui::TrayController> trayPreview;
   QMenu* productionTrayMenu = nullptr;
   if (page == QLatin1String("picker")) {
-    auto browser = std::make_shared<PreviewFileBrowser>();
-    browser->scenario = scenario;
     using Mode = presentation::FilePickerViewModel::Mode;
     const auto mode = scenario == QLatin1String("folder")     ? Mode::Directory
                       : scenario == QLatin1String("mixed")    ? Mode::Mixed
                       : scenario == QLatin1String("save")     ? Mode::SaveFile
                       : scenario == QLatin1String("multiple") ? Mode::OpenFiles
                                                               : Mode::OpenFile;
-    auto model = std::make_shared<presentation::FilePickerViewModel>(mode, browser);
+    auto model = std::make_shared<presentation::FilePickerViewModel>(mode, ports.files);
     const auto scope = value(QStringLiteral("--scope"));
     if (!scope.isEmpty()) model->setAllowedRoots({scope});
     model->setFilters(ui::I18n::tr("Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)"));
@@ -427,18 +504,20 @@ int main(int argc, char** argv) {
                  (mode == Mode::SaveFile ? QStringLiteral("/uwfmgr-commands.txt") : QString{}));
   }
   if (page == QStringLiteral("enhanced")) {
-    enhanced.current.agentState = app::EnhancedModeAgentState::Connected;
-    if (scenario == QLatin1String("disabled")) enhanced.current = {};
+    serviceOwner->current = uwf::simulation::application::completeEnhancedModeStatus();
+    if (scenario == QLatin1String("disabled")) serviceOwner->current = {};
     if (scenario == QLatin1String("stopped")) {
-      enhanced.current.state = app::EnhancedModeState::Stopped;
-      enhanced.current.running = false;
+      serviceOwner->current.state = app::EnhancedModeState::Stopped;
+      serviceOwner->current.service->runtime.running = false;
     }
     if (scenario == QLatin1String("repair")) {
-      enhanced.current.state = app::EnhancedModeState::RepairRequired;
-      enhanced.current.executableMatches = false;
+      serviceOwner->current.state = app::EnhancedModeState::RepairRequired;
+      serviceOwner->current.service->config.executableMatches = false;
     }
-    enhanced.unavailable = scenario == QLatin1String("error");
-    auto model = factory->enhancedMode(enhanced);
+    if (scenario == QLatin1String("error")) serviceOwner->queryFailure = QStringLiteral("Service status: access denied (0x80070005)");
+    previewEnhanced = std::make_shared<app::EnhancedModeManager>(serviceOwner, app::uwfMaintenanceRepository(publishedUwf));
+    previewEnhanced->setAgentState(app::EnhancedModeAgentState::Connected);
+    auto model = factory->enhancedMode(previewEnhanced);
     if (scenario.startsWith(QLatin1String("automatic-"))) {
       const auto kind = scenario.mid(10);
       const auto summary = previewAutomaticCommitSummary(kind == QLatin1String("mixed")           ? QStringLiteral("mixed-retained")
@@ -453,7 +532,8 @@ int main(int argc, char** argv) {
     panel = std::make_unique<ui::EnhancedModeDialog>(std::move(model));
   }
   if (page == QStringLiteral("registry")) {
-    registry->failure = scenario == QLatin1String("error");
+    auto registry = ports.registry;
+    if (scenario == QLatin1String("error")) registry = std::make_shared<PreviewRegistryBrowser>(uwfSystem, true);
     const auto mode = scenario != QLatin1String("value") && scenario != QLatin1String("delete") ? ui::RegistryPickerDialog::Mode::Exclusion
                       : scenario == QLatin1String("delete")                                     ? ui::RegistryPickerDialog::Mode::DeleteValue
                                                                                                 : ui::RegistryPickerDialog::Mode::CommitValue;
@@ -476,14 +556,17 @@ int main(int argc, char** argv) {
     if (nativeMaintenance) {
       source.snapshot.current.filter.enabled = source.snapshot.next.filter.enabled = !storageChange;
       source.snapshot.current.overlay.type = source.snapshot.next.overlay.type = core::OverlayType::RAM;
-      source.policy = uwf::simulation::application::diskPersistentPolicy();
-      source.policy.current.filterEnabled.value = source.policy.next.filterEnabled.value = !storageChange;
-      source.policy.current.overlayType.value = source.policy.next.overlayType.value = 0;
-      source.policy.current.flags.value = source.policy.next.flags.value = app::OverlayFlags{storageChange ? 0U : 4U};
+      source.overlayPolicy = uwf::simulation::application::diskPersistentPolicy();
+      source.overlayPolicy.current.filterEnabled.setValue(!storageChange);
+      source.overlayPolicy.next.filterEnabled.setValue(!storageChange);
+      source.overlayPolicy.current.overlayType.setValue(0);
+      source.overlayPolicy.next.overlayType.setValue(0);
+      source.overlayPolicy.current.flags.setValue(app::OverlayFlags{storageChange ? 0U : compat::flags::readOnlyMedia});
+      source.overlayPolicy.next.flags.setValue(app::OverlayFlags{storageChange ? 0U : compat::flags::readOnlyMedia});
       source.snapshot.runtime.hormEnabled = hormDisable;
       source.snapshot.runtime.fullCommit = false;
       source.snapshot.runtime.romDisposition = hormDisable ? 2U : 0U;
-      source.snapshot.runtime.currentOverlayFlags = storageChange ? 0U : 4U;
+      source.snapshot.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(storageChange ? 0U : compat::flags::readOnlyMedia);
       source.snapshot.runtime.systemVolumeProtected = true;
     } else {
       source.snapshot.current.filter.enabled = source.snapshot.next.filter.enabled = false;
@@ -491,11 +574,11 @@ int main(int argc, char** argv) {
     if (resetReview) {
       source.snapshot.current.filter.enabled = source.snapshot.next.filter.enabled = true;
       source.snapshot.current.overlay.type = source.snapshot.next.overlay.type = core::OverlayType::Disk;
-      source.policy = uwf::simulation::application::diskPersistentPolicy();
-      source.policy.resetPersistentState.value = resetClear ? 0 : 1;
+      source.overlayPolicy = uwf::simulation::application::diskPersistentPolicy();
+      source.overlayPolicy.resetPersistentState.setValue(resetClear ? 0 : 1);
       source.snapshot.runtime.hormEnabled = source.snapshot.runtime.fullCommit = false;
       source.snapshot.runtime.romDisposition = 0;
-      source.snapshot.runtime.currentOverlayFlags = source.policy.current.flags.value->raw;
+      source.snapshot.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(source.overlayPolicy.current.flags.observedValue()->raw);
       source.snapshot.runtime.systemVolumeProtected = true;
     }
     source.snapshot.current.overlay.maximumSizeMb = source.snapshot.next.overlay.maximumSizeMb = 2048;
@@ -528,56 +611,52 @@ int main(int argc, char** argv) {
                      : scenario == QLatin1String("staging-partial") ? QList<app::FileStagingEntry>{entries.back()}
                                                                     : QList<app::FileStagingEntry>{});
     }
+    if (scenario == QLatin1String("apply-long")) {
+      draft = std::make_shared<app::FileStagingDraft>(std::make_shared<SlowPreviewStagingStore>(stagingOwner, previewShutdown.get_token()));
+      static_cast<void>(draft->load());
+      draft->replace({{app::FileStagingKind::File, QStringLiteral("C:\\ProgramData\\DeviceAgent\\state.json")}});
+    }
     reviewTimer.start();
     app::ConfigurationChanges all{changes, {}};
     if (resetReview) all.overlayPolicy.reset = resetClear ? app::PersistentReset::Clear : app::PersistentReset::Preserve;
-    std::optional<app::OverlayMaintenanceSnapshot> maintenanceFacts;
     if (nativeMaintenance) {
       if (hormDisable || hormEnable) all.maintenance.hormEnabled = hormEnable;
       if (fullCommit) all.maintenance.fullCommit = true;
       if (storageChange) all.maintenance.storageVolume = QString::fromLatin1(uwf::simulation::application::fixtureVolumeDName);
-      maintenanceFacts.emplace();
-      maintenanceFacts->filterEnabled = source.snapshot.current.filter.enabled;
-      maintenanceFacts->hormEnabled = hormDisable;
-      maintenanceFacts->overlayCommit = false;
-      maintenanceFacts->systemVolumeProtected = source.snapshot.runtime.systemVolumeProtected;
-      maintenanceFacts->currentFlags = maintenanceFacts->nextFlags = app::OverlayFlags{storageChange ? 0U : 4U};
-      maintenanceFacts->currentOverlayType = maintenanceFacts->nextOverlayType = 0;
-      maintenanceFacts->maximumOverlaySize = 2048;
-      maintenanceFacts->romDisposition = hormDisable ? 2U : 0U;
-      maintenanceFacts->hibernationAvailable = true;
-      maintenanceFacts->allVolumesProtected = std::ranges::all_of(source.snapshot.current.volumes, [](const auto& volume) { return volume.isProtected; });
-      maintenanceFacts->volumesReadable = true;
-      maintenanceFacts->hormCapability.support = maintenanceFacts->fullCommitCapability.support = maintenanceFacts->swapCapability.support =
-          app::OverlayMaintenanceSupport::Supported;
-      maintenanceFacts->volumes.push_back(
-          {QString::fromLatin1(uwf::simulation::application::fixtureVolumeDName), QStringLiteral("D:"), {}, 608ULL << 30, true, {}, {}});
     }
     if (scenario.startsWith(QLatin1String("bulk-"))) {
       all.maintenance.allVolumesProtected = scenario == QLatin1String("bulk-protect");
       source.snapshot.next.volumes.push_back({"Volume{aaaaaaaa-bbbb-cccc-dddd-111111111111}", {}, true, core::VolumeBinding::VolumeId});
-      maintenanceFacts.emplace();
-      maintenanceFacts->systemVolumeProtected = source.snapshot.runtime.systemVolumeProtected;
-      maintenanceFacts->protectAllCapability.support = maintenanceFacts->unprotectAllCapability.support = app::OverlayMaintenanceSupport::Supported;
-      maintenanceFacts->unprotectScopeConfirmed = true;
-      for (const auto& volume : source.snapshot.next.volumes) maintenanceFacts->unprotectTargetVolumes.push_back(QString::fromStdString(volume.volumeName));
     }
     if (scenario.startsWith(QLatin1String("overlay-"))) {
       all.overlayPolicy.passthrough = false;
       if (scenario == QLatin1String("overlay-clear")) all.overlayPolicy.reset = app::PersistentReset::Clear;
       if (scenario == QLatin1String("overlay-cancel")) {
-        source.policy.resetPersistentState.value = 1;
+        source.overlayPolicy.resetPersistentState.setValue(1);
         all.overlayPolicy.reset = app::PersistentReset::Preserve;
       }
     }
-    seedPreviewSystem(previewUwfState({source.volumes, source.snapshot, source.policy}, system->systemDriveLetter().toStdString()));
-    auto model = factory->applyPlan(all, source.snapshot, source.policy, std::move(draft), std::move(maintenanceFacts));
-    if (applyProgress) {
-      auto actions = std::make_shared<PreviewApplyActions>();
-      actions->workerDelayMs = scenario == QLatin1String("apply-long") ? 5000 : 0;
-      actions->fail = scenario == QLatin1String("apply-failure");
-      model = std::make_shared<presentation::ApplyPlanViewModel>(changes, source.snapshot, std::move(actions));
+    seedPreviewSystem(previewUwfState(source, system->systemDriveLetter().toStdString()));
+    (void)publishedUwf->refreshState();
+    projectRuntime();
+    if (scenario == QLatin1String("apply-failure"))
+      uwfSystem->inject({.request = compat::SetNumber{compat::NumberProperty::MaximumOverlaySize, 4096}, .operation = {}, .message = "Preview provider failure"});
+    std::optional<app::OverlayMaintenanceSnapshot> maintenanceFacts;
+    if (!all.maintenance.empty()) {
+      const auto maintenance = factory->overlayMaintenance();
+      QEventLoop observation;
+      QObject::connect(maintenance.get(), &presentation::OverlayMaintenanceViewModel::refreshFinished, &observation, &QEventLoop::quit);
+      maintenance->refresh();
+      if (maintenance->busy()) observation.exec();
+      if (maintenance->hasSnapshot()) maintenanceFacts = maintenance->snapshot();
     }
+    auto plan = app::reviewApplicationConfiguration(
+        {.changes = std::move(all),
+         .snapshot = source.snapshot,
+         .policy = source.overlayPolicy,
+         .staging = draft ? std::optional{draft->reviewSnapshot()} : std::nullopt,
+         .maintenanceSnapshot = std::move(maintenanceFacts)});
+    auto model = factory->applyPlan(std::move(plan), std::move(draft));
     reviewTimings.insert(QStringLiteral("modelMs"), static_cast<double>(reviewTimer.nsecsElapsed()) / 1000000.0);
     reviewTimer.restart();
     reviewModel = model;
@@ -588,11 +667,7 @@ int main(int argc, char** argv) {
     const int percent = scenario == QLatin1String("critical") ? 94 : scenario == QLatin1String("warning") ? 78 : 25;
     const auto used = static_cast<uint32_t>(4096 * percent / 100);
     const app::OverlayUsageEnabled usage({4096U - used, used}, {core::OverlayType::RAM, 4096, 3072, 3800});
-    component = host::overlayComponent(value(QStringLiteral("--component")), usage);
-    auto context = std::make_unique<ui::OverlayContextMenu>();
-    context->setOperationAvailability(true, true);
-    context->setRestorePositionAvailable(scenario == QLatin1String("floating"));
-    context->setHubState(true, true);
+    component = host::overlayComponent(value(QStringLiteral("--component")), usage, ports.taskbarHubSupported);
     if (scenario != QLatin1String("floating") && scenario != QLatin1String("taskbar")) {
       trayPreview = std::make_unique<ui::TrayController>(&trayOwner);
       trayPreview->applyUsageState(usage);
@@ -600,120 +675,90 @@ int main(int argc, char** argv) {
       trayPreview->setOperationAvailability(true, true);
       productionTrayMenu = trayOwner.findChild<ui::OverlayContextMenu*>();
     }
-    menu = std::move(context);
+    if (!component && !productionTrayMenu) {
+      auto context = std::make_unique<ui::OverlayContextMenu>();
+      context->setOperationAvailability(true, true);
+      context->setRestorePositionAvailable(scenario == QLatin1String("floating"));
+      context->setHubState(true, true);
+      menu = std::move(context);
+    }
   }
-  if (page == QStringLiteral("import")) {
-    auto model = factory->importCommands();
-    if (scenario != QLatin1String("empty"))
-      model->setText(
-          QStringLiteral("uwfmgr filter enable\nuwfmgr overlay set-type RAM\nuwfmgr overlay set-size 4096\nuwfmgr volume protect C:\n"
-                         "uwfmgr file add-exclusion \"C:\\ProgramData\\MyApp\"\nuwfmgr registry add-exclusion HKLM\\SOFTWARE\\MyApp"));
-    if (scenario == QLatin1String("multiline")) {
+  if (importPage) {
+    QEventLoop initialRead;
+    QObject::connect(importWorkspace.get(), &presentation::MainWindowViewModel::stateCommitted, &initialRead, &QEventLoop::quit);
+    QObject::connect(importWorkspace.get(), &presentation::MainWindowViewModel::refreshFailed, &initialRead, &QEventLoop::quit);
+    importWorkspace->refresh();
+    if (importWorkspace->refreshing()) initialRead.exec();
+    const auto model = importWorkspace->importModel();
+    if (!model) {
+      qWarning("The current preview state does not allow configuration imports.");
+      return 4;
+    }
+    QString initialText;
+    if (scenario == QLatin1String("report")) {
+      initialText = QStringLiteral("uwfmgr filter disable\nuwfmgr volume protect D:\nuwfmgr filter disable\n"
+                                   "uwfmgr overlay get-consumption\nuwfmgr overlay set-size bad");
+    } else if (scenario == QLatin1String("multiline")) {
       QStringList lines;
       for (int line = 1; line <= 24; ++line) lines.append(line % 4 == 0 ? QString{} : QStringLiteral("line %1  ·  中文输入与 English 123").arg(line));
-      model->setText(lines.join(u'\n'));
+      initialText = lines.join(u'\n');
+    } else if (scenario != QLatin1String("empty")) {
+      initialText = QStringLiteral("uwfmgr filter enable\nuwfmgr overlay set-type RAM\nuwfmgr overlay set-size 4096\nuwfmgr volume protect C:\n"
+                                   "uwfmgr file add-exclusion \"C:\\ProgramData\\MyApp\"\nuwfmgr registry add-exclusion HKLM\\SOFTWARE\\MyApp");
     }
-    panel = std::make_unique<ui::ImportDialog>(model, fileDialogs);
+    auto dialog = std::make_unique<ui::ImportDialog>(model, fileDialogs);
+    if (!initialText.isEmpty())
+      if (auto* editor = dialog->findChild<QTextEdit*>(QStringLiteral("importTextEdit"))) editor->setPlainText(initialText);
+    QObject::connect(dialog.get(), &QDialog::accepted, importWorkspace.get(), [owner = importWorkspace.get(), importer = dialog.get()] {
+      if (importer->reviewRequested()) owner->requestReview();
+    });
+    QObject::connect(importWorkspace.get(), &presentation::MainWindowViewModel::reviewPrepared, dialog.get(),
+                     [&](std::shared_ptr<presentation::ApplyPlanViewModel> plan) {
+                       ui::ApplyPlanDialog review(std::move(plan), fileDialogs);
+                       QObject::connect(&review, &ui::ApplyPlanDialog::safeRestartRequested, importWorkspace.get(), &presentation::MainWindowViewModel::safeRestart);
+                       QObject::connect(&review, &ui::ApplyPlanDialog::directRestartRequested, importWorkspace.get(), &presentation::MainWindowViewModel::directRestart);
+                       review.exec();
+                     });
+    QObject::connect(importWorkspace.get(), &presentation::MainWindowViewModel::reviewFailed, dialog.get(),
+                     [owner = dialog.get()](const QString& reason) { ui::dialogs::warning(owner, ui::I18n::tr("Review and apply"), reason); });
+    panel = std::move(dialog);
     if (scenario == QLatin1String("report")) {
-      model->setApplier([](const QList<app::UwfmgrCommand>& commands) {
-        QList<app::ImportResult> results;
-        for (int index = 0; index < commands.size(); ++index) {
-          const auto& command = commands[index];
-          app::ImportResult result;
-          result.lineNo = command.sourceLineNo;
-          result.lineText = QString::fromStdString(command.rawLine);
-          result.status = index == 2   ? app::ImportResult::Status::Duplicate
-                          : index == 3 ? app::ImportResult::Status::Unsupported
-                          : index == 4 ? app::ImportResult::Status::Failed
-                                       : app::ImportResult::Status::Success;
-          result.detail = index == 2   ? QStringLiteral("已在待应用变更中")
-                          : index == 3 ? QStringLiteral("查询命令无需导入")
-                          : index == 4 ? QStringLiteral("参数无效：请输入可用的覆盖层大小")
-                                       : QStringLiteral("已加入待应用变更");
-          results.append(result);
-        }
-        return results;
-      });
-      model->setText(
-          QStringLiteral("uwfmgr filter enable\nuwfmgr volume protect C:\nuwfmgr filter enable\nuwfmgr overlay get-consumption\nuwfmgr overlay set-size bad"));
-      model->importText();
+      if (model->preparing())
+        QObject::connect(
+            model.get(), &presentation::ImportViewModel::availabilityChanged, model.get(), [model, initialText] { model->importText(initialText); },
+            Qt::SingleShotConnection);
+      else
+        model->importText(initialText);
     }
   }
   const auto diagnosticDocument = [&] {
-    app::DiagnosticReportData report;
-    report.context = app::DiagnosticReportService::capture(app::UwfCapability::Available, &source.snapshot, &enhanced.current, false);
-    report.context.uwf.protectedVolumes = {QStringLiteral("C: · NTFS")};
-    report.system.windows = system->windowsVersion();
-    report.system.architecture = QStringLiteral("x64");
-    report.processArchitecture = QStringLiteral("x64");
-    report.version = QStringLiteral("1.0.19");
-    report.qtRuntime = QStringLiteral("6.12.0");
-    report.qtBuild = report.qtRuntime;
+    auto enhancedStatus = uwf::simulation::application::completeEnhancedModeStatus();
+    enhancedStatus.agentState = app::EnhancedModeAgentState::Connected;
+    auto context = app::DiagnosticReportService::capture({.capability = capability, .snapshot = &source.snapshot, .enhancedMode = &enhancedStatus});
+    if (context.uwf.snapshot) context.uwf.snapshot->protectedVolumes = {QStringLiteral("C: · NTFS")};
+    auto report = app::DiagnosticReportService(*system).collect(context);
     if (scenario == QLatin1String("failure")) report.system.windowsError = QStringLiteral("Partial inventory failure");
-    return presentation::DiagnosticReportViewModel(report, scenario == QLatin1String("failure") ? 0 : 65536);
+    return presentation::DiagnosticReportViewModel(report, scenario == QLatin1String("failure") ? 0 : system->totalRamMb());
   };
-  if (page == QStringLiteral("about")) {
-    auto about = std::make_unique<ui::AboutDialog>(diagnosticDocument);
-    const auto exportPath = value(QStringLiteral("--export-path"), QStringLiteral("C:/Program Files/UWF Manager/Service/UWF.ini"));
-    const auto exportError = value(QStringLiteral("--export-error"), QStringLiteral("Access denied (0x00000005)."));
-    about->setConfigurationExporter([scenario, exportPath, exportError] {
-      using Outcome = app::TextFileCreationResult::Outcome;
-      const auto outcome = scenario == QLatin1String("about-exists")    ? Outcome::AlreadyExists
-                           : scenario == QLatin1String("about-failure") ? Outcome::Failed
-                                                                        : Outcome::Created;
-      return presentation::UserConfigExportViewModel::Result{outcome, exportPath, outcome == Outcome::Failed ? exportError : QString{}};
-    });
-    panel = std::move(about);
-  }
   if (page == QStringLiteral("system")) panel = std::make_unique<ui::SystemInformationDialog>(diagnosticDocument());
   if (page == QStringLiteral("logs"))
     panel = std::make_unique<ui::LogViewerDialog>(std::make_shared<presentation::LogViewModel>(std::make_shared<PreviewLogSource>(scenario)));
   if (page == QStringLiteral("overlay")) {
-    auto model = std::make_shared<presentation::OverlayFilesViewModel>(
-        QStringLiteral("C:"), QStringLiteral("11111111-2222-3333-4444-555555555555"),
-        std::make_shared<app::OverlayFilesQueryManager>([scenario, docs](const QString&, std::stop_token) -> QVector<app::OverlayFileEntry> {
-          if (scenario == QLatin1String("failure"))
-            throw app::OperationError(std::make_error_code(std::errc::no_such_device), "read overlay files\n0x80010105\npreview provider failure");
-          if (scenario == QLatin1String("empty")) return {};
-          return {{QStringLiteral("\\ProgramData\\MyApp\\settings.json"), {}, false, false, 2048},
-                  {QStringLiteral("\\Users\\User\\AppData\\Roaming\\Code\\User\\settings.json"), {}, false, false, 4096},
-                  {docs ? QStringLiteral("\\Users\\User\\Documents\\Reports\\monthly-report.docx") : QStringLiteral("\\Users\\User\\Documents\\工作记录.docx"),
-                   {},
-                   false,
-                   false,
-                   285184},
-                  {QStringLiteral("\\ProgramData\\MyApp\\Data"), {}, true, false, 0},
-                  {QStringLiteral("\\$Mft"), {}, false, true, 25165824},
-                  {QStringLiteral("\\Windows\\Temp\\session.log"), {}, false, false, 16384}};
-        }),
-        [](const QString&, const QString&) { return app::TextFileWriteResult{}; });
-    const bool writable = source.snapshot.uwfAvailable && source.snapshot.elevated && source.snapshot.current.filter.enabled;
-    model->setCommitAvailability(
-        writable, !source.snapshot.uwfAvailable ? ui::I18n::tr("UWF is currently unavailable")
-                  : !source.snapshot.elevated   ? ui::I18n::tr("Read-only")
-                  : !source.snapshot.current.filter.enabled
-                      ? ui::I18n::tr("The UWF filter is currently disabled; no overlay changes have been accumulated, so there is nothing to commit.")
-                      : QString{});
-    panel = std::make_unique<ui::OverlayFilesDialog>(std::move(model), fileDialogs);
-    auto* overlay = static_cast<ui::OverlayFilesDialog*>(panel.get());
-    QObject::connect(overlay, &ui::OverlayFilesDialog::commitFileRequested, overlay, [uwfSystem, overlay, ports](const QString& path) {
-      app::CommitWorkflow workflow(app::uwfMaintenanceRepository(uwfSystem), ui::commitInteraction(overlay, {}, *ports.fileDialogs), ports.traversal);
-      workflow.commitFilePath(path);
-    });
+    window->startInTray();
+    panel = window->createOverlayFilesDialog(source.volumes.front());
   }
   QWidget* root = component            ? component.get()
                   : productionTrayMenu ? productionTrayMenu
                   : menu               ? static_cast<QWidget*>(menu.get())
                   : panel              ? static_cast<QWidget*>(panel.get())
-                                       : &window;
-  if (arguments.contains(QStringLiteral("--solid"))) root->setProperty("systemBackdropForceSolid", true);
-  const bool power = page == QStringLiteral("shutdown") || page == QStringLiteral("restart");
-  const bool aboutFeedback = page == QLatin1String("about") && (scenario == QLatin1String("about-save") || scenario == QLatin1String("about-exists") ||
+                                       : window.get();
+  if (root && arguments.contains(QStringLiteral("--solid"))) ui::setSystemBackdropForceSolid(root, true);
+  const bool aboutFeedback = aboutPage && (scenario == QLatin1String("about-save") || scenario == QLatin1String("about-exists") ||
                                                                 scenario == QLatin1String("about-failure"));
-  const bool blocking = power || page == QStringLiteral("commit") || page == QStringLiteral("dialogs");
+  const bool blocking = aboutPage || power || page == QStringLiteral("commit") || page == QStringLiteral("dialogs");
   reviewTimer.start();
-  if (!blocking) root->show();
-  if (!reviewTimings.isEmpty()) {
+  if (!blocking && root) root->show();
+  if (!output.isEmpty() && !reviewTimings.isEmpty()) {
     reviewTimings.insert(QStringLiteral("showMs"), static_cast<double>(reviewTimer.nsecsElapsed()) / 1000000.0);
     QTimer::singleShot(0, &application, [&] {
       reviewTimings.insert(QStringLiteral("firstEventLoopMs"), static_cast<double>(reviewTimer.nsecsElapsed()) / 1000000.0);
@@ -722,21 +767,22 @@ int main(int argc, char** argv) {
     });
   }
   const auto size = value(QStringLiteral("--size"), QStringLiteral("1200x798")).split(u'x');
-  if (mainPage && size.size() == 2) window.resize(size[0].toInt(), size[1].toInt());
-  if (panel && arguments.contains(QStringLiteral("--size")) && size.size() == 2) root->resize(size[0].toInt(), size[1].toInt());
+  if (root && mainPage && size.size() == 2) root->resize(size[0].toInt(), size[1].toInt());
+  if (root && panel && arguments.contains(QStringLiteral("--size")) && size.size() == 2) root->resize(size[0].toInt(), size[1].toInt());
   const auto tab = value(QStringLiteral("--tab"));
   const auto selectBusinessTab = [&] {
-    if (tab.isEmpty()) return;
-    for (auto groups = window.findChildren<QTabWidget*>(QStringLiteral("innerTabs")); auto* tabs : std::as_const(groups))
-      if (tabs->isVisibleTo(&window)) tabs->setCurrentIndex(tab == QStringLiteral("registry") ? 1 : tab == QStringLiteral("staging") ? 2 : 0);
+    if (!root || !mainPage || tab.isEmpty()) return;
+    for (auto groups = root->findChildren<QTabWidget*>(QStringLiteral("innerTabs")); auto* tabs : std::as_const(groups))
+      if (tabs->isVisibleTo(root)) tabs->setCurrentIndex(tab == QStringLiteral("registry") ? 1 : tab == QStringLiteral("staging") ? 2 : 0);
   };
   selectBusinessTab();
   const auto stagingTabEvidence = [&] {
     QJsonObject evidence;
-    for (auto groups = window.findChildren<QTabWidget*>(QStringLiteral("innerTabs")); auto* tabs : std::as_const(groups)) {
-      if (!tabs->isVisibleTo(&window) || tabs->count() < 3) continue;
+    if (!root) return evidence;
+    for (auto groups = root->findChildren<QTabWidget*>(QStringLiteral("innerTabs")); auto* tabs : std::as_const(groups)) {
+      if (!tabs->isVisibleTo(root) || tabs->count() < 3) continue;
       evidence.insert(QStringLiteral("tooltip"), tabs->tabToolTip(2));
-      evidence.insert(QStringLiteral("indicator"), tabs->tabBar()->property("designTabIndicators").toMap().value(QStringLiteral("2")).toString());
+      evidence.insert(QStringLiteral("indicator"), ui::tabDecoration(tabs->tabBar(), 2).indicatorIcon);
       evidence.insert(QStringLiteral("currentIndex"), tabs->currentIndex());
       break;
     }
@@ -751,26 +797,31 @@ int main(int argc, char** argv) {
       restored.current.overlayFlags = restored.next.overlayFlags = 0;
       restored.current.overlayType = restored.next.overlayType = 0;
       seedPreviewSystem(std::move(restored));
-      window.refresh();
+      window->refresh();
       stagingRecoveryEvidence.insert(QStringLiteral("refreshRequested"), true);
     });
   bool captureComplete = false;
   int captureResult = interactive ? 0 : 1;
-  if (!power && blocking)
+  if (aboutPage)
+    QTimer::singleShot(0, window.get(), [&] {
+      window->showAbout();
+      application.exit(captureResult);
+    });
+  if (!aboutPage && !power && blocking)
     QTimer::singleShot(0, &application, [&] {
       if (page == QLatin1String("dialogs")) {
         if (scenario == QLatin1String("confirm"))
           ui::dialogs::confirm(nullptr, ui::I18n::tr("Discard pending changes?"),
                                ui::I18n::tr("There are pending changes that have not been applied. Continue and discard them?"));
         else
-          ui::dialogs::warning(nullptr, ui::I18n::tr("Unable to complete the operation"), ui::I18n::tr("Access denied. Check permissions and try again."));
+          ui::dialogs::warning(nullptr, ui::I18n::tr("The operation could not be completed"), ui::I18n::tr("Access denied. Check permissions and try again."));
       } else if (scenario == QLatin1String("confirm") || scenario == QLatin1String("delete")) {
-        auto backend = std::make_shared<PreviewCommitBackend>();
-        presentation::CommitOperationViewModel model(
-            backend->request(scenario == QLatin1String("delete") ? app::CommitOperation::DeleteAndPersist : app::CommitOperation::Persist), backend);
-        ui::CommitOperationDialog dialog(model, *ports.fileDialogs, {}, nullptr);
-        QTimer::singleShot(0, &model, &presentation::CommitOperationViewModel::start);
-        dialog.exec();
+        app::CommitWorkflow workflow(app::uwfMaintenanceRepository(publishedUwf), ui::commitInteraction(nullptr, ports.writeText, ports.fileDialogs), ports.traversal);
+        const auto rootPath = QStringLiteral("C:\\Test");
+        if (scenario == QLatin1String("delete"))
+          workflow.commitFileDeletionPath(rootPath);
+        else
+          workflow.commitFilePath(rootPath);
       } else {
         QList<presentation::CommitReportRow> rows{{presentation::CommitRowStatus::Succeeded, QStringLiteral("C:\\ProgramData\\MyApp\\settings.json"),
                                                    QStringLiteral("—"), ui::I18n::tr("Committed to disk"), true, false, QStringLiteral("settings.json")},
@@ -803,7 +854,7 @@ int main(int argc, char** argv) {
       if (scenario.startsWith(QLatin1String("skip-")) || scenario == QLatin1String("mixed-retained")) {
         const auto summary = previewAutomaticCommitSummary(scenario);
         request.pollStagingPreparation = [summary]() -> std::optional<app::PowerStagingPreparation> {
-          if (!summary.commitRequired) return app::PowerStagingNotRequired{summary};
+          if (!summary.commitRequired()) return app::PowerStagingNotRequired{summary};
           return app::PowerStagingCommit{24,
                                          [summary] {
                                            app::PowerStagingProgress progress;
@@ -869,22 +920,90 @@ int main(int argc, char** argv) {
       ui::runPowerActionDialog(nullptr, std::move(request));
       application.exit(captureResult);
     });
+  const auto writeBytes = [](const QString& path, const QByteArray& bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+  };
+  const auto collectWidgetMetrics = [](QWidget* scopeRoot) {
+    QJsonArray widgets;
+    for (auto children = scopeRoot->findChildren<QWidget*>(); const auto* widget : std::as_const(children)) {
+      if (!widget->isVisibleTo(scopeRoot)) continue;
+      const auto position = widget->mapTo(scopeRoot, QPoint());
+      QJsonObject record{{"class", QString::fromLatin1(widget->metaObject()->className())},
+                         {"name", widget->objectName()},
+                         {"enabled", widget->isEnabled()},
+                         {"x", position.x()},
+                         {"y", position.y()},
+                         {"w", widget->width()},
+                         {"h", widget->height()},
+                         {"minimumW", widget->minimumSizeHint().width()},
+                         {"minimumH", widget->minimumSizeHint().height()},
+                         {"hintH", widget->sizeHint().height()},
+                         {"hasHfw", widget->hasHeightForWidth()},
+                         {"hfw", widget->heightForWidth(widget->width())},
+                         {"fontSize", widget->font().pixelSize()},
+                         {"font", widget->font().family()}};
+      if (const auto* layout = widget->layout()) {
+        record["layoutHasHfw"] = layout->hasHeightForWidth();
+        record["layoutHfw"] = layout->heightForWidth(widget->contentsRect().width());
+        record["layoutMinimumHfw"] = layout->minimumHeightForWidth(widget->contentsRect().width());
+        record["layoutTotalHfw"] = layout->totalHeightForWidth(widget->width());
+      }
+      if (const auto* label = qobject_cast<const QLabel*>(widget)) record["text"] = label->text();
+      if (const auto* editor = qobject_cast<const QTextEdit*>(widget)) record["text"] = editor->toPlainText();
+      if (const auto* plainEditor = qobject_cast<const QPlainTextEdit*>(widget)) record["text"] = plainEditor->toPlainText();
+      if (const auto* button = qobject_cast<const QAbstractButton*>(widget)) record["checked"] = button->isChecked();
+      if (const auto* tabs = qobject_cast<const QTabWidget*>(widget)) {
+        record["currentIndex"] = tabs->currentIndex();
+        QJsonArray tabFacts;
+        for (int index = 0; index < tabs->count(); ++index)
+          tabFacts.append(QJsonObject{{"text", tabs->tabText(index)},
+                                      {"tooltip", tabs->tabToolTip(index)},
+                                      {"indicator", ui::tabDecoration(tabs->tabBar(), index).indicatorIcon}});
+        record["tabs"] = tabFacts;
+      }
+      if (const auto* view = qobject_cast<const QAbstractItemView*>(widget); view && view->model()) {
+        QJsonArray rows;
+        for (int row = 0; row < std::min(50, view->model()->rowCount()); ++row) {
+          const auto index = view->model()->index(row, 0);
+          rows.append(QJsonObject{{"text", index.data(Qt::DisplayRole).toString()},
+                                  {"status", index.data(presentation::StatusTextRole).toString()},
+                                  {"tooltip", index.data(Qt::ToolTipRole).toString()}});
+        }
+        record["rows"] = rows;
+      }
+      if (const auto* scroll = qobject_cast<const QScrollBar*>(widget)) record["range"] = scroll->maximum() - scroll->minimum();
+      widgets.append(record);
+    }
+    return widgets;
+  };
   // Prepare the same page and control state before either mode enters its event loop.
-  if (!interactive) QCursor::setPos(application.primaryScreen()->availableGeometry().topLeft());
-  QWidget* target = nullptr;
+  if (!interactive) {
+    if (auto* screen = application.primaryScreen()) QCursor::setPos(screen->availableGeometry().topLeft());
+  }
+  QPointer<QWidget> target;
   const auto control = value(QStringLiteral("--control"));
   const auto controlState = value(QStringLiteral("--control-state"), QStringLiteral("rest"));
+  QTimer captureTimer;
+  const auto finishPreview = [&](const int code, QWidget* const activeRoot = nullptr) {
+    captureTimer.stop();
+    captureResult = code;
+    if (blocking) {
+      if (auto* dialog = qobject_cast<QDialog*>(activeRoot ? activeRoot : QApplication::activeModalWidget())) dialog->reject();
+    }
+    application.exit(code);
+  };
   if (applyProgress)
     QTimer::singleShot(100, &application, [&] {
-      auto* apply = panel->findChild<QPushButton*>(QStringLiteral("primaryBtn"));
+      auto* apply = panel ? panel->findChild<QPushButton*>(QStringLiteral("primaryBtn")) : nullptr;
       if (!apply || !apply->isEnabled()) {
-        application.exit(9);
+        finishPreview(9);
         return;
       }
       apply->click();
       auto* confirmation = panel->findChild<QDialog*>(QStringLiteral("applyExecutionConfirmation"));
       if (!confirmation) {
-        application.exit(9);
+        finishPreview(9);
         return;
       }
       confirmation->accept();
@@ -898,14 +1017,15 @@ int main(int argc, char** argv) {
                                .toInt();
   QTimer::singleShot(captureDelay, &application, [&, root]() mutable {
     if (blocking || applyProgress) root = QApplication::activeModalWidget();
+    if (!root && applyProgress) root = panel.get();
     if (!root) return;
     if (arguments.contains(QStringLiteral("--protect-all-draft"))) {
       if (auto* protect = root->findChild<QPushButton*>(QStringLiteral("hormProtectAll")); protect && protect->isEnabled()) protect->click();
     }
     if (mainPage && arguments.contains(QStringLiteral("--volume-index")))
-      if (auto* volumes = window.findChild<QTabWidget*>(QStringLiteral("mainTabs"))) volumes->setCurrentIndex(value(QStringLiteral("--volume-index")).toInt());
+      if (auto* volumes = root->findChild<QTabWidget*>(QStringLiteral("mainTabs"))) volumes->setCurrentIndex(value(QStringLiteral("--volume-index")).toInt());
     if (mainPage && scenario == QLatin1String("tab-hover-leave")) {
-      if (auto* volumes = window.findChild<QTabWidget*>(QStringLiteral("mainTabs")); volumes && volumes->count() > 1) {
+      if (auto* volumes = root->findChild<QTabWidget*>(QStringLiteral("mainTabs")); volumes && volumes->count() > 1) {
         auto* bar = volumes->tabBar();
         const auto position = bar->tabRect(1).center();
         volumes->setCurrentIndex(1);
@@ -929,9 +1049,11 @@ int main(int argc, char** argv) {
       if (auto* tabs = root->findChild<QTabWidget*>(QStringLiteral("reviewTabs"))) tabs->setCurrentIndex(1);
     if ((!mainPage || docs) && arguments.contains(QStringLiteral("--size")) && size.size() == 2) root->resize(size[0].toInt(), size[1].toInt());
     if (docs) {
-      const auto area = root->screen()->availableGeometry();
-      root->move(page == QLatin1String("overview") ? area.bottomRight() - QPoint(root->width() - 1, root->height() - 1)
-                                                   : area.center() - QPoint(root->width() / 2, root->height() / 2));
+      if (auto* screen = root->screen() ? root->screen() : application.primaryScreen()) {
+        const auto area = screen->availableGeometry();
+        root->move(page == QLatin1String("overview") ? area.bottomRight() - QPoint(root->width() - 1, root->height() - 1)
+                                                     : area.center() - QPoint(root->width() / 2, root->height() / 2));
+      }
       root->raise();
       root->activateWindow();
       host::activateForCapture(root, documentBackground.get(), visibleCapture);
@@ -956,7 +1078,7 @@ int main(int argc, char** argv) {
     if (aboutFeedback) {
       auto* save = root->findChild<QPushButton*>(QStringLiteral("aboutSaveConfigButton"));
       if (!save) {
-        application.exit(3);
+        finishPreview(3, root);
         return;
       }
       save->click();
@@ -972,11 +1094,11 @@ int main(int argc, char** argv) {
     }
     if (page == QStringLiteral("logs")) {
       if (auto* pages = root->findChild<presentation::PageProxyModel*>()) pages->goFirst();
-      if (auto* table = root->findChild<QTableView*>(); table && table->model()->rowCount() > 5) table->selectRow(5);
+      if (auto* table = root->findChild<QTableView*>(); table && table->model() && table->model()->rowCount() > 5) table->selectRow(5);
     }
     if (!value(QStringLiteral("--select-row")).isEmpty()) {
-      for (auto lists = window.findChildren<QListView*>(); auto* list : std::as_const(lists))
-        if (dynamic_cast<ui::PathEntryListView*>(list) && list->isVisibleTo(&window)) {
+      for (auto lists = root->findChildren<QListView*>(); auto* list : std::as_const(lists))
+        if (dynamic_cast<ui::PathEntryListView*>(list) && list->isVisibleTo(root) && list->model()) {
           list->setCurrentIndex(list->model()->index(value(QStringLiteral("--select-row")).toInt(), 0));
           break;
         }
@@ -1000,13 +1122,13 @@ int main(int argc, char** argv) {
           break;
         }
     if (!target) {
-      application.exit(3);
+      finishPreview(3, root);
       return;
     }
     if (controlState == QLatin1String("context") || controlState == QLatin1String("window-menu")) {
       QWidget* receiver = target;
       QPoint local = target->rect().center();
-      if (auto* view = qobject_cast<QAbstractItemView*>(target)) {
+      if (auto* view = qobject_cast<QAbstractItemView*>(target); view && view->model()) {
         receiver = view->viewport();
         const auto index = view->model()->index(value(QStringLiteral("--context-row"), QStringLiteral("0")).toInt(), 0);
         if (index.isValid()) {
@@ -1014,25 +1136,35 @@ int main(int argc, char** argv) {
           local = view->visualRect(index).center();
         }
       }
-      if (!interactive)
-        QTimer::singleShot(100, &application, [&, root] {
+      if (!interactive) {
+        captureTimer.stop();
+        QTimer::singleShot(100, &application, [&, rootPtr = QPointer<QWidget>(root)] {
           auto* popup = qobject_cast<QMenu*>(QApplication::activePopupWidget());
           if (!popup) {
-            application.exit(5);
+            finishPreview(5, rootPtr.data());
             return;
           }
-          captureResult = popup->grab().save(output) ? 0 : 1;
+          bool artifactsOk = popup->grab().save(output);
           captureComplete = true;
           QJsonArray commands;
           for (auto actions = popup->actions(); const auto* action : std::as_const(actions))
             if (!action->isSeparator())
               commands.append(QJsonObject{{"text", action->text()}, {"icon", !action->icon().isNull()}, {"enabled", action->isEnabled()}});
-          QFile commandFile(output + QStringLiteral(".json"));
-          if (commandFile.open(QIODevice::WriteOnly)) commandFile.write(QJsonDocument(commands).toJson());
+          const QString menuManifest = output + QStringLiteral(".menu.json");
+          const auto metrics = value(QStringLiteral("--metrics"));
+          if (!metrics.isEmpty() && QFileInfo(metrics).absoluteFilePath().compare(QFileInfo(menuManifest).absoluteFilePath(), Qt::CaseInsensitive) == 0) {
+            artifactsOk = false;
+          } else {
+            artifactsOk = writeBytes(menuManifest, QJsonDocument(commands).toJson()) && artifactsOk;
+            if (!metrics.isEmpty()) {
+              QDir().mkpath(QFileInfo(metrics).absolutePath());
+              artifactsOk = writeBytes(metrics, QJsonDocument(collectWidgetMetrics(popup)).toJson()) && artifactsOk;
+            }
+          }
           popup->close();
-          if (blocking) static_cast<QDialog*>(root)->reject();
-          application.exit(captureResult);
+          finishPreview(artifactsOk ? 0 : 1, rootPtr.data());
         });
+      }
       if (controlState == QLatin1String("window-menu"))
         ui::showWindowMenu(root, target->mapToGlobal(local));
       else {
@@ -1073,8 +1205,10 @@ int main(int argc, char** argv) {
     }
   });
   if (interactive) {
-    auto* notice = ui::I18n::text(new QLabel(&window), [] { return ui::I18n::tr("Simulation mode · UWF changes are kept in memory only"); });
-    window.statusBar()->addPermanentWidget(notice);
+    if (mainPage && window) {
+      auto* notice = ui::I18n::text(new QLabel(window.get()), [] { return ui::I18n::tr("Simulation mode · UWF changes are kept in memory only"); });
+      window->statusBar()->addPermanentWidget(notice);
+    }
     const auto visiblePreview = [&]() -> QWidget* {
       auto* preview = QApplication::activePopupWidget();
       if (!preview) preview = QApplication::activeModalWidget();
@@ -1114,30 +1248,27 @@ int main(int argc, char** argv) {
         std::fprintf(stdout, "Preview smoke evidence: %s\n", QJsonDocument(evidence).toJson(QJsonDocument::Compact).constData());
         std::fflush(stdout);
         smokeVerified = true;
-        if (blocking) {
-          if (!preview->close()) {
-            captureResult = 11;
-            application.exit(captureResult);
-          }
-        } else {
-          application.quit();
-        }
+        if (blocking && !preview->close()) captureResult = 11;
+        application.exit(captureResult);
       });
     const auto result = application.exec();
     return smokeTest && !smokeVerified ? 10 : result;
   }
-  QTimer captureTimer;
+  QElapsedTimer foregroundTimer;
   bool foregroundSettled = false;
   captureTimer.setSingleShot(true);
   QObject::connect(&captureTimer, &QTimer::timeout, &application, [&] {
     if (blocking || aboutFeedback || applyProgress) root = QApplication::activeModalWidget();
+    if (!root && applyProgress) root = panel.get();
     if (!root) {
-      application.exit(4);
+      finishPreview(4);
       return;
     }
     if (!visibleCapture && (docs || arguments.contains(QStringLiteral("--require-foreground"))) && !host::isForeground(root)) {
-      if (docs && reviewTimer.elapsed() > 10000) {
-        application.exit(7);
+      foregroundSettled = false;
+      if (!foregroundTimer.isValid()) foregroundTimer.start();
+      if (foregroundTimer.elapsed() > 10000) {
+        finishPreview(7, root);
         return;
       }
       captureTimer.start(250);
@@ -1145,69 +1276,25 @@ int main(int argc, char** argv) {
     }
     if (!visibleCapture && (docs || arguments.contains(QStringLiteral("--require-foreground"))) && !foregroundSettled) {
       foregroundSettled = true;
-      QCursor::setPos(target && controlState == QLatin1String("hover") ? target->mapToGlobal(target->rect().center())
-                                                                       : root->screen()->availableGeometry().topLeft());
+      auto* screen = root->screen() ? root->screen() : application.primaryScreen();
+      if (target && controlState == QLatin1String("hover"))
+        QCursor::setPos(target->mapToGlobal(target->rect().center()));
+      else if (screen)
+        QCursor::setPos(screen->availableGeometry().topLeft());
       captureTimer.start(value(QStringLiteral("--settle-delay"), QStringLiteral("250")).toInt());
       return;
     }
+    bool artifactsOk = true;
     const auto metrics = value(QStringLiteral("--metrics"));
     if (!metrics.isEmpty()) {
-      QJsonArray widgets;
-      for (auto children = root->findChildren<QWidget*>(); const auto* widget : std::as_const(children)) {
-        if (!widget->isVisibleTo(root)) continue;
-        const auto position = widget->mapTo(root, QPoint());
-        QJsonObject record{{"class", QString::fromLatin1(widget->metaObject()->className())},
-                           {"name", widget->objectName()},
-                           {"enabled", widget->isEnabled()},
-                           {"x", position.x()},
-                           {"y", position.y()},
-                           {"w", widget->width()},
-                           {"h", widget->height()},
-                           {"minimumW", widget->minimumSizeHint().width()},
-                           {"minimumH", widget->minimumSizeHint().height()},
-                           {"hintH", widget->sizeHint().height()},
-                           {"hasHfw", widget->hasHeightForWidth()},
-                           {"hfw", widget->heightForWidth(widget->width())},
-                           {"fontSize", widget->font().pixelSize()},
-                           {"font", widget->font().family()}};
-        if (const auto* layout = widget->layout()) {
-          record["layoutHasHfw"] = layout->hasHeightForWidth();
-          record["layoutHfw"] = layout->heightForWidth(widget->contentsRect().width());
-          record["layoutMinimumHfw"] = layout->minimumHeightForWidth(widget->contentsRect().width());
-          record["layoutTotalHfw"] = layout->totalHeightForWidth(widget->width());
-        }
-        if (const auto* label = qobject_cast<const QLabel*>(widget)) record["text"] = label->text();
-        if (const auto* editor = qobject_cast<const QTextEdit*>(widget)) record["text"] = editor->toPlainText();
-        if (const auto* button = qobject_cast<const QAbstractButton*>(widget)) record["checked"] = button->isChecked();
-        if (const auto* tabs = qobject_cast<const QTabWidget*>(widget)) {
-          record["currentIndex"] = tabs->currentIndex();
-          QJsonArray tabFacts;
-          for (int index = 0; index < tabs->count(); ++index)
-            tabFacts.append(QJsonObject{{"text", tabs->tabText(index)},
-                                        {"tooltip", tabs->tabToolTip(index)},
-                                        {"indicator", tabs->tabBar()->property("designTabIndicators").toMap().value(QString::number(index)).toString()}});
-          record["tabs"] = tabFacts;
-        }
-        if (const auto* view = qobject_cast<const QAbstractItemView*>(widget); view && view->model()) {
-          QJsonArray rows;
-          for (int row = 0; row < std::min(50, view->model()->rowCount()); ++row) {
-            const auto index = view->model()->index(row, 0);
-            rows.append(QJsonObject{{"text", index.data(Qt::DisplayRole).toString()},
-                                    {"status", index.data(presentation::StatusTextRole).toString()},
-                                    {"tooltip", index.data(Qt::ToolTipRole).toString()}});
-          }
-          record["rows"] = rows;
-        }
-        if (const auto* scroll = qobject_cast<const QScrollBar*>(widget)) record["range"] = scroll->maximum() - scroll->minimum();
-        widgets.append(record);
-      }
+      QJsonArray widgets = collectWidgetMetrics(root);
       if (!stagingRecoveryEvidence.isEmpty()) {
         stagingRecoveryEvidence.insert(QStringLiteral("after"), stagingTabEvidence());
         stagingRecoveryEvidence.insert(QStringLiteral("class"), QStringLiteral("PreviewEvidence"));
         stagingRecoveryEvidence.insert(QStringLiteral("name"), QStringLiteral("stagingRecoveryEvidence"));
         widgets.append(stagingRecoveryEvidence);
       }
-      if (reviewModel) {
+      if (reviewModel && panel) {
         using Scope = app::ConfigurationScriptScope;
         const auto* tabs = panel->findChild<QTabWidget*>(QStringLiteral("reviewTabs"));
         const bool next = tabs && tabs->currentIndex() == 1;
@@ -1231,26 +1318,29 @@ int main(int argc, char** argv) {
                                    {"previewText", editor ? editor->toPlainText() : QString{}}});
       }
       QDir().mkpath(QFileInfo(metrics).absolutePath());
-      QFile metricsFile(metrics);
-      if (metricsFile.open(QIODevice::WriteOnly)) metricsFile.write(QJsonDocument(widgets).toJson());
+      const bool metricsOk = writeBytes(metrics, QJsonDocument(widgets).toJson());
+      artifactsOk = metricsOk && artifactsOk;
     }
     if (arguments.contains(QStringLiteral("--dump-material"))) {
       const auto material = host::materialProperties(root);
-      QFile materialFile(output + QStringLiteral(".material.json"));
-      if (materialFile.open(QIODevice::WriteOnly)) materialFile.write(QJsonDocument(material).toJson());
-      root->grab().save(output + QStringLiteral(".qt-layer.png"));
+      artifactsOk = writeBytes(output + QStringLiteral(".material.json"), QJsonDocument(material).toJson()) && artifactsOk;
+      artifactsOk = root->grab().save(output + QStringLiteral(".qt-layer.png")) && artifactsOk;
     }
     // QWidget::grab paints the widget tree alone and omits DWM materials.
     // Capture this window's composited pixels when reviewing native backdrops.
     QImage capture;
     if (docs) {
-      auto* screen = root->screen();
+      auto* screen = root->screen() ? root->screen() : application.primaryScreen();
+      if (!screen) {
+        finishPreview(4, root);
+        return;
+      }
       if (page == QLatin1String("overview")) {
         const auto area = screen->availableGeometry();
         root->move(area.bottomRight() - QPoint(root->width() - 1, root->height() - 1));
         const bool taskbarConfirmed = host::taskbarPresented();
         if (!taskbarConfirmed) {
-          application.exit(8);
+          finishPreview(8, root);
           return;
         }
       }
@@ -1259,10 +1349,14 @@ int main(int argc, char** argv) {
       if (page == QLatin1String("overview")) documentBounds.setBottomRight(screen->geometry().bottomRight());
       const auto origin = documentBounds.topLeft() - screen->geometry().topLeft();
       capture = screen->grabWindow(0, origin.x(), origin.y(), documentBounds.width(), documentBounds.height()).toImage();
-    } else if (root->property("systemBackdropRequested").toBool() && host::isForeground(root)) {
-      auto* screen = root->screen();
-      const QPoint origin = root->mapToGlobal(QPoint()) - screen->geometry().topLeft();
-      capture = screen->grabWindow(0, origin.x(), origin.y(), root->width(), root->height()).toImage();
+    } else if (ui::isSystemBackdropRequested(root) && host::isForeground(root)) {
+      auto* screen = root->screen() ? root->screen() : application.primaryScreen();
+      if (screen) {
+        const QPoint origin = root->mapToGlobal(QPoint()) - screen->geometry().topLeft();
+        capture = screen->grabWindow(0, origin.x(), origin.y(), root->width(), root->height()).toImage();
+      } else {
+        capture = root->grab().toImage();
+      }
     } else {
       capture = root->grab().toImage();
     }
@@ -1276,7 +1370,6 @@ int main(int argc, char** argv) {
       bounds = QRect(target->mapTo(root, QPoint()), target->size()).adjusted(-12, -12, 12, 12);
       if (auto* popup = QApplication::activePopupWidget(); popup && controlState == QStringLiteral("popup")) {
         const QRect popupBounds(root->mapFromGlobal(popup->mapToGlobal(QPoint())), popup->size());
-        popup->grab().save(QFileInfo(output).absolutePath() + QStringLiteral("/popup-raw-qt.png"));
         QPainter composite(&capture);
         composite.drawImage(popupBounds, popup->grab().toImage());
         bounds = bounds.united(popupBounds.adjusted(-12, -12, 12, 12));
@@ -1285,29 +1378,30 @@ int main(int argc, char** argv) {
     const QRect crop(qRound(bounds.x() * scale), qRound(bounds.y() * scale), qRound(bounds.width() * scale), qRound(bounds.height() * scale));
     const bool saved = (docs ? capture : capture.copy(crop.intersected(capture.rect()))).save(output);
     if (docs && saved) {
-      const auto* screen = root->screen();
-      const QJsonObject environment{{"platform", QGuiApplication::platformName()},
-                                    {"screen", screen->name()},
-                                    {"screenWidth", screen->geometry().width()},
-                                    {"screenHeight", screen->geometry().height()},
-                                    {"dpr", capture.devicePixelRatio()},
-                                    {"pixelWidth", capture.width()},
-                                    {"pixelHeight", capture.height()},
-                                    {"windowWidth", root->width()},
-                                    {"windowHeight", root->height()}};
-      QFile screenFile(output + QStringLiteral(".screen.json"));
-      if (screenFile.open(QIODevice::WriteOnly)) screenFile.write(QJsonDocument(environment).toJson());
+      if (const auto* screen = root->screen() ? root->screen() : application.primaryScreen()) {
+        const QJsonObject environment{{"platform", QGuiApplication::platformName()},
+                                      {"screen", screen->name()},
+                                      {"screenWidth", screen->geometry().width()},
+                                      {"screenHeight", screen->geometry().height()},
+                                      {"dpr", capture.devicePixelRatio()},
+                                      {"pixelWidth", capture.width()},
+                                      {"pixelHeight", capture.height()},
+                                      {"windowWidth", root->width()},
+                                      {"windowHeight", root->height()}};
+        artifactsOk = writeBytes(output + QStringLiteral(".screen.json"), QJsonDocument(environment).toJson()) && artifactsOk;
+      }
     }
-    captureResult = saved ? 0 : 1;
+    captureResult = (saved && artifactsOk) ? 0 : 1;
     captureComplete = true;
     if (arguments.contains(QStringLiteral("--interactive"))) {
       if (arguments.contains(QStringLiteral("--repeat-capture"))) captureTimer.start(1000);
       return;
     }
-    if (!blocking)
+    if (!blocking || aboutPage)
       application.exit(captureResult);
-    else if (!power || scenario != QStringLiteral("staging"))
-      static_cast<QDialog*>(root)->reject();
+    else if (!power || scenario != QStringLiteral("staging")) {
+      if (auto* dialog = qobject_cast<QDialog*>(root)) dialog->reject();
+    }
   });
   const int progressAge =
       applyProgress ? value(QStringLiteral("--progress-age"), scenario == QLatin1String("apply-long") ? QStringLiteral("1800") : QStringLiteral("400")).toInt()

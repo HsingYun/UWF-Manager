@@ -13,6 +13,7 @@ class PageProxyModel;
 }
 namespace uwf::ui {
 class PaginationBar final : public QWidget {
+  Q_OBJECT
  public:
   explicit PaginationBar(presentation::PageProxyModel& pages, QWidget* parent = nullptr, TextStyle textStyle = TextStyle::Eyebrow);
   void setSummary(const QString& text);

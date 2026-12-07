@@ -8,54 +8,54 @@
 #include <vector>
 
 #include "application/diagnostics/contracts/SystemInformation.h"
+#include "application/enhanced/contracts/EnhancedModeStatus.h"
 
 namespace uwf::app {
 struct DiagnosticSessionSummary {
   bool filterEnabled = false;
   QString overlayType;
   std::uint32_t maximumSizeMb = 0;
-  std::uint32_t warningThresholdMb = 0;
-  std::uint32_t criticalThresholdMb = 0;
-  bool persistDomainSecretKey = false;
-  bool persistTscal = false;
+  std::optional<bool> persistDomainSecretKey{};
+  std::optional<bool> persistTscal{};
+  bool volumeInventoryComplete = true;
 };
 
-struct UwfDiagnosticSummary {
-  QString capability = QStringLiteral("unavailable");
-  bool snapshotPresent = false;
+enum class DiagnosticOverlayUsageStatus { Sampled, Disabled, Unavailable };
+
+struct DiagnosticOverlayUsage {
+  DiagnosticOverlayUsageStatus status = DiagnosticOverlayUsageStatus::Sampled;
+  std::uint32_t consumptionMb = 0;
+  std::uint32_t availableMb = 0;
+  std::uint32_t warningThresholdMb = 0;
+  std::uint32_t criticalThresholdMb = 0;
+  bool stale = false;
+  QString lastSuccessUtc;
+  QString error;
+};
+
+struct DiagnosticUwfSnapshotSummary {
   bool uwfAvailable = false;
   bool elevated = false;
   QString unavailableReason;
-  std::uint32_t overlayConsumptionMb = 0;
-  std::uint32_t overlayAvailableMb = 0;
+  DiagnosticOverlayUsage overlayUsage{};
   QStringList protectedVolumes;
-  DiagnosticSessionSummary current;
-  DiagnosticSessionSummary next;
+  QStringList nextProtectedVolumes;
+  DiagnosticSessionSummary current{};
+  DiagnosticSessionSummary next{};
 };
 
-struct EnhancedModeDiagnosticSummary {
-  bool present = false;
-  QString state;
-  bool serviceExists = false;
-  bool serviceRegistryPresent = false;
-  bool ownProcess = false;
-  bool automaticStart = false;
-  bool localSystemAccount = false;
-  bool running = false;
-  bool executableMatches = false;
-  bool preshutdownTimeoutConfigured = false;
-  bool requiredPrivilegesConfigured = false;
-  bool preshutdownAccepted = false;
-  bool serviceContractSatisfied = false;
-  QString agentState;
-  QString detail;
+struct UwfDiagnosticSummary {
+  QString capability = QStringLiteral("unknown");
+  QString refreshFailure;
+  std::optional<DiagnosticUwfSnapshotSummary> snapshot{};
 };
 
 // Capture only report scalars, without copying complete volume, exclusion, or overlay-file inventories.
 struct DiagnosticReportContext {
   bool compatibilityMode = false;
+  QString executable;
   UwfDiagnosticSummary uwf;
-  EnhancedModeDiagnosticSummary enhancedMode;
+  std::optional<EnhancedModeStatus> enhancedMode;
 };
 
 struct DiagnosticField {
@@ -76,12 +76,12 @@ struct SystemDiagnosticFacts {
 struct DiagnosticReportData {
   DiagnosticReportContext context;
   SystemDiagnosticFacts system;
+  QString systemError;
   std::optional<SystemHardwareInfo> hardware;
   QString hardwareError;
   QString generatedLocal;
   QString generatedUtc;
   QString bootTimeLocal;
-  QString executable;
   QString version;
   QString qtRuntime;
   QString qtBuild;

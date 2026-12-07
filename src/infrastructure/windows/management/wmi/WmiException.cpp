@@ -51,8 +51,8 @@ WmiTransportError::WmiTransportError(const int32_t hresult, std::string operatio
 WmiInfrastructureError::WmiInfrastructureError(const int32_t hresult, std::string operation, std::string detail)
     : WmiException(makeWmiErrorCode(hresult), std::move(operation), std::move(detail)) {}
 
-WmiProviderError::WmiProviderError(const uint32_t returnValue, std::string operation, std::string detail, const WriteEffect effect)
-    : WmiException(makeWmiErrorCode(std::bit_cast<int32_t>(returnValue)), std::move(operation), std::move(detail), effect), m_returnValue(returnValue) {}
+WmiProviderError::WmiProviderError(const uint32_t returnValue, std::string operation, std::string detail)
+    : WmiException(makeWmiErrorCode(std::bit_cast<int32_t>(returnValue)), std::move(operation), std::move(detail)), m_returnValue(returnValue) {}
 
 WmiProtocolError::WmiProtocolError(std::string operation, std::string detail)
     : WmiException(std::make_error_code(std::errc::protocol_error), std::move(operation), std::move(detail)) {}
@@ -68,6 +68,17 @@ WmiInvocationUncertain::WmiInvocationUncertain(std::string operation, std::strin
 
 WmiCancelled::WmiCancelled(std::string operation)
     : WmiException(std::make_error_code(std::errc::operation_canceled), std::move(operation), "operation cancelled") {}
+
+std::string WmiException::detail() const {
+  const std::string_view full(what());
+  const std::string_view prefix(m_operation);
+  if (!prefix.empty() && full.starts_with(prefix)) {
+    std::string_view tail = full.substr(prefix.size());
+    if (tail.starts_with(": ")) tail.remove_prefix(2);
+    if (!tail.empty()) return std::string(tail);
+  }
+  return std::string(full);
+}
 
 bool WmiException::hasCode(const WmiErrorCode status) const noexcept {
   return code().category() == wmiErrorCategory() && WmiError(static_cast<int32_t>(code().value())) == status;

@@ -2,8 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include <QTest>
 
-#include "application/commit/CommitBatchExecution.h"
-#include "application/commit/contracts/CommitBatchRequest.h"
+#include "application/commit/CommitWorkflow.h"
 
 namespace {
 class CommitBatchExecutionTests final : public QObject {
@@ -11,7 +10,7 @@ class CommitBatchExecutionTests final : public QObject {
  private slots:
   void cancellationLeavesRemainingTargetsUntouched() {
     QList<int> executed;
-    uwf::app::CommitBatchRequest batch{3, uwf::app::CommitOperation::Persist, [](int index) { return QString::number(index); },
+    uwf::app::CommitBatchRequest batch{3, [](int index) { return QString::number(index); },
                                        [&](int index, const QString&) {
                                          executed.append(index);
                                          return uwf::app::CommitTargetResult{};
@@ -23,7 +22,7 @@ class CommitBatchExecutionTests final : public QObject {
   }
   void failedTargetsDoNotPreventProcessingOtherTargets() {
     QList<bool> outcomes;
-    uwf::app::CommitBatchRequest batch{3, uwf::app::CommitOperation::Persist, [](int index) { return QString::number(index); },
+    uwf::app::CommitBatchRequest batch{3, [](int index) { return QString::number(index); },
                                        [](int index, const QString&) {
                                          uwf::app::CommitTargetResult result;
                                          result.succeeded = index != 1;
@@ -38,7 +37,7 @@ class CommitBatchExecutionTests final : public QObject {
   }
   void completionIsPublishedBeforeTheNextTargetStarts() {
     QStringList events;
-    uwf::app::CommitBatchRequest batch{2, uwf::app::CommitOperation::Persist, [](int index) { return QString::number(index); },
+    uwf::app::CommitBatchRequest batch{2, [](int index) { return QString::number(index); },
                                        [&](int index, const QString&) {
                                          events.append(QStringLiteral("execute%1").arg(index));
                                          return uwf::app::CommitTargetResult{};
@@ -53,7 +52,7 @@ class CommitBatchExecutionTests final : public QObject {
     QString shown;
     QString executed;
     QString completed;
-    uwf::app::CommitBatchRequest batch{1, uwf::app::CommitOperation::Persist, [&](int) { return description; },
+    uwf::app::CommitBatchRequest batch{1, [&](int) { return description; },
                                        [&](int, const QString& target) {
                                          executed = target;
                                          return uwf::app::CommitTargetResult{};

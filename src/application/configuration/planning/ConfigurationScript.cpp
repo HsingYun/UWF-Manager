@@ -3,6 +3,7 @@
 #include "application/configuration/planning/ConfigurationScript.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <set>
 #include <type_traits>
@@ -12,9 +13,9 @@
 #include "application/localization/ApplicationText.h"
 #include "application/paths/PathPolicy.h"
 #include "domain/uwf/contracts/Types.h"
-#include "domain/uwf/policies/OverlayWritePlan.h"
+#include "domain/uwf/policies/OverlayPolicy.h"
 #include "domain/uwf/policies/UwfConstraints.h"
-#include "domain/uwf/policies/VolumeIdentityPolicy.h"
+#include "domain/uwf/policies/VolumePolicy.h"
 #include "foundation/paths/DriveLetter.h"
 #include "foundation/text/StringUtil.h"
 
@@ -88,41 +89,90 @@ std::pair<UwfmgrKind, std::string> commandTarget(const UwfmgrCommand& command) {
   return {kind, std::move(argument)};
 }
 
-std::string fileVolumeAddress(const core::SessionSnapshot& session, const std::string& target) {
-  const auto* volume = core::findVolumeConfiguration(session, target);
-  const auto address = volume ? core::volumeConfigurationAddress(*volume) : drive::normalize(target);
-  if (!address.empty()) return address;
-  if (const auto identity = compat::parseVolumeId(volume ? volume->volumeName : target)) {
+struct FileVolumeAddress {
+  std::string text;
+  bool isGuid = false;
+};
+
+std::optional<std::string> volumeOwnerId(const ConfigurationPlan& plan, const std::string& target) {
+  if (const auto id = compat::parseVolumeId(target)) return id;
+  const auto letter = drive::normalize(target);
+  if (letter.empty()) return std::nullopt;
+  std::optional<std::string> owner;
+  bool conflicted = false;
+  const auto observe = [&](const std::optional<std::string>& candidate) {
+    if (!candidate) return;
+    if (!owner)
+      owner = *candidate;
+    else if (*owner != *candidate)
+      conflicted = true;
+  };
+  for (const auto* session : {&plan.snapshot.next, &plan.snapshot.current}) {
+    if (const auto* record = core::findVolumeConfiguration(*session, letter)) observe(compat::parseVolumeId(record->volumeName));
+  }
+  if (plan.maintenanceSnapshot && plan.maintenanceSnapshot->storage.volumes) {
+    for (const auto& physical : *plan.maintenanceSnapshot->storage.volumes) {
+      if (drive::normalize(physical.driveLetter.toStdString()) == letter) observe(compat::parseVolumeId(physical.id.toStdString()));
+    }
+  }
+  for (const auto& physical : plan.physicalVolumes) {
+    if (drive::normalize(physical.driveLetter) == letter) observe(compat::parseVolumeId(physical.volumeName));
+  }
+  if (plan.staging) {
+    for (const auto& [mountedLetter, volumeId] : plan.staging->volumeIdentities) {
+      if (drive::normalize(mountedLetter.toStdString()) == letter) observe(compat::parseVolumeId(volumeId));
+    }
+  }
+  return conflicted ? std::nullopt : owner;
+}
+
+std::string volumeCommandAddress(const ConfigurationPlan& plan, const std::string& target) {
+  if (const auto letter = plan.volumeDriveLetter(target); !letter.empty()) return letter;
+  if (const auto identity = volumeOwnerId(plan, target)) return compat::volumePath(*identity);
+  return target;
+}
+
+std::string recordDriveLetter(const ConfigurationPlan& plan, const core::VolumeRecord& volume) {
+  if (const auto id = compat::parseVolumeId(volume.volumeName)) return plan.volumeDriveLetter(*id);
+  return core::volumeMountDriveLetter(volume);
+}
+
+FileVolumeAddress fileVolumeAddress(const ConfigurationPlan& plan, const std::string& target) {
+  if (const auto address = plan.volumeDriveLetter(target); !address.empty()) return {address, false};
+  if (const auto identity = volumeOwnerId(plan, target)) {
     auto root = compat::volumePath(*identity);
     root.pop_back();
-    return root;
+    return {std::move(root), true};
   }
   return {};
 }
-std::optional<std::string> fileCommandPath(const core::SessionSnapshot& session, const std::string& target, const std::string& path,
+std::optional<std::string> fileCommandPath(const ConfigurationPlan& plan, const std::string& target, const std::string& path,
                                            const bool providerPattern = false) {
-  const auto address = fileVolumeAddress(session, target);
-  if (address.empty()) return {};
+  const auto address = fileVolumeAddress(plan, target);
+  if (address.text.empty()) return {};
   // A snapshot contains provider patterns, not addresses. Even an apparent
   // GUID path inside one is passed as the literal suffix of this owning volume.
   auto suffix = QString::fromStdString(path);
-  auto argument = address + path;
+  auto argument = address.text + path;
   if (!providerPattern) {
     if (const auto supplied = paths::splitVolumeFilePath(suffix)) {
       suffix = supplied->relativePath;
       if (const auto id = compat::parseVolumeId(supplied->volume)) {
-        const auto* volume = core::findVolumeConfiguration(session, target);
-        if (compat::parseVolumeId(volume ? volume->volumeName : target) != id) return {};
-        argument = address + suffix.toStdString();
-      } else {
-        if (supplied->volume != drive::normalize(address)) return {};
+        if (volumeOwnerId(plan, target) != id) return {};
+        argument = address.text + suffix.toStdString();
+      } else if (!address.isGuid) {
+        if (supplied->volume != address.text) return {};
         argument = path;
+      } else if (!core::findVolumeConfiguration(plan.snapshot.next, target) && compat::parseVolumeId(target)) {
+        argument = address.text + suffix.toStdString();
+      } else {
+        return {};
       }
     }
   }
-  // Native uwfmgr passes a 0x105-WCHAR path buffer to ParsePathSpec. Its
-  // complete literal suffix must fit with NUL; an empty suffix would address
-  // the CSP collection rather than a file-exclusion node.
+  // UWF CLI file-exclusion paths require a non-empty volume-relative suffix
+  // within the 260-character path buffer limit; an empty suffix addresses the
+  // collection rather than a file-exclusion entry.
   constexpr qsizetype maximumNativeFileSuffixUnits = 260;
   if (suffix.isEmpty() || suffix.size() > maximumNativeFileSuffixUnits) return {};
   return argument;
@@ -132,8 +182,8 @@ bool bulkScopeExportable(const ConfigurationPlan& plan) {
   // Drive topology resolution may omit stale registrations from the ordinary
   // settings snapshot. Only the independent, complete Next scope can certify
   // the identities needed by an Unprotect all export (including an empty scope).
-  return plan.maintenanceSnapshot && plan.maintenanceSnapshot->unprotectScopeConfirmed &&
-         std::ranges::all_of(plan.maintenanceSnapshot->unprotectTargetVolumes,
+  return plan.maintenanceSnapshot && plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes &&
+         std::ranges::all_of(*plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes,
                              [](const auto& volume) { return compat::parseVolumeId(volume.toStdString()).has_value(); });
 }
 void appendBulkCommands(const ConfigurationPlan& plan, const bool enabled, std::vector<UwfmgrCommand>& commands) {
@@ -141,13 +191,13 @@ void appendBulkCommands(const ConfigurationPlan& plan, const bool enabled, std::
   if (enabled) {
     commands.push_back(makeCommand(UwfmgrKind::VolumeProtectAll));
   } else {
-    // There is no native "unprotect all" command. Preserve every exact Next
-    // identity, including offline/letterless rows, with valid individual CLI
-    // syntax. Never substitute the current UI's mounted drive inventory.
+    // There is no native "unprotect all" command. Deduplicate by each exact
+    // Next identity while exporting drive letters for mounted volumes and GUID
+    // paths only for offline or letterless partitions.
     std::set<std::string> emitted;
-    for (const auto& volume : plan.maintenanceSnapshot->unprotectTargetVolumes) {
+    for (const auto& volume : *plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes) {
       const auto identity = *compat::parseVolumeId(volume.toStdString());
-      if (emitted.insert(identity).second) commands.push_back(makeCommand(UwfmgrKind::VolumeUnprotect, {compat::volumePath(identity)}));
+      if (emitted.insert(identity).second) commands.push_back(makeCommand(UwfmgrKind::VolumeUnprotect, {volumeCommandAddress(plan, identity)}));
     }
   }
 }
@@ -162,92 +212,40 @@ bool isCurrentSessionAction(const UwfmgrKind kind) {
       return false;
   }
 }
-void appendMaintenanceCommands(const OverlayMaintenanceChanges& changes, std::vector<UwfmgrCommand>& commands) {
+void appendMaintenanceCommands(const ConfigurationPlan& plan, const OverlayMaintenanceChanges& changes, std::vector<UwfmgrCommand>& commands) {
   if (changes.storageVolume) {
-    const auto identity = compat::parseVolumeId(changes.storageVolume->toStdString());
-    commands.push_back(makeCommand(UwfmgrKind::VolumeCreateSwapfile, {identity ? compat::volumePath(*identity) : changes.storageVolume->toStdString()}));
+    commands.push_back(makeCommand(UwfmgrKind::VolumeCreateSwapfile, {volumeCommandAddress(plan, changes.storageVolume->toStdString())}));
   }
   if (changes.hormEnabled) commands.push_back(makeCommand(*changes.hormEnabled ? UwfmgrKind::FilterEnableHorm : UwfmgrKind::FilterDisableHorm));
   if (changes.fullCommit) commands.push_back(makeCommand(UwfmgrKind::OverlayCommit));
 }
-std::vector<UwfmgrCommand> renderPendingChanges(const core::PendingChanges& c, const core::SessionSnapshot& baseline) {
+
+std::vector<UwfmgrCommand> renderPendingChanges(const core::PendingChanges& c, const ConfigurationPlan& plan) {
   std::vector<UwfmgrCommand> out;
 
-  if (c.setFilterEnabled) {
-    out.push_back(makeCommand(*c.setFilterEnabled ? UwfmgrKind::FilterEnable : UwfmgrKind::FilterDisable));
-  }
+  // Disable upfront, but defer enabling until overlay, volume, and exclusion commands succeed.
+  if (c.setFilterEnabled && !*c.setFilterEnabled) out.push_back(makeCommand(UwfmgrKind::FilterDisable));
 
-  const auto overlay = renderOverlayChanges(baseline.overlay, c.setOverlay);
+  const auto overlay = renderOverlayChanges(plan.overlayBaseline(), c.setOverlay);
   out.insert(out.end(), overlay.begin(), overlay.end());
 
   for (const auto& [dl, want] : c.volumeProtect) {
-    const auto* configured = core::findVolumeConfiguration(baseline, dl);
-    const auto identity = compat::parseVolumeId(configured ? configured->volumeName : dl);
-    out.push_back(makeCommand(want ? UwfmgrKind::VolumeProtect : UwfmgrKind::VolumeUnprotect, {identity ? compat::volumePath(*identity) : dl}));
+    out.push_back(makeCommand(want ? UwfmgrKind::VolumeProtect : UwfmgrKind::VolumeUnprotect, {volumeCommandAddress(plan, dl)}));
   }
   // Volume binding has no CLI representation.
 
   for (const auto& [target, paths] : c.addFileExclusions)
     for (const auto& path : paths)
-      if (const auto argument = fileCommandPath(baseline, target, path)) out.push_back(makeCommand(UwfmgrKind::FileAddExclusion, {*argument}));
+      if (const auto argument = fileCommandPath(plan, target, path)) out.push_back(makeCommand(UwfmgrKind::FileAddExclusion, {*argument}));
   for (const auto& [target, paths] : c.removeFileExclusions)
     for (const auto& path : paths)
-      if (const auto argument = fileCommandPath(baseline, target, path)) out.push_back(makeCommand(UwfmgrKind::FileRemoveExclusion, {*argument}));
+      if (const auto argument = fileCommandPath(plan, target, path)) out.push_back(makeCommand(UwfmgrKind::FileRemoveExclusion, {*argument}));
   for (const auto& k : c.addRegistryExclusions) out.push_back(makeCommand(UwfmgrKind::RegistryAddExclusion, {k}));
   for (const auto& k : c.removeRegistryExclusions) out.push_back(makeCommand(UwfmgrKind::RegistryRemoveExclusion, {k}));
 
-  return out;
-}
-
-std::vector<UwfmgrCommand> renderSession(const core::SessionSnapshot& s) {
-  std::vector<UwfmgrCommand> out;
-
-  out.push_back(makeCommand(s.filter.enabled ? UwfmgrKind::FilterEnable : UwfmgrKind::FilterDisable));
-  const auto allOverlay = writableObservedOverlay(s.overlay);
-  const auto overlay = renderOverlayChanges(s.overlay, allOverlay);
-  out.insert(out.end(), overlay.begin(), overlay.end());
-
-  for (const auto& volume : s.volumes) {
-    const auto id = compat::parseVolumeId(volume.volumeName);
-    const auto address = core::volumeConfigurationAddress(volume);
-    if (id || !address.empty())
-      out.push_back(makeCommand(volume.isProtected ? UwfmgrKind::VolumeProtect : UwfmgrKind::VolumeUnprotect, {id ? compat::volumePath(*id) : address}));
-  }
-
-  // Only emit a path when uwfmgr will resolve it to this configuration's GUID.
-  for (const auto& [identity, paths] : s.fileExclusions)
-    for (const auto& path : paths)
-      if (const auto argument = fileCommandPath(s, identity, path, true)) out.push_back(makeCommand(UwfmgrKind::FileAddExclusion, {*argument}));
-  for (const auto& k : s.registryExclusions) out.push_back(makeCommand(UwfmgrKind::RegistryAddExclusion, {k}));
+  if (c.setFilterEnabled && *c.setFilterEnabled) out.push_back(makeCommand(UwfmgrKind::FilterEnable));
 
   return out;
-}
-
-std::vector<UwfmgrCommand> renderPlannedSession(const core::SessionSnapshot& baseline, const core::PendingChanges& changes) {
-  // Render the writable target, not an abnormal old observation as an
-  // intermediate executable command. A repaired target can still be exported.
-  auto target = baseline;
-  target.overlay.type = changes.setOverlay.type.value_or(baseline.overlay.type);
-  target.overlay.maximumSizeMb = changes.setOverlay.maximumSizeMb.value_or(baseline.overlay.maximumSizeMb);
-  auto commands = renderSession(target);
-  std::map<std::pair<UwfmgrKind, std::string>, std::size_t> targets;
-  for (std::size_t index = 0; index < commands.size(); ++index) targets.emplace(commandTarget(commands[index]), index);
-
-  for (auto& command : renderPendingChanges(changes, baseline)) {
-    const auto [position, inserted] = targets.emplace(commandTarget(command), commands.size());
-    if (inserted)
-      commands.push_back(std::move(command));
-    else
-      commands[position->second] = std::move(command);
-  }
-  // Replacing targets preserves old positions; rebuild overlay dependency order from the baseline.
-  auto targetOverlay = target.overlay;
-  targetOverlay.warningThresholdMb = changes.setOverlay.warningThresholdMb.value_or(baseline.overlay.warningThresholdMb);
-  targetOverlay.criticalThresholdMb = changes.setOverlay.criticalThresholdMb.value_or(baseline.overlay.criticalThresholdMb);
-  const auto allOverlay = writableObservedOverlay(targetOverlay);
-  const auto overlay = renderOverlayChanges(baseline.overlay, allOverlay);
-  std::copy(overlay.begin(), overlay.end(), commands.begin() + 1);
-  return commands;
 }
 
 std::vector<UwfmgrCommand> renderPolicyChanges(const OverlayPolicyDelta& delta) {
@@ -263,29 +261,34 @@ std::vector<UwfmgrCommand> renderPolicyChanges(const OverlayPolicyDelta& delta) 
 }
 void chainConfigurationDependencies(const ConfigurationPlan& plan, std::vector<UwfmgrCommand>& commands) {
   // A script cannot recover structured errors. Stop the configuration command
-  // chain after the first failing command.
+  // chain after the first failing command whenever cross-command ordering or
+  // filter-enable safety requires every predecessor to succeed (matching the
+  // desktop executor's !journal.hasFailures() gate on FilterEnable).
   const bool createsFileTarget = std::ranges::any_of(plan.changes.addFileExclusions, [&](const auto& target) {
     return !target.second.empty() && !nextVolumeRegistrationExists(plan.snapshot.next, target.first);
   });
-  if (plan.hasPolicyContext || !plan.overlayPolicy.empty() || createsFileTarget || !plan.maintenance.empty())
+  const bool enablesFilter = std::ranges::any_of(commands, [](const auto& command) { return command.kind == UwfmgrKind::FilterEnable; });
+  const bool createsSwapfile = std::ranges::any_of(commands, [](const auto& command) { return command.kind == UwfmgrKind::VolumeCreateSwapfile; });
+  if (plan.policySnapshot.transportAvailable || !plan.overlayPolicy.empty() || createsFileTarget || !plan.maintenance.empty() || enablesFilter ||
+      createsSwapfile)
     for (std::size_t index = 0; index < commands.size(); ++index) commands[index].requiresPrevious = index != 0;
 }
-std::vector<UwfmgrCommand> renderConfigurationPlan(const ConfigurationPlan& plan) {
+std::vector<UwfmgrCommand> renderConfigurationPlan(const ConfigurationPlan& plan, const std::vector<ConfigurationPhase>& phases) {
   std::vector<UwfmgrCommand> commands;
-  for (const auto& phase : configurationPhases(plan)) {
+  for (const auto& phase : phases) {
     std::visit(
         [&](const auto& payload) {
           using Payload = std::decay_t<decltype(payload)>;
           if constexpr (std::is_same_v<Payload, ConfigurationBulkProtectionPhase>) {
             appendBulkCommands(plan, payload.enabled, commands);
           } else if constexpr (std::is_same_v<Payload, ConfigurationSettingsPhase>) {
-            const auto settings = renderPendingChanges(payload.settings, plan.snapshot.next);
+            const auto settings = renderPendingChanges(payload.settings, plan);
             commands.insert(commands.end(), settings.begin(), settings.end());
           } else if constexpr (std::is_same_v<Payload, ConfigurationOverlayPolicyPhase>) {
             const auto policy = renderPolicyChanges(payload.changes);
             commands.insert(commands.end(), policy.begin(), policy.end());
           } else if constexpr (std::is_same_v<Payload, ConfigurationMaintenancePhase>) {
-            appendMaintenanceCommands(payload.changes, commands);
+            appendMaintenanceCommands(plan, payload.changes, commands);
           }
         },
         phase);
@@ -294,76 +297,214 @@ std::vector<UwfmgrCommand> renderConfigurationPlan(const ConfigurationPlan& plan
   return commands;
 }
 
-std::vector<UwfmgrCommand> renderPlannedConfiguration(const ConfigurationPlan& plan) {
-  const auto phases = configurationPhases(plan);
-  core::PendingChanges ordinarySettings;
-  bool hasSettingsPhase = false;
-  for (const auto& phase : phases) {
-    if (std::holds_alternative<ConfigurationBulkProtectionPhase>(phase)) break;
-    if (const auto* settings = std::get_if<ConfigurationSettingsPhase>(&phase)) {
-      if (!hasSettingsPhase) ordinarySettings = settings->settings;
-      hasSettingsPhase = true;
+std::optional<QString> observedConfiguredSwapfileVolume(const ConfigurationPlan& plan) {
+  if (!plan.maintenanceSnapshot || plan.maintenanceSnapshot->storage.next.origin != OverlayStorageOrigin::ConfiguredMarker ||
+      !plan.maintenanceSnapshot->storage.next.volumeId || plan.maintenanceSnapshot->storage.next.volumeId->isEmpty())
+    return std::nullopt;
+  return plan.maintenanceSnapshot->storage.next.volumeId;
+}
+
+struct PlannedConfigurationRender {
+  std::vector<UwfmgrCommand> commands;
+  bool omittedObservedOverlay = false;
+};
+
+struct BaselineVolumeFilter {
+  bool hasBulkProtection = false;
+  bool useExplicitBulkScope = false;
+  std::set<std::string> bulkCoveredGuids;
+  std::set<std::string> postBulkExplicitVolumes;
+
+  [[nodiscard]] bool includes(const core::VolumeRecord& volume) const {
+    if (!hasBulkProtection) return true;
+    const auto id = compat::parseVolumeId(volume.volumeName);
+    const auto address = core::volumeMountDriveLetter(volume);
+    if ((id && postBulkExplicitVolumes.contains(*id)) || (!address.empty() && postBulkExplicitVolumes.contains(address))) return false;
+    // Only omit a volume's baseline command when the confirmed bulk scope
+    // explicitly includes its GUID. A drive letter alone does not establish
+    // `volume protect all` eligibility (removable media, unsupported bus, or
+    // driver eligibility exclusion can leave a mounted volume outside bulk coverage).
+    return !useExplicitBulkScope || !id || !bulkCoveredGuids.contains(*id);
+  }
+};
+
+BaselineVolumeFilter buildBaselineVolumeFilter(const ConfigurationPlan& plan) {
+  BaselineVolumeFilter filter;
+  filter.hasBulkProtection = plan.maintenance.allVolumesProtected.has_value();
+  if (!filter.hasBulkProtection) return filter;
+  if (plan.maintenanceSnapshot) {
+    const bool enableBulk = *plan.maintenance.allVolumesProtected;
+    const auto& scope =
+        enableBulk ? plan.maintenanceSnapshot->bulkProtection.protectAll.targetVolumes : plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes;
+    if (scope && (enableBulk || bulkScopeExportable(plan))) {
+      filter.useExplicitBulkScope = true;
+      for (const auto& volume : *scope)
+        if (const auto id = compat::parseVolumeId(volume.toStdString())) filter.bulkCoveredGuids.insert(*id);
     }
   }
-  std::vector<UwfmgrCommand> commands;
-  const auto fullSettings = renderPlannedSession(plan.snapshot.next, ordinarySettings);
-  bool settingsRendered = false;
-  const auto appendSettings = [&] {
-    if (settingsRendered) return;
-    commands.insert(commands.end(), fullSettings.begin(), fullSettings.end());
-    settingsRendered = true;
-  };
-  bool flagsRendered = false;
-  const auto appendObservedFlags = [&] {
-    if (flagsRendered) return;
-    flagsRendered = true;
-    // A type mutation may normalize unedited flags. Export only explicit intent in that case.
-    const bool changesType =
-        plan.maintenance.storageVolume.has_value() || (plan.changes.setOverlay.type && *plan.changes.setOverlay.type != plan.snapshot.next.overlay.type);
-    if (changesType || plan.policySnapshot.next.flags.status != PolicyObservationStatus::Available || !plan.policySnapshot.next.flags.value) return;
-    const auto flags = *plan.policySnapshot.next.flags.value;
-    const auto append = [&](UwfmgrKind kind, bool value) {
-      if (std::ranges::none_of(commands, [kind](const auto& command) { return command.kind == kind; }))
-        commands.push_back(makeCommand(kind, {value ? "on" : "off"}));
-    };
-    append(UwfmgrKind::OverlaySetPassthrough, plan.overlayPolicy.passthrough.value_or(flags.passthrough()));
-    append(UwfmgrKind::OverlaySetPersistent, plan.overlayPolicy.persistent.value_or(flags.persistent()));
-    append(UwfmgrKind::OverlaySetReadOnlyMedia, plan.overlayPolicy.readOnlyMedia.value_or(flags.readOnlyMedia()));
-  };
-  bool bulkRendered = false;
-  bool storageRendered = false;
-  for (const auto& phase : phases) {
-    std::visit(
-        [&](const auto& payload) {
-          using Payload = std::decay_t<decltype(payload)>;
-          if constexpr (std::is_same_v<Payload, ConfigurationSettingsPhase>) {
-            if (bulkRendered || storageRendered) {
-              // Exceptions are explicit intent even when they restore the observed baseline.
-              const auto exceptions = renderPendingChanges(payload.settings, plan.snapshot.next);
-              commands.insert(commands.end(), exceptions.begin(), exceptions.end());
-            } else {
-              appendSettings();
-            }
-          } else if constexpr (std::is_same_v<Payload, ConfigurationOverlayPolicyPhase>) {
-            if (!hasSettingsPhase) appendSettings();
-            const auto policyCommands = renderPolicyChanges(payload.changes);
-            commands.insert(commands.end(), policyCommands.begin(), policyCommands.end());
-          } else if constexpr (std::is_same_v<Payload, ConfigurationBulkProtectionPhase>) {
-            appendSettings();
-            appendObservedFlags();
-            appendBulkCommands(plan, payload.enabled, commands);
-            bulkRendered = true;
-          } else if constexpr (std::is_same_v<Payload, ConfigurationMaintenancePhase>) {
-            if (payload.changes.storageVolume) appendSettings();
-            appendMaintenanceCommands(payload.changes, commands);
-            storageRendered = storageRendered || payload.changes.storageVolume.has_value();
-          }
-        },
-        phase);
+  for (const auto& [target, want] : plan.changes.volumeProtect) {
+    (void)want;
+    if (const auto id = volumeOwnerId(plan, target)) filter.postBulkExplicitVolumes.insert(*id);
+    if (const auto letter = plan.volumeDriveLetter(target); !letter.empty()) filter.postBulkExplicitVolumes.insert(letter);
   }
-  appendSettings();
-  appendObservedFlags();
-  return commands;
+  return filter;
+}
+
+template <class Populate>
+void appendMergedBlock(std::vector<UwfmgrCommand>& commands, Populate&& populate) {
+  std::vector<UwfmgrCommand> block;
+  std::map<std::pair<UwfmgrKind, std::string>, std::size_t> targets;
+  const auto merge = [&](UwfmgrCommand command) {
+    const auto [position, inserted] = targets.emplace(commandTarget(command), block.size());
+    if (inserted)
+      block.push_back(std::move(command));
+    else
+      block[position->second] = std::move(command);
+  };
+  populate(merge);
+  commands.insert(commands.end(), std::make_move_iterator(block.begin()), std::make_move_iterator(block.end()));
+}
+
+void appendVolumeAndExclusionCommands(const ConfigurationPlan& plan, const BaselineVolumeFilter& volumeFilter, std::vector<UwfmgrCommand>& commands) {
+  const auto emitVolume = [&](const auto& sink, const std::string& target, const bool protect) {
+    sink(makeCommand(protect ? UwfmgrKind::VolumeProtect : UwfmgrKind::VolumeUnprotect, {volumeCommandAddress(plan, target)}));
+  };
+  appendMergedBlock(commands, [&](const auto& merge) {
+    for (const auto& volume : plan.snapshot.next.volumes) {
+      if (!volumeFilter.includes(volume)) continue;
+      const auto address = recordDriveLetter(plan, volume);
+      const auto id = compat::parseVolumeId(volume.volumeName);
+      if (!address.empty() || id)
+        merge(
+            makeCommand(volume.isProtected ? UwfmgrKind::VolumeProtect : UwfmgrKind::VolumeUnprotect, {!address.empty() ? address : compat::volumePath(*id)}));
+    }
+    if (!volumeFilter.hasBulkProtection) {
+      for (const auto& [target, want] : plan.changes.volumeProtect) emitVolume(merge, target, want);
+    }
+  });
+  if (volumeFilter.hasBulkProtection) {
+    appendBulkCommands(plan, *plan.maintenance.allVolumesProtected, commands);
+    for (const auto& [target, want] : plan.changes.volumeProtect)
+      emitVolume([&](UwfmgrCommand command) { commands.push_back(std::move(command)); }, target, want);
+  }
+  appendMergedBlock(commands, [&](const auto& merge) {
+    for (const auto& [identity, paths] : plan.snapshot.next.fileExclusions)
+      for (const auto& path : paths)
+        if (const auto argument = fileCommandPath(plan, identity, path, true)) merge(makeCommand(UwfmgrKind::FileAddExclusion, {*argument}));
+    for (const auto& [target, paths] : plan.changes.addFileExclusions)
+      for (const auto& path : paths)
+        if (const auto argument = fileCommandPath(plan, target, path)) merge(makeCommand(UwfmgrKind::FileAddExclusion, {*argument}));
+    for (const auto& [target, paths] : plan.changes.removeFileExclusions)
+      for (const auto& path : paths)
+        if (const auto argument = fileCommandPath(plan, target, path)) merge(makeCommand(UwfmgrKind::FileRemoveExclusion, {*argument}));
+  });
+  appendMergedBlock(commands, [&](const auto& merge) {
+    for (const auto& key : plan.snapshot.next.registryExclusions) merge(makeCommand(UwfmgrKind::RegistryAddExclusion, {key}));
+    for (const auto& key : plan.changes.addRegistryExclusions) merge(makeCommand(UwfmgrKind::RegistryAddExclusion, {key}));
+    for (const auto& key : plan.changes.removeRegistryExclusions) merge(makeCommand(UwfmgrKind::RegistryRemoveExclusion, {key}));
+  });
+}
+
+PlannedConfigurationRender renderPlannedConfiguration(const ConfigurationPlan& plan, const std::vector<ConfigurationPhase>& phases) {
+  const bool finalFilterEnable = plan.changes.setFilterEnabled.value_or(plan.snapshot.next.filter.enabled);
+  const auto overlayBaseline = plan.overlayBaseline();
+  const auto targetOverlay = configurationOverlayTarget(plan);
+  // Step 2 renders explicit overlay type/size/threshold commands before Step 3's
+  // swapfile creation (which independently switches sub-1024 RAM hosts to Disk).
+  auto sessionOverlay = overlayBaseline;
+  if (plan.changes.setOverlay.type) sessionOverlay.type = *plan.changes.setOverlay.type;
+  if (plan.changes.setOverlay.maximumSizeMb) sessionOverlay.maximumSizeMb = *plan.changes.setOverlay.maximumSizeMb;
+  if (plan.changes.setOverlay.warningThresholdMb) sessionOverlay.warningThresholdMb = *plan.changes.setOverlay.warningThresholdMb;
+  if (plan.changes.setOverlay.criticalThresholdMb) sessionOverlay.criticalThresholdMb = *plan.changes.setOverlay.criticalThresholdMb;
+  const bool omittedObservedOverlay = !core::validOverlayTarget(sessionOverlay.type, sessionOverlay.maximumSizeMb);
+  const auto volumeFilter = buildBaselineVolumeFilter(plan);
+
+  // Deterministic dependency order for target-configuration scripts
+  // (applied while Current UWF is disabled):
+  //   0. `filter disable` upfront when target disables UWF (never blocked by an
+  //      offline swapfile volume or failing overlay/exclusion write), immediately
+  //      followed by Disk `overlay set-passthrough off` when target wants it off
+  //      (disabling UWF while Current UWF is off enables Passthrough on a Disk host)
+  //   1. Pre-type cleanup (read-only-media off when entering Disk)
+  //   2. Overlay size/type/thresholds (in baseline dependency order)
+  //   3. Swapfile host creation (staged or observed ConfiguredMarker; creating
+  //      storage resets Persistent and enables Passthrough, so it must precede
+  //      final target overlay flags)
+  //   4. Overlay flags (except Disk Passthrough=off when FilterEnable follows;
+  //      also re-applied after `overlay set-type Disk` / swapfile for cross-host
+  //      RAM->Disk replay safety)
+  //   5. Volumes (non-bulk or bulk + explicit exceptions) and file/registry exclusions
+  //   6. Final `filter enable` (enabling UWF while Current UWF is off enables
+  //      Passthrough on Disk, so Disk Passthrough=off must follow)
+  //   7. Post-`filter enable` Disk `overlay set-passthrough off`
+  const auto targetOverlayType = targetOverlay.overlay.type;
+
+  OverlayPolicyDelta preTypePolicy;
+  OverlayPolicyDelta postStoragePolicy;
+  std::optional<QString> swapfileVolume = plan.maintenance.storageVolume;
+  if (!swapfileVolume && targetOverlayType == core::OverlayType::Disk) swapfileVolume = observedConfiguredSwapfileVolume(plan);
+
+  for (const auto& phase : phases) {
+    if (const auto* policy = std::get_if<ConfigurationOverlayPolicyPhase>(&phase)) {
+      auto& bucket = policy->order == OverlayPolicyPhaseOrder::BeforeSettings ? preTypePolicy : postStoragePolicy;
+      if (policy->changes.passthrough) bucket.passthrough = policy->changes.passthrough;
+      if (policy->changes.persistent) bucket.persistent = policy->changes.persistent;
+      if (policy->changes.readOnlyMedia) bucket.readOnlyMedia = policy->changes.readOnlyMedia;
+      if (policy->changes.reset) bucket.reset = policy->changes.reset;
+    }
+  }
+  // Emit the full normalized final target flags whenever overlay flags were
+  // observed, including across RAM <-> Disk transitions so replaying on a host
+  // already in the target type cannot retain stale Persistent/Passthrough bits.
+  if (const auto& finalFlags = targetOverlay.flags) {
+    if (!postStoragePolicy.passthrough && !preTypePolicy.passthrough) postStoragePolicy.passthrough = finalFlags->passthrough();
+    if (!postStoragePolicy.persistent && !preTypePolicy.persistent) postStoragePolicy.persistent = finalFlags->persistent();
+    if (!postStoragePolicy.readOnlyMedia && !preTypePolicy.readOnlyMedia) postStoragePolicy.readOnlyMedia = finalFlags->readOnlyMedia();
+  }
+  const bool deferDiskPassthroughOff = finalFilterEnable && targetOverlayType == core::OverlayType::Disk && postStoragePolicy.passthrough == false;
+  if (deferDiskPassthroughOff) postStoragePolicy.passthrough.reset();
+  const bool immediateDiskPassthroughOffAfterDisable = !finalFilterEnable && overlayBaseline.type == core::OverlayType::Disk &&
+                                                       targetOverlayType == core::OverlayType::Disk && postStoragePolicy.passthrough == false;
+
+  std::vector<UwfmgrCommand> commands;
+  const auto append = [&](const std::vector<UwfmgrCommand>& extra) { commands.insert(commands.end(), extra.begin(), extra.end()); };
+
+  // 0. Upfront filter disable (and immediate Disk Passthrough=off restoration).
+  if (!finalFilterEnable) {
+    commands.push_back(makeCommand(UwfmgrKind::FilterDisable));
+    if (immediateDiskPassthroughOffAfterDisable) commands.push_back(makeCommand(UwfmgrKind::OverlaySetPassthrough, {"off"}));
+  }
+
+  // 1. Pre-type policy cleanup.
+  append(renderPolicyChanges(preTypePolicy));
+
+  // 2. Overlay size/type/thresholds (render the writable target directly).
+  const auto overlayCommands = renderOverlayChanges(overlayBaseline, writableObservedOverlay(sessionOverlay));
+  const bool emitsDiskType = std::ranges::any_of(overlayCommands, [](const auto& command) {
+    return command.kind == UwfmgrKind::OverlaySetType && !command.args.empty() && command.args.front() == "Disk";
+  });
+  append(overlayCommands);
+
+  // 3. Swapfile host creation (strictly before final overlay flags).
+  if (swapfileVolume) {
+    commands.push_back(makeCommand(UwfmgrKind::VolumeCreateSwapfile, {volumeCommandAddress(plan, swapfileVolume->toStdString())}));
+  }
+
+  // 4. Overlay flags (survive overlay type change and swapfile creation; avoid
+  //    duplicating Passthrough=off when neither set-type Disk nor swapfile ran).
+  if (immediateDiskPassthroughOffAfterDisable && !emitsDiskType && !swapfileVolume) postStoragePolicy.passthrough.reset();
+  append(renderPolicyChanges(postStoragePolicy));
+
+  // 5. Volumes (non-bulk or bulk + explicit exceptions) and file/registry exclusions.
+  appendVolumeAndExclusionCommands(plan, volumeFilter, commands);
+
+  // 6. Final filter enable.
+  if (finalFilterEnable) commands.push_back(makeCommand(UwfmgrKind::FilterEnable));
+
+  // 7. Post-filter-enable Disk Passthrough=off.
+  if (deferDiskPassthroughOff) commands.push_back(makeCommand(UwfmgrKind::OverlaySetPassthrough, {"off"}));
+
+  return {std::move(commands), omittedObservedOverlay};
 }
 std::vector<ConfigurationScriptOmission> changeOmissions(const ConfigurationPlan& plan) {
   using Kind = ConfigurationScriptOmissionKind;
@@ -374,7 +515,7 @@ std::vector<ConfigurationScriptOmission> changeOmissions(const ConfigurationPlan
   }
   for (const auto* edits : {&plan.changes.addFileExclusions, &plan.changes.removeFileExclusions})
     for (const auto& [target, paths] : *edits)
-      if (std::ranges::any_of(paths, [&](const auto& path) { return !fileCommandPath(plan.snapshot.next, target, path); }))
+      if (std::ranges::any_of(paths, [&](const auto& path) { return !fileCommandPath(plan, target, path); }))
         if (const ConfigurationScriptOmission omission{Kind::VolumeWithoutDrive, target}; std::ranges::find(result, omission) == result.end())
           result.push_back(omission);
   if (plan.changes.setPersistDomainSecretKey) result.push_back({Kind::DomainPersistence, {}});
@@ -384,11 +525,14 @@ std::vector<ConfigurationScriptOmission> changeOmissions(const ConfigurationPlan
   return result;
 }
 ConfigurationScript expressibleScript(std::vector<UwfmgrCommand> commands, std::vector<ConfigurationScriptOmission> omissions) {
+  const bool missingVolumeWithoutDrive =
+      std::ranges::any_of(omissions, [](const auto& omission) { return omission.kind == ConfigurationScriptOmissionKind::VolumeWithoutDrive; });
   ConfigurationScript result{{}, std::move(omissions)};
   bool predecessorOmitted = false;
   for (auto& command : commands) {
     const bool unsupported = !isUwfmgrCommandRepresentable(command);
-    if (unsupported || (command.requiresPrevious && predecessorOmitted)) {
+    const bool blockedFilterEnable = command.kind == UwfmgrKind::FilterEnable && missingVolumeWithoutDrive;
+    if (unsupported || blockedFilterEnable || (command.requiresPrevious && predecessorOmitted)) {
       result.omissions.push_back({unsupported ? ConfigurationScriptOmissionKind::UnrepresentableArgument : ConfigurationScriptOmissionKind::DependentCommand,
                                   command.args.empty() ? std::string{} : command.args.front()});
       predecessorOmitted = true;
@@ -399,96 +543,134 @@ ConfigurationScript expressibleScript(std::vector<UwfmgrCommand> commands, std::
   }
   return result;
 }
-}  // namespace
-
-ConfigurationScript configurationChangeScript(const ConfigurationPlan& plan) {
-  auto result = expressibleScript(renderConfigurationPlan(plan), changeOmissions(plan));
+QString omissionDescription(const ConfigurationScriptOmissionKind kind) {
+  switch (kind) {
+    case ConfigurationScriptOmissionKind::VolumeBinding:
+      return ApplicationText::tr("Volume binding");
+    case ConfigurationScriptOmissionKind::DomainPersistence:
+      return ApplicationText::tr("Domain Secret Key persistence");
+    case ConfigurationScriptOmissionKind::LicensePersistence:
+      return ApplicationText::tr("Terminal Services license persistence");
+    case ConfigurationScriptOmissionKind::VolumeWithoutDrive:
+      return ApplicationText::tr("Settings without a reliable drive-letter address");
+    case ConfigurationScriptOmissionKind::FileStaging:
+      return ApplicationText::tr("File staging");
+    case ConfigurationScriptOmissionKind::UnrepresentableArgument:
+      return ApplicationText::tr("Settings with control characters in paths or names");
+    case ConfigurationScriptOmissionKind::DependentCommand:
+      return ApplicationText::tr("Commands that depend on omitted settings");
+    case ConfigurationScriptOmissionKind::InvalidObservedOverlayStorage:
+      return ApplicationText::tr("Observed overlay storage outside the writable size/type range");
+    case ConfigurationScriptOmissionKind::IncompleteVolumeScope:
+      return ApplicationText::tr("Bulk unprotection requires a confirmed complete next-session volume scope.");
+    case ConfigurationScriptOmissionKind::IncompleteVolumeInventory:
+      return ApplicationText::tr("The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.");
+    case ConfigurationScriptOmissionKind::CurrentSessionAction:
+      return ApplicationText::tr("Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)");
+    case ConfigurationScriptOmissionKind::OverlayStorageLocation:
+      return ApplicationText::tr("Disk overlay storage location");
+  }
+  return {};
+}
+ConfigurationScript buildChangeScript(const ConfigurationPlan& plan, const std::vector<ConfigurationPhase>& phases) {
+  auto result = expressibleScript(renderConfigurationPlan(plan, phases), changeOmissions(plan));
   result.exportSupported = bulkScopeExportable(plan);
   return result;
 }
 
-ConfigurationScript configurationTargetScript(const ConfigurationPlan& plan) {
+ConfigurationScript buildTargetScript(const ConfigurationPlan& plan, const std::vector<ConfigurationPhase>& phases) {
   auto omissions = changeOmissions(plan);
   const auto append = [&](ConfigurationScriptOmission omission) {
     if (std::ranges::find(omissions, omission) == omissions.end()) omissions.push_back(std::move(omission));
   };
   using Kind = ConfigurationScriptOmissionKind;
-  const auto& overlay = plan.snapshot.next.overlay;
-  if (!core::validOverlayTarget(plan.changes.setOverlay.type.value_or(overlay.type), plan.changes.setOverlay.maximumSizeMb.value_or(overlay.maximumSizeMb)))
-    append({Kind::InvalidObservedOverlayStorage, {}});
+  if (!plan.snapshot.next.volumeInventoryComplete) {
+    append({Kind::IncompleteVolumeInventory, {}});
+    return {{}, std::move(omissions), false, ConfigurationScriptScope::NextConfiguration};
+  }
+  auto rendered = renderPlannedConfiguration(plan, phases);
+  if (rendered.omittedObservedOverlay) append({Kind::InvalidObservedOverlayStorage, {}});
+  const auto target = configurationOverlayTarget(plan);
+  const auto targetOverlayType = target.overlay.type;
+  // uwfmgr can create a swapfile on an explicit volume, but has no command to
+  // clear an existing explicit SwapfileSize marker back to SystemDriveDefault.
+  // Report OverlayStorageLocation whenever a Disk target emits no swapfile command.
+  if (targetOverlayType == core::OverlayType::Disk && !plan.maintenance.storageVolume && !observedConfiguredSwapfileVolume(plan))
+    append({Kind::OverlayStorageLocation, {}});
   for (const auto& volume : plan.snapshot.next.volumes) {
-    const auto address = core::volumeConfigurationAddress(volume);
+    const auto address = recordDriveLetter(plan, volume);
     const auto& identity = address.empty() ? volume.volumeName : address;
     append({Kind::VolumeBinding, identity});
     if (address.empty() && !compat::parseVolumeId(volume.volumeName) && plan.maintenance.allVolumesProtected != false)
       append({Kind::VolumeWithoutDrive, volume.volumeName});
   }
   for (const auto& [volume, paths] : plan.snapshot.next.fileExclusions)
-    if (std::ranges::any_of(paths, [&](const auto& path) { return !fileCommandPath(plan.snapshot.next, volume, path, true); }))
-      append({Kind::VolumeWithoutDrive, volume});
+    if (std::ranges::any_of(paths, [&](const auto& path) { return !fileCommandPath(plan, volume, path, true); })) append({Kind::VolumeWithoutDrive, volume});
   append({Kind::DomainPersistence, {}});
   append({Kind::LicensePersistence, {}});
-  auto commands = renderPlannedConfiguration(plan);
+  auto commands = std::move(rendered.commands);
   // A reproducible next-session snapshot is applied with UWF disabled. Actions
   // admitted against the active session belong only to the Pending changes
   // product. Project the command scope before building the dependency chain,
   // including a leading reset cancellation that preceded configuration writes.
-  if (std::erase_if(commands, [](const auto& command) { return isCurrentSessionAction(command.kind); }) != 0) append({Kind::CurrentSessionAction, {}});
+  const auto erased = std::erase_if(commands, [](const auto& command) { return isCurrentSessionAction(command.kind); });
+  if (erased != 0 || plan.maintenance.hormEnabled || plan.maintenance.fullCommit || plan.overlayPolicy.reset) append({Kind::CurrentSessionAction, {}});
   chainConfigurationDependencies(plan, commands);
   auto result = expressibleScript(std::move(commands), std::move(omissions));
   result.scope = ConfigurationScriptScope::NextConfiguration;
   result.exportSupported = bulkScopeExportable(plan);
   return result;
 }
+}  // namespace
+
+ConfigurationScript configurationChangeScript(const ConfigurationPlan& plan) { return buildChangeScript(plan, configurationPhases(plan)); }
+
+ConfigurationScript configurationTargetScript(const ConfigurationPlan& plan) { return buildTargetScript(plan, configurationPhases(plan)); }
+
+ConfigurationScripts configurationScripts(const ConfigurationPlan& plan) {
+  const auto phases = configurationPhases(plan);
+  return {buildChangeScript(plan, phases), buildTargetScript(plan, phases)};
+}
 
 std::string configurationScriptScope(const ConfigurationScript& script) {
   std::string text;
-  if (script.scope == ConfigurationScriptScope::NextConfiguration)
-    text = ApplicationText::tr(
-               "This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.")
-               .toStdString();
+  if (script.scope == ConfigurationScriptScope::NextConfiguration && !script.commands.empty()) {
+    const bool removesExclusions = std::ranges::any_of(script.commands, [](const auto& command) {
+      return command.kind == UwfmgrKind::FileRemoveExclusion || command.kind == UwfmgrKind::RegistryRemoveExclusion;
+    });
+    text =
+        (removesExclusions
+             ? ApplicationText::tr(
+                   "This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. "
+                   "This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.")
+             : ApplicationText::tr(
+                   "This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. "
+                   "File and registry exclusions in this script are additive and do not remove existing exclusions."))
+            .toStdString();
+  }
   if (script.omissions.empty()) return text;
   if (!text.empty()) text += "\n\n";
   text += ApplicationText::tr("This script contains only settings supported by uwfmgr commands. Not included:").toStdString();
   std::set<ConfigurationScriptOmissionKind> described;
   for (const auto& omission : script.omissions) {
     if (!described.insert(omission.kind).second) continue;
-    QString description;
-    switch (omission.kind) {
-      case ConfigurationScriptOmissionKind::VolumeBinding:
-        description = ApplicationText::tr("Volume binding");
-        break;
-      case ConfigurationScriptOmissionKind::DomainPersistence:
-        description = ApplicationText::tr("Domain Secret Key persistence");
-        break;
-      case ConfigurationScriptOmissionKind::LicensePersistence:
-        description = ApplicationText::tr("Terminal Services license persistence");
-        break;
-      case ConfigurationScriptOmissionKind::VolumeWithoutDrive:
-        description = ApplicationText::tr("Settings without a reliable drive-letter address");
-        break;
-      case ConfigurationScriptOmissionKind::FileStaging:
-        description = ApplicationText::tr("File staging");
-        break;
-      case ConfigurationScriptOmissionKind::UnrepresentableArgument:
-        description = ApplicationText::tr("Settings with control characters in paths or names");
-        break;
-      case ConfigurationScriptOmissionKind::DependentCommand:
-        description = ApplicationText::tr("Commands that depend on omitted settings");
-        break;
-      case ConfigurationScriptOmissionKind::InvalidObservedOverlayStorage:
-        description = ApplicationText::tr("Observed overlay storage outside the writable size/type range");
-        break;
-      case ConfigurationScriptOmissionKind::IncompleteVolumeScope:
-        description = ApplicationText::tr("Bulk unprotection requires a confirmed complete next-session volume scope.");
-        break;
-      case ConfigurationScriptOmissionKind::CurrentSessionAction:
-        description = ApplicationText::tr("Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)");
-        break;
-    }
     // Scope comments describe controlled setting categories, never arbitrary
     // target names or paths that could become CMD syntax when copied.
-    text += "\n- " + description.toStdString();
+    text += "\n- " + omissionDescription(omission.kind).toStdString();
+  }
+  return text;
+}
+
+std::string configurationScriptExportRestriction(const ConfigurationScript& script) {
+  if (script.exportSupported) return {};
+  std::string text;
+  std::set<ConfigurationScriptOmissionKind> described;
+  for (const auto& omission : script.omissions) {
+    if (omission.kind != ConfigurationScriptOmissionKind::IncompleteVolumeScope && omission.kind != ConfigurationScriptOmissionKind::IncompleteVolumeInventory)
+      continue;
+    if (!described.insert(omission.kind).second) continue;
+    if (!text.empty()) text += '\n';
+    text += omissionDescription(omission.kind).toStdString();
   }
   return text;
 }

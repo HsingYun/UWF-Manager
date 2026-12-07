@@ -8,4 +8,5 @@
 
 namespace uwf::presentation {
 [[nodiscard]] QString runtimeWriteRestrictionText(app::RuntimeWriteRestriction restriction);
+[[nodiscard]] QString uwfUnavailableGuidanceText(bool compatibilityMode);
 }  // namespace uwf::presentation

@@ -3,7 +3,7 @@
 #include <QSignalSpy>
 #include <QTest>
 
-#include "application/configuration/overlay/OverlayPolicyEditor.h"
+#include "application/configuration/editing/OverlayPolicyEditor.h"
 #include "simulation/app/OverlayPolicy.h"
 
 namespace {
@@ -21,7 +21,7 @@ class OverlayPolicyEditorTests final : public QObject {
   }
   app::OverlayPolicySnapshot editablePolicy() const {
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled.value = false;
+    policy.current.filterEnabled = app::PolicyObservation<bool>::available(false);
     return policy;
   }
  private slots:
@@ -39,7 +39,8 @@ class OverlayPolicyEditorTests final : public QObject {
     auto state = snapshot();
     state.uwfAvailable = restriction != 0;
     state.elevated = restriction != 1;
-    editor.reset(editablePolicy(), state, restriction == 2 ? std::optional{true} : std::nullopt);
+    state.runtime.hormEnabled = restriction == 2 ? std::optional{true} : std::nullopt;
+    editor.reset(editablePolicy(), state);
     if (restriction == 3) editor.setControlsEnabled(false);
     const bool allowed = restriction < 0;
     QCOMPARE(editor.editingAllowed(), allowed);
@@ -57,8 +58,7 @@ class OverlayPolicyEditorTests final : public QObject {
   }
   void flagWritesRequireCurrentFilterOff_data() {
     QTest::addColumn<int>("field");
-    QTest::addColumn<int>("currentStatus");
-    QTest::addColumn<bool>("hasCurrentValue");
+    QTest::addColumn<int>("currentState");
     QTest::addColumn<bool>("currentFilter");
     QTest::addColumn<bool>("nextFilter");
     QTest::addColumn<bool>("ram");
@@ -77,19 +77,16 @@ class OverlayPolicyEditorTests final : public QObject {
                                                .arg(ram ? "ram" : "disk")
                                                .arg(static_cast<int>(field))
                                                .arg(initial)))
-                  << static_cast<int>(field) << static_cast<int>(app::PolicyObservationStatus::Available) << true << current << next << ram << initial
-                  << static_cast<int>(issue);
+                  << static_cast<int>(field) << 0 << current << next << ram << initial << static_cast<int>(issue);
             }
-    for (const auto status : {app::PolicyObservationStatus::Unobserved, app::PolicyObservationStatus::Unsupported, app::PolicyObservationStatus::Failed,
-                              app::PolicyObservationStatus::Available})
+    for (const int unknownState : {1, 2, 3})
       for (const auto field : {Field::Passthrough, Field::Persistent})
-        QTest::newRow(qUtf8Printable(QStringLiteral("unknown-current-%1-field-%2").arg(static_cast<int>(status)).arg(static_cast<int>(field))))
-            << static_cast<int>(field) << static_cast<int>(status) << false << false << true << false << true << static_cast<int>(Issue::FlagsUnavailable);
+        QTest::newRow(qUtf8Printable(QStringLiteral("unknown-current-%1-field-%2").arg(unknownState).arg(static_cast<int>(field))))
+            << static_cast<int>(field) << unknownState << false << true << false << true << static_cast<int>(Issue::FlagsUnavailable);
   }
   void flagWritesRequireCurrentFilterOff() {
     QFETCH(int, field);
-    QFETCH(int, currentStatus);
-    QFETCH(bool, hasCurrentValue);
+    QFETCH(int, currentState);
     QFETCH(bool, currentFilter);
     QFETCH(bool, nextFilter);
     QFETCH(bool, ram);
@@ -98,11 +95,14 @@ class OverlayPolicyEditorTests final : public QObject {
     const auto selected = static_cast<Field>(field);
     const auto expected = static_cast<Issue>(issue);
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled = {static_cast<app::PolicyObservationStatus>(currentStatus), hasCurrentValue ? std::optional{currentFilter} : std::nullopt};
-    policy.next.filterEnabled.value = nextFilter;
-    policy.next.overlayType.value = ram ? 0 : 1;
+    policy.current.filterEnabled = currentState == 0   ? app::PolicyObservation<bool>::available(currentFilter)
+                                   : currentState == 1 ? app::PolicyObservation<bool>::unobserved()
+                                   : currentState == 2 ? app::PolicyObservation<bool>::unsupported()
+                                                       : app::PolicyObservation<bool>::failed({});
+    policy.next.filterEnabled = app::PolicyObservation<bool>::available(nextFilter);
+    policy.next.overlayType = app::PolicyObservation<std::int64_t>::available(ram ? 0 : 1);
     const auto bit = selected == Field::Passthrough ? app::OverlayFlags::Passthrough : app::OverlayFlags::Persistent;
-    policy.next.flags.value = app::OverlayFlags{initial ? bit : 0};
+    policy.next.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{initial ? bit : 0});
     auto state = snapshot();
     state.current.filter.enabled = currentFilter;
     state.next.filter.enabled = nextFilter;
@@ -149,11 +149,10 @@ class OverlayPolicyEditorTests final : public QObject {
     QFETCH(bool, persistent);
     QFETCH(int, issue);
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled = current < 0 ? app::PolicyObservation<bool>{app::PolicyObservationStatus::Failed}
-                                               : app::PolicyObservation<bool>{app::PolicyObservationStatus::Available, current != 0};
-    policy.current.overlayType.value = type;
-    policy.current.flags.value = app::OverlayFlags{persistent ? app::OverlayFlags::Persistent : 0};
-    policy.resetPersistentState.value = initial ? 1 : 0;
+    policy.current.filterEnabled = current < 0 ? app::PolicyObservation<bool>::failed({}) : app::PolicyObservation<bool>::available(current != 0);
+    policy.current.overlayType = app::PolicyObservation<std::int64_t>::available(type);
+    policy.current.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{persistent ? app::OverlayFlags::Persistent : 0});
+    policy.resetPersistentState = app::PolicyObservation<std::int64_t>::available(initial ? 1 : 0);
     app::OverlayPolicyEditor editor;
     editor.reset(policy, snapshot());
     auto edit = editor.beginEdit();
@@ -217,7 +216,7 @@ class OverlayPolicyEditorTests final : public QObject {
   void cancellingClearDoesNotPermitAnIncompatiblePersistenceWrite() {
     app::OverlayPolicyEditor editor;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.resetPersistentState.value = 1;
+    policy.resetPersistentState = app::PolicyObservation<std::int64_t>::available(1);
     editor.reset(policy, snapshot());
     auto edit = editor.beginEdit();
     QCOMPARE(editor.disabledReason(edit, Field::Reset), Issue::None);
@@ -247,7 +246,7 @@ class OverlayPolicyEditorTests final : public QObject {
   void missingReadsDoNotBecomeOffAndOtherFieldsRemainEditable() {
     app::OverlayPolicyEditor editor;
     auto policy = editablePolicy();
-    policy.resetPersistentState = {app::PolicyObservationStatus::Failed};
+    policy.resetPersistentState = app::PolicyObservation<std::int64_t>::failed({});
     editor.reset(policy, snapshot());
     auto edit = editor.beginEdit();
     QVERIFY(!app::OverlayPolicyEditor::value(edit.values, Field::Reset));
@@ -255,7 +254,7 @@ class OverlayPolicyEditorTests final : public QObject {
     app::OverlayPolicyEditor::setValue(edit, Field::Passthrough, false);
     QVERIFY(editor.commit(edit));
     QVERIFY(!editor.pendingChanges().reset);
-    policy.next.flags = {app::PolicyObservationStatus::Failed};
+    policy.next.flags = app::PolicyObservation<app::OverlayFlags>::failed({});
     editor.reset(policy, snapshot());
     edit = editor.beginEdit();
     QVERIFY(!app::OverlayPolicyEditor::value(edit.values, Field::Passthrough));
@@ -278,34 +277,44 @@ class OverlayPolicyEditorTests final : public QObject {
     QVERIFY(editor.readOnly());
     QVERIFY(!editor.commit(editor.beginEdit()));
   }
-  void savedSelectorRemainsUneditable() {
+  void savedSelectorCanBeReplacedWithEitherExplicitResetMode() {
     app::OverlayPolicyEditor editor;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.resetPersistentState.value = 255;
+    policy.resetPersistentState = app::PolicyObservation<std::int64_t>::available(255);
+    editor.reset(policy, snapshot());
+    for (const bool clear : {false, true}) {
+      auto edit = editor.beginEdit();
+      QCOMPARE(editor.disabledReason(edit, Field::Reset), Issue::None);
+      app::OverlayPolicyEditor::setValue(edit, Field::Reset, clear);
+      QVERIFY(editor.commit(edit));
+      QCOMPARE(editor.pendingChanges().reset, clear ? app::PersistentReset::Clear : app::PersistentReset::Preserve);
+    }
+    policy.next.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{0});
     editor.reset(policy, snapshot());
     auto edit = editor.beginEdit();
-    QCOMPARE(editor.disabledReason(edit, Field::Reset), Issue::ResetUnknown);
-    app::OverlayPolicyEditor::setValue(edit, Field::Reset, true);
-    QVERIFY(!editor.commit(edit));
+    QCOMPARE(editor.disabledReason(edit, Field::Reset), Issue::None);
+    app::OverlayPolicyEditor::setValue(edit, Field::Reset, false);
+    QVERIFY(editor.commit(edit));
+    QCOMPARE(editor.pendingChanges().reset, app::PersistentReset::Preserve);
   }
   void mediaModeChangesInEitherDirectionRequireCurrentFilterOff() {
     app::OverlayPolicyEditor editor;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
     auto s = snapshot();
     s.next.overlay.type = core::OverlayType::RAM;
-    policy.next.overlayType.value = 0;
-    policy.next.flags.value = app::OverlayFlags{1};
+    policy.next.overlayType = app::PolicyObservation<std::int64_t>::available(0);
+    policy.next.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{1});
     editor.reset(policy, s);
     auto edit = editor.beginEdit();
     QCOMPARE(editor.disabledReason(edit, Field::ReadOnlyMedia), Issue::CurrentFilterMustBeOff);
-    policy.current.filterEnabled.value = false;
+    policy.current.filterEnabled = app::PolicyObservation<bool>::available(false);
     editor.reset(policy, s);
     edit = editor.beginEdit();
     QCOMPARE(editor.disabledReason(edit, Field::ReadOnlyMedia), Issue::None);
     app::OverlayPolicyEditor::setValue(edit, Field::ReadOnlyMedia, true);
     QVERIFY(editor.commit(edit));
-    policy.next.flags.value = app::OverlayFlags{5};
-    policy.current.filterEnabled.value = true;
+    policy.next.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{5});
+    policy.current.filterEnabled = app::PolicyObservation<bool>::available(true);
     editor.reset(policy, s);
     edit = editor.beginEdit();
     QCOMPARE(editor.disabledReason(edit, Field::ReadOnlyMedia), Issue::CurrentFilterMustBeOff);
@@ -314,11 +323,21 @@ class OverlayPolicyEditorTests final : public QObject {
     QCOMPARE(editor.conflicts(edit), std::vector{Issue::CurrentFilterMustBeOff});
     QVERIFY(!editor.commit(edit));
     QVERIFY(editor.commit(editor.beginEdit(true)));
-    policy.current.filterEnabled.value = false;
+    policy.current.filterEnabled = app::PolicyObservation<bool>::available(false);
     editor.reset(policy, s);
     edit = editor.beginEdit();
     app::OverlayPolicyEditor::setValue(edit, Field::ReadOnlyMedia, false);
     QVERIFY(editor.commit(edit));
+  }
+  void unsupportedCommitResetModeCannotBeEditedOrImported() {
+    app::OverlayPolicyEditor editor;
+    auto policy = uwf::simulation::application::diskPersistentPolicy();
+    policy.resetPersistentState = app::PolicyObservation<std::int64_t>::available(2);
+    editor.reset(policy, snapshot());
+    auto edit = editor.beginEdit();
+    QCOMPARE(editor.disabledReason(edit, Field::Reset), Issue::ResetUnknown);
+    QVERIFY(!editor.importChanges({.reset = app::PersistentReset::Clear}));
+    QVERIFY(editor.pendingChanges().empty());
   }
 };
 }  // namespace

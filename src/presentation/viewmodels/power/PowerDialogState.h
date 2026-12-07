@@ -16,6 +16,7 @@ class PowerDialogState final {
     Staging,
     FailureDecision,
     Confirmed,
+    DirectConfirmed,
     Canceled,
     Count,
   };
@@ -26,6 +27,7 @@ class PowerDialogState final {
     StagingCompleted,
     FailureObserved,
     Confirm,
+    ConfirmDirect,
     Cancel,
     Revalidate,
     Count,
@@ -34,7 +36,7 @@ class PowerDialogState final {
   explicit PowerDialogState(const bool preparationRequired) : m_state(preparationRequired ? State::Preparing : State::Confirmation) {}
 
   [[nodiscard]] State state() const { return m_state; }
-  [[nodiscard]] bool terminal() const { return m_state == State::Confirmed || m_state == State::Canceled; }
+  [[nodiscard]] bool terminal() const { return m_state == State::Confirmed || m_state == State::DirectConfirmed || m_state == State::Canceled; }
 
   void post(const Event event) {
     const Transition transition = transitions().at(index(m_state, event));
@@ -45,6 +47,7 @@ class PowerDialogState final {
 
   [[nodiscard]] app::PowerActionDialogOutcome outcome() const {
     if (!terminal()) throw std::logic_error("power dialog outcome requested before a terminal state");
+    if (m_state == State::DirectConfirmed) return app::PowerActionDialogOutcome::DirectConfirmed;
     if (m_state == State::Confirmed) {
       return m_failureObserved ? app::PowerActionDialogOutcome::ContinuedAfterStagingFailure : app::PowerActionDialogOutcome::Confirmed;
     }
@@ -71,16 +74,19 @@ class PowerDialogState final {
 
       set(State::Preparing, Event::PreparationReady, State::Confirmation);
       set(State::Preparing, Event::FailureObserved, State::FailureDecision);
+      set(State::Preparing, Event::ConfirmDirect, State::DirectConfirmed);
       set(State::Preparing, Event::Cancel, State::Canceled);
 
       set(State::Confirmation, Event::BeginStaging, State::Staging);
       set(State::Confirmation, Event::FailureObserved, State::FailureDecision);
       set(State::Confirmation, Event::Confirm, State::Confirmed);
+      set(State::Confirmation, Event::ConfirmDirect, State::DirectConfirmed);
       set(State::Confirmation, Event::Cancel, State::Canceled);
       set(State::Confirmation, Event::Revalidate, State::Preparing);
 
       set(State::Staging, Event::StagingCompleted, State::Confirmed);
       set(State::Staging, Event::FailureObserved, State::FailureDecision);
+      set(State::Staging, Event::Cancel, State::Canceled);
 
       set(State::FailureDecision, Event::Confirm, State::Confirmed);
       set(State::FailureDecision, Event::Cancel, State::Canceled);

@@ -6,11 +6,14 @@
 #include <QDateTime>
 #include <QDir>
 #include <QSysInfo>
+#include <QThread>
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <limits>
+#include <utility>
 
-#include "domain/uwf/policies/VolumeIdentityPolicy.h"
+#include "domain/uwf/policies/VolumePolicy.h"
 #include "foundation/logging/Log.h"
 #include "uwf_version.h"
 
@@ -28,91 +31,90 @@ QString overlayTypeCode(const core::OverlayType type) {
   return QStringLiteral("unknown");
 }
 
-QString enhancedModeStateText(const app::EnhancedModeState state) {
-  switch (state) {
-    case app::EnhancedModeState::Disabled:
-      return QStringLiteral("disabled");
-    case app::EnhancedModeState::Enabled:
-      return QStringLiteral("enabled");
-    case app::EnhancedModeState::Stopped:
-      return QStringLiteral("stopped");
-    case app::EnhancedModeState::RepairRequired:
-      return QStringLiteral("repair-required");
-  }
-  return QStringLiteral("unknown");
-}
-
-QString enhancedModeAgentStateText(const app::EnhancedModeAgentState state) {
-  switch (state) {
-    case app::EnhancedModeAgentState::Unobserved:
-      return QStringLiteral("unobserved");
-    case app::EnhancedModeAgentState::Connecting:
-      return QStringLiteral("connecting");
-    case app::EnhancedModeAgentState::Disconnected:
-      return QStringLiteral("disconnected");
-    case app::EnhancedModeAgentState::Connected:
-      return QStringLiteral("connected");
-  }
-  return QStringLiteral("unknown");
-}
-
 DiagnosticSessionSummary captureSession(const core::SessionSnapshot& session) {
   return {
       .filterEnabled = session.filter.enabled,
       .overlayType = overlayTypeCode(session.overlay.type),
       .maximumSizeMb = session.overlay.maximumSizeMb,
-      .warningThresholdMb = session.overlay.warningThresholdMb,
-      .criticalThresholdMb = session.overlay.criticalThresholdMb,
       .persistDomainSecretKey = session.persistDomainSecretKey,
       .persistTscal = session.persistTSCAL,
+      .volumeInventoryComplete = session.volumeInventoryComplete,
   };
 }
 
+QStringList collectProtectedVolumes(const core::SessionSnapshot& session) {
+  QStringList volumes;
+  for (const auto& volume : session.volumes) {
+    if (!volume.isProtected) continue;
+    const auto address = core::volumeMountDriveLetter(volume);
+    volumes.append(QString::fromStdString(address.empty() ? volume.volumeName : address));
+  }
+  volumes.removeDuplicates();
+  return volumes;
+}
+
 }  // namespace
-DiagnosticReportContext DiagnosticReportService::capture(const app::UwfCapability capability, const core::UwfSnapshot* const snapshot,
-                                                         const app::EnhancedModeStatus* const enhancedMode, const bool compatibilityMode) {
+DiagnosticReportService::DiagnosticReportService(const SystemInformationSource& source, LogReader logReader)
+    : m_source(source),
+      m_logReader(logReader ? std::move(logReader)
+                            : LogReader{[](const std::size_t maxLines, const std::size_t maxLineBytes) { return recentLogLines(maxLines, maxLineBytes); }}) {}
+
+DiagnosticReportContext DiagnosticReportService::capture(const DiagnosticCaptureInput& input) {
   DiagnosticReportContext context;
-  context.compatibilityMode = compatibilityMode;
-  context.uwf.capability = capability == app::UwfCapability::Available ? QStringLiteral("available") : QStringLiteral("unavailable");
-  if (snapshot) {
-    context.uwf.snapshotPresent = true;
-    context.uwf.uwfAvailable = snapshot->uwfAvailable;
-    context.uwf.elevated = snapshot->elevated;
-    context.uwf.unavailableReason = QString::fromStdString(snapshot->unavailableReason);
-    context.uwf.overlayConsumptionMb = snapshot->runtime.currentConsumptionMb;
-    context.uwf.overlayAvailableMb = snapshot->runtime.availableSpaceMb;
-    context.uwf.current = captureSession(snapshot->current);
-    context.uwf.next = captureSession(snapshot->next);
-    for (const auto& volume : snapshot->current.volumes) {
-      if (!volume.isProtected) continue;
-      const auto address = core::volumeConfigurationAddress(volume);
-      context.uwf.protectedVolumes.append(QString::fromStdString(address.empty() ? volume.volumeName : address));
+  context.compatibilityMode = input.compatibilityMode;
+  // Capture executable path on the UI/application thread: QCoreApplication::applicationFilePath()
+  // is not synchronized for concurrent worker-thread access.
+  if (QCoreApplication::instance()) context.executable = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+  context.uwf.capability = !input.capability                                    ? QStringLiteral("unknown")
+                           : *input.capability == app::UwfCapability::Available ? QStringLiteral("available")
+                                                                                : QStringLiteral("unavailable");
+  if (input.refreshFailure) context.uwf.refreshFailure = *input.refreshFailure;
+  if (const auto* snapshot = input.snapshot) {
+    auto& summary = context.uwf.snapshot.emplace();
+    summary.uwfAvailable = snapshot->uwfAvailable;
+    summary.elevated = snapshot->elevated;
+    summary.unavailableReason = QString::fromStdString(snapshot->unavailableReason);
+    auto& usage = summary.overlayUsage;
+    usage.consumptionMb = snapshot->runtime.currentConsumptionMb;
+    usage.availableMb = snapshot->runtime.availableSpaceMb;
+    usage.warningThresholdMb = snapshot->current.overlay.warningThresholdMb;
+    usage.criticalThresholdMb = snapshot->current.overlay.criticalThresholdMb;
+    usage.status = snapshot->uwfAvailable && snapshot->current.filter.enabled ? DiagnosticOverlayUsageStatus::Sampled
+                   : snapshot->uwfAvailable                                   ? DiagnosticOverlayUsageStatus::Disabled
+                                                                              : DiagnosticOverlayUsageStatus::Unavailable;
+    if (snapshot->uwfAvailable && input.liveUsage) {
+      const auto* liveUsage = input.liveUsage;
+      const auto& observation = overlayUsageObservation(*liveUsage);
+      usage.stale = observation.stale();
+      if (observation.lastSuccess) {
+        const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(observation.lastSuccess->time_since_epoch()).count();
+        usage.lastSuccessUtc = QDateTime::fromMSecsSinceEpoch(milliseconds).toUTC().toString(Qt::ISODateWithMs);
+      }
+      if (observation.error) usage.error = QString::fromStdString(*observation.error);
+      if (const auto* live = std::get_if<OverlayUsageEnabled>(liveUsage)) {
+        usage.status = DiagnosticOverlayUsageStatus::Sampled;
+        usage.consumptionMb = live->runtime.currentConsumptionMb;
+        usage.availableMb = live->runtime.availableSpaceMb;
+      } else if (std::holds_alternative<OverlayUsageDisabled>(*liveUsage)) {
+        usage.status = DiagnosticOverlayUsageStatus::Disabled;
+        usage.consumptionMb = 0;
+        usage.availableMb = 0;
+      } else {
+        usage.status = DiagnosticOverlayUsageStatus::Unavailable;
+        usage.consumptionMb = 0;
+        usage.availableMb = 0;
+      }
     }
-    context.uwf.protectedVolumes.removeDuplicates();
+    summary.current = captureSession(snapshot->current);
+    summary.next = captureSession(snapshot->next);
+    summary.protectedVolumes = collectProtectedVolumes(snapshot->current);
+    summary.nextProtectedVolumes = collectProtectedVolumes(snapshot->next);
   }
-  if (enhancedMode) {
-    context.enhancedMode = {
-        .present = true,
-        .state = enhancedModeStateText(enhancedMode->state),
-        .serviceExists = enhancedMode->serviceExists,
-        .serviceRegistryPresent = enhancedMode->serviceRegistryPresent,
-        .ownProcess = enhancedMode->ownProcess,
-        .automaticStart = enhancedMode->automaticStart,
-        .localSystemAccount = enhancedMode->localSystemAccount,
-        .running = enhancedMode->running,
-        .executableMatches = enhancedMode->executableMatches,
-        .preshutdownTimeoutConfigured = enhancedMode->preshutdownTimeoutConfigured,
-        .requiredPrivilegesConfigured = enhancedMode->requiredPrivilegesConfigured,
-        .preshutdownAccepted = enhancedMode->preshutdownAccepted,
-        .serviceContractSatisfied = enhancedMode->serviceContractSatisfied(),
-        .agentState = enhancedModeAgentStateText(enhancedMode->agentState),
-        .detail = enhancedMode->detail,
-    };
-  }
+  if (input.enhancedMode) context.enhancedMode = *input.enhancedMode;
   return context;
 }
 
-DiagnosticReportData DiagnosticReportService::collect(const DiagnosticReportContext& context) const {
+DiagnosticReportData DiagnosticReportService::collect(const DiagnosticReportContext& context, const std::stop_token stop) const {
   DiagnosticReportData report;
   report.context = context;
   report.generatedLocal = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
@@ -125,21 +127,32 @@ DiagnosticReportData DiagnosticReportService::collect(const DiagnosticReportCont
 #else
   report.buildConfiguration = QStringLiteral("debug");
 #endif
-  report.executable = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+  if (report.context.executable.isEmpty() && QCoreApplication::instance() && QThread::currentThread() == QCoreApplication::instance()->thread())
+    report.context.executable = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
   report.processArchitecture = QSysInfo::buildCpuArchitecture();
-  report.system = m_source.diagnostics();
   try {
-    report.hardware = m_source.hardware();
+    report.system = m_source.diagnostics();
+  } catch (const std::exception& error) {
+    report.systemError = QString::fromUtf8(error.what());
+    UWF_LOG_W("diagnostics") << "system diagnostics unavailable: error=" << error.what();
+  } catch (...) {
+    report.systemError = QStringLiteral("Unexpected error while reading system diagnostics");
+    UWF_LOG_W("diagnostics") << "system diagnostics unavailable: error=unknown";
+  }
+  try {
+    report.hardware = m_source.hardware(stop);
   } catch (const std::exception& error) {
     report.hardwareError = QString::fromUtf8(error.what());
   } catch (...) {
     report.hardwareError = QStringLiteral("Unexpected error while reading hardware information");
   }
-  const quint64 boundedUptime = std::min(report.system.uptimeMs, static_cast<quint64>(std::numeric_limits<qint64>::max()));
-  report.bootTimeLocal = QDateTime::currentDateTime().addMSecs(-static_cast<qint64>(boundedUptime)).toString(Qt::ISODateWithMs);
+  if (report.systemError.isEmpty() && report.system.uptimeMs > 0) {
+    const quint64 boundedUptime = std::min(report.system.uptimeMs, static_cast<quint64>(std::numeric_limits<qint64>::max()));
+    report.bootTimeLocal = QDateTime::currentDateTime().addMSecs(-static_cast<qint64>(boundedUptime)).toString(Qt::ISODateWithMs);
+  }
   constexpr std::size_t kDiagnosticLogLines = 64;
   constexpr std::size_t kDiagnosticLogLineBytes = 1024;
-  report.logs = recentLogLines(kDiagnosticLogLines, kDiagnosticLogLineBytes);
+  report.logs = m_logReader(kDiagnosticLogLines, kDiagnosticLogLineBytes);
   return report;
 }
 }  // namespace uwf::app

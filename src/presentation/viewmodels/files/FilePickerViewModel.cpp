@@ -8,14 +8,16 @@
 #include <QLocale>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <algorithm>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
 #include "application/paths/PathPolicy.h"
-#include "foundation/text/ByteFormat.h"
 #include "presentation/models/ItemRoles.h"
+#include "presentation/viewmodels/common/ByteFormat.h"
+#include "presentation/viewmodels/common/ModelPublishGate.h"
 #include "presentation/viewmodels/common/PresentationText.h"
 #include "presentation/viewmodels/common/PresentationTiming.h"
 
@@ -46,6 +48,7 @@ struct Listing {
   QString path;
   QString filename;
   QString selectedFile;
+  bool outsideAllowedRoots = false;
   std::exception_ptr failure;
 };
 struct FilteredListing {
@@ -87,10 +90,12 @@ FilteredListing filterListing(const QVector<app::FileBrowserEntry>& entries, con
     return order == Qt::AscendingOrder ? comparison < 0 : comparison > 0;
   });
   QHash<QString, QString> visibleNames;
+  QSet<QString> visibleDirectories;
   visibleNames.reserve(result.visible.size());
   for (const auto& item : std::as_const(result.visible)) {
     canceled();
     visibleNames.insert(item.path, item.name);
+    if (item.directory) visibleDirectories.insert(item.path);
   }
   for (const auto& path : selected) {
     canceled();
@@ -102,7 +107,7 @@ FilteredListing filterListing(const QVector<app::FileBrowserEntry>& entries, con
   if (!selectAfterLoad.isEmpty() && visibleNames.contains(selectAfterLoad)) {
     result.selected = {selectAfterLoad};
     result.selectedNames = {visibleNames.value(selectAfterLoad)};
-    if (mode == FilePickerViewModel::Mode::SaveFile) result.filename = visibleNames.value(selectAfterLoad);
+    if (mode == FilePickerViewModel::Mode::SaveFile && !visibleDirectories.contains(selectAfterLoad)) result.filename = visibleNames.value(selectAfterLoad);
   }
   return result;
 }
@@ -115,13 +120,33 @@ QString failureText(const std::exception_ptr failure) {
     return PresentationText::tr("Unable to read this folder.");
   }
 }
+enum class SelectionError { None, MissingItem, InvalidName, MissingParent, FilesOnly, FolderOnly };
 struct Selection {
   FilePickerViewModel::Acceptance status = FilePickerViewModel::Acceptance::Invalid;
   QStringList paths;
   QVector<app::FileBrowserEntry> items;
   QString navigation;
+  SelectionError errorKind = SelectionError::None;
+  QString errorTarget;
   QString error;
 };
+QString formatSelectionError(const SelectionError kind, const QString& target) {
+  switch (kind) {
+    case SelectionError::None:
+      return {};
+    case SelectionError::MissingItem:
+      return PresentationText::tr("The selected item no longer exists: %1").arg(app::paths::windowsSeparators(target));
+    case SelectionError::InvalidName:
+      return PresentationText::tr("Enter a valid file name.");
+    case SelectionError::MissingParent:
+      return PresentationText::tr("The destination folder does not exist.");
+    case SelectionError::FilesOnly:
+      return PresentationText::tr("Select files only, or open a folder to browse its contents.");
+    case SelectionError::FolderOnly:
+      return PresentationText::tr("Select a folder.");
+  }
+  return {};
+}
 QString placeName(const app::FileBrowserPlace& place) {
   switch (place.kind) {
     case app::FileBrowserPlaceKind::Home:
@@ -137,7 +162,9 @@ QString placeName(const app::FileBrowserPlace& place) {
   }
   return place.name;
 }
-class PlacesModel final : public QAbstractListModel {
+}  // namespace
+
+class FilePickerViewModel::PlacesModel final : public QAbstractListModel {
  public:
   int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : static_cast<int>(m_rows.size()); }
   QVariant data(const QModelIndex& index, const int role = Qt::DisplayRole) const override {
@@ -171,19 +198,13 @@ class PlacesModel final : public QAbstractListModel {
       }
       rows.append({std::move(place), false});
     }
-    m_pendingRows = std::move(rows);
-    if (m_publishing) return;
-    m_publishing = true;
-    const QPointer self(this);
-    while (m_pendingRows) {
-      auto next = std::move(*std::exchange(m_pendingRows, {}));
+    m_publishGate.publish(this, std::move(rows), [this](QVector<Row> next) {
+      const QPointer self(this);
       beginResetModel();
       if (!self) return;
       m_rows = std::move(next);
       endResetModel();
-      if (!self) return;
-    }
-    m_publishing = false;
+    });
   }
   void retranslate() {
     if (!m_rows.isEmpty()) emit dataChanged(index(0), index(rowCount() - 1), {Qt::DisplayRole, Qt::AccessibleTextRole});
@@ -201,26 +222,17 @@ class PlacesModel final : public QAbstractListModel {
     bool heading;
   };
   QVector<Row> m_rows;
-  std::optional<QVector<Row>> m_pendingRows;
-  bool m_publishing = false;
+  LatestPublishGate<QVector<Row>> m_publishGate;
   QString m_path;
 };
-bool validLeafName(const QString& name) {
-  static const QRegularExpression invalid(QStringLiteral("[\\\\/<>:\"|?*\\x{0000}-\\x{001f}]"));
-  static const QRegularExpression reserved(QStringLiteral("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$)"), QRegularExpression::CaseInsensitiveOption);
-  return !name.isEmpty() && name != QLatin1String(".") && name != QLatin1String("..") && !name.endsWith(u'.') && !name.endsWith(u' ') &&
-         !name.contains(invalid) && !reserved.match(name).hasMatch();
-}
-}  // namespace
+
 FilePickerViewModel::FilePickerViewModel(const Mode mode, std::shared_ptr<const app::FileBrowser> browser, QObject* parent)
-    : QAbstractTableModel(parent), m_mode(mode), m_browser(std::move(browser)) {
+    : QAbstractTableModel(parent), m_mode(mode), m_browser(std::move(browser)), m_placesModel(std::make_unique<PlacesModel>()) {
   if (!m_browser) throw std::invalid_argument("file browser is required");
-  auto places = std::make_unique<PlacesModel>();
-  m_placesModel = std::move(places);
-  connect(this, &FilePickerViewModel::stateChanged, this, [this] { static_cast<PlacesModel*>(m_placesModel.get())->setPath(m_path); });
   setFilters({});
 }
 FilePickerViewModel::~FilePickerViewModel() = default;
+QAbstractItemModel* FilePickerViewModel::placesModel() const { return m_placesModel.get(); }
 int FilePickerViewModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(m_visible.size()); }
 int FilePickerViewModel::columnCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : 4; }
 QVariant FilePickerViewModel::headerData(const int section, const Qt::Orientation orientation, const int role) const {
@@ -241,7 +253,7 @@ QVariant FilePickerViewModel::data(const QModelIndex& index, const int role) con
   if (role == MonospaceRole) return index.column() == 3;
   if (role == StatusRole && index.column() > 0) return static_cast<int>(ItemStatus::Muted);
   if (role == Qt::TextAlignmentRole) return static_cast<int>((index.column() == 3 ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
-  if (role == Qt::CheckStateRole && multiple() && index.column() == 0) return m_selected.contains(item.path) ? Qt::Checked : Qt::Unchecked;
+  if (role == Qt::CheckStateRole && multiple() && index.column() == 0) return m_selectedSet.contains(item.path) ? Qt::Checked : Qt::Unchecked;
   if (role != Qt::DisplayRole) return {};
   switch (index.column()) {
     case 0:
@@ -251,7 +263,7 @@ QVariant FilePickerViewModel::data(const QModelIndex& index, const int role) con
     case 2:
       return item.directory ? PresentationText::tr("Folder") : PresentationText::tr("File");
     default:
-      return item.directory ? QStringLiteral("—") : QString::fromStdString(formatBytes(static_cast<std::uint64_t>(std::max(qint64{0}, item.size))));
+      return item.directory ? QStringLiteral("—") : formatBytes(static_cast<quint64>(std::max(qint64{0}, item.size)));
   }
 }
 Qt::ItemFlags FilePickerViewModel::flags(const QModelIndex& index) const {
@@ -265,6 +277,11 @@ QString FilePickerViewModel::resolve(const QString& value) const {
   return app::paths::absoluteFilePath(path, m_path.isEmpty() ? QDir::homePath() : m_path);
 }
 bool FilePickerViewModel::isPathAllowed(const QString& value) const { return withinAllowedRoots(value, m_allowedRoots); }
+void FilePickerViewModel::setAllowVolumeRoot(const bool allow) {
+  if (m_allowVolumeRoot == allow) return;
+  m_allowVolumeRoot = allow;
+  emit stateChanged();
+}
 void FilePickerViewModel::setAllowedRoots(const QStringList& roots) {
   if (m_loading.isActive()) return;
   m_allowedRoots.clear();
@@ -279,32 +296,33 @@ void FilePickerViewModel::setAllowedRoots(const QStringList& roots) {
   if (!self) return;
   m_history.clear();
   m_historyIndex = -1;
-  m_selected.clear();
-  m_selectedNames.clear();
+  clearSelection();
   ++m_selectionGeneration;
   m_result.clear();
   m_resultItems.clear();
   if (!m_path.isEmpty() && !isPathAllowed(m_path))
     navigate(m_allowedRoots.constFirst());
   else {
-    refilter();
-    emit stateChanged();
+    const bool alreadyEmitted = refilter();
+    if (self && !alreadyEmitted) emit stateChanged();
   }
 }
 void FilePickerViewModel::updatePlaces() {
   m_places.clear();
   for (const auto& place : std::as_const(m_allPlaces))
     if (isPathAllowed(place.path)) m_places.append(place);
-  static_cast<PlacesModel*>(m_placesModel.get())->reset(m_places);
+  m_placesModel->reset(m_places);
 }
 void FilePickerViewModel::start(const QString& initialPath) {
   if (m_loading.isActive()) return;
   QString path = initialPath.isEmpty() ? (m_allowedRoots.isEmpty() ? QDir::homePath() : m_allowedRoots.constFirst()) : resolve(initialPath);
   if (!isPathAllowed(path)) path = m_allowedRoots.constFirst();
+  const QPointer self(this);
   m_path = path;
   m_history.clear();
   m_historyIndex = -1;
-  load(true);
+  m_placesModel->setPath(m_path);
+  if (self) load(LoadKind::Initial);
 }
 void FilePickerViewModel::navigate(const QString& path) {
   if (m_loading.isActive()) return;
@@ -313,23 +331,30 @@ void FilePickerViewModel::navigate(const QString& path) {
     fail(PresentationText::tr("Choose a location within the allowed drive or folder."));
     return;
   }
+  const QPointer self(this);
   if (target != m_path) {
     while (m_history.size() > m_historyIndex + 1) m_history.removeLast();
     m_history.append(target);
     m_historyIndex = m_history.size() - 1;
     m_path = target;
+    m_placesModel->setPath(m_path);
+    if (!self) return;
   }
-  load();
+  load(LoadKind::Navigate);
 }
 void FilePickerViewModel::goBack() {
   if (!canGoBack()) return;
+  const QPointer self(this);
   m_path = m_history[--m_historyIndex];
-  load();
+  m_placesModel->setPath(m_path);
+  if (self) load(LoadKind::Navigate);
 }
 void FilePickerViewModel::goForward() {
   if (!canGoForward()) return;
+  const QPointer self(this);
   m_path = m_history[++m_historyIndex];
-  load();
+  m_placesModel->setPath(m_path);
+  if (self) load(LoadKind::Navigate);
 }
 bool FilePickerViewModel::canGoUp() const {
   const auto parent = app::paths::parentDirectory(m_path);
@@ -339,10 +364,10 @@ void FilePickerViewModel::goUp() {
   if (canGoUp()) navigate(app::paths::parentDirectory(m_path));
 }
 void FilePickerViewModel::refresh() {
-  if (!m_loading.isActive()) load();
+  if (!m_loading.isActive()) load(LoadKind::Refresh);
 }
 void FilePickerViewModel::retranslate() {
-  static_cast<PlacesModel*>(m_placesModel.get())->retranslate();
+  m_placesModel->retranslate();
   emit headerDataChanged(Qt::Horizontal, 0, 3);
   if (rowCount() > 0) emit dataChanged(index(0, 0), index(rowCount() - 1, 3), {Qt::DisplayRole});
 }
@@ -358,23 +383,26 @@ void FilePickerViewModel::cancel() {
   m_state = ContentLoadState::Canceled;
   emit stateChanged();
 }
-void FilePickerViewModel::load(const bool initial) {
+void FilePickerViewModel::load(const LoadKind kind, QString selectAfterLoad) {
+  const bool initial = kind == LoadKind::Initial;
+  const bool preserveState = kind == LoadKind::Refresh;
   m_refilterPending = false;
   m_readPublishing = false;
   m_filterWorker.cancel();
   m_filtering.cancel();
-  m_selectAfterLoad.clear();
+  m_selectAfterLoad = std::move(selectAfterLoad);
   m_result.clear();
   m_resultItems.clear();
   m_worker.cancel();
   const auto ticket = m_loading.begin(timing::kProgressRevealDelay, [this] { emit stateChanged(); });
   m_state = ContentLoadState::Loading;
   m_error.clear();
-  m_query.clear();
-  m_selected.clear();
-  m_selectedNames.clear();
+  if (!preserveState) {
+    m_query.clear();
+    clearSelection();
+    if (m_mode != Mode::SaveFile) m_enteredName.clear();
+  }
   ++m_selectionGeneration;
-  if (m_mode != Mode::SaveFile) m_enteredName.clear();
   QPointer<FilePickerViewModel> self(this);
   m_worker.start(
       [browser = m_browser, path = m_path, roots = m_allowedRoots, initial, saving = m_mode == Mode::SaveFile,
@@ -393,8 +421,10 @@ void FilePickerViewModel::load(const bool initial) {
                 if (info.exists) result.selectedFile = path;
               }
               const auto directory = app::paths::parentDirectory(path);
-              if (!withinAllowedRoots(directory, roots))
-                throw std::runtime_error(PresentationText::tr("Choose a location within the allowed drive or folder.").toStdString());
+              if (!withinAllowedRoots(directory, roots)) {
+                result.outsideAllowedRoots = true;
+                return result;
+              }
               result.path = directory;
             }
           }
@@ -404,10 +434,13 @@ void FilePickerViewModel::load(const bool initial) {
         }
         return result;
       },
-      [this, self, ticket, initial](AsyncResult<Listing> outcome) {
-        m_loading.publish(ticket, [self, ticket, outcome = std::move(outcome), initial]() mutable {
+      [this, self, ticket, initial, preserveState](AsyncResult<Listing> outcome) {
+        m_loading.publish(ticket, [self, ticket, outcome = std::move(outcome), initial, preserveState]() mutable {
           if (!self) return;
           self->m_readPublishing = true;
+          const auto clearPublishing = qScopeGuard([self] {
+            if (self) self->m_readPublishing = false;
+          });
           bool placesChanged = false;
           if (const auto* failure = std::get_if<std::exception_ptr>(&outcome)) {
             self->m_entries.clear();
@@ -425,12 +458,33 @@ void FilePickerViewModel::load(const bool initial) {
               self->m_history = {self->m_path};
               self->m_historyIndex = 0;
               self->m_enteredName = std::move(result.filename);
-              if (!result.selectedFile.isEmpty()) self->m_selected = {std::move(result.selectedFile)};
+              if (!result.selectedFile.isEmpty()) self->setSelection({std::move(result.selectedFile)}, {});
             }
             self->m_entries = std::move(result.entries);
-            if (result.failure) self->m_error = failureText(result.failure);
-            self->m_listingState = result.failure ? ContentLoadState::Failed : self->m_entries.isEmpty() ? ContentLoadState::Empty : ContentLoadState::Ready;
+            if (preserveState && self->m_mode == Mode::SaveFile && !self->m_selected.isEmpty() && !result.outsideAllowedRoots && !result.failure) {
+              QSet<QString> existing;
+              existing.reserve(self->m_entries.size());
+              for (const auto& entry : std::as_const(self->m_entries)) existing.insert(entry.path);
+              QStringList retained;
+              QStringList retainedNames;
+              for (qsizetype i = 0; i < self->m_selected.size(); ++i) {
+                if (existing.contains(self->m_selected[i])) {
+                  retained.append(self->m_selected[i]);
+                  retainedNames.append(self->m_selectedNames.value(i));
+                }
+              }
+              self->setSelection(std::move(retained), std::move(retainedNames));
+            }
+            if (result.outsideAllowedRoots)
+              self->m_error = PresentationText::tr("Choose a location within the allowed drive or folder.");
+            else if (result.failure)
+              self->m_error = failureText(result.failure);
+            self->m_listingState = (result.outsideAllowedRoots || result.failure) ? ContentLoadState::Failed
+                                   : self->m_entries.isEmpty()                    ? ContentLoadState::Empty
+                                                                                  : ContentLoadState::Ready;
           }
+          self->m_placesModel->setPath(self->m_path);
+          if (!self || !self->m_loading.isCurrent(ticket)) return;
           if (placesChanged) {
             self->updatePlaces();
             if (!self || !self->m_loading.isCurrent(ticket)) return;
@@ -445,8 +499,8 @@ void FilePickerViewModel::setQuery(const QString& query) {
   if (query != m_query) {
     m_query = query;
     const QPointer self(this);
-    if (!m_loading.isActive()) refilter();
-    if (self) emit stateChanged();
+    const bool alreadyEmitted = !m_loading.isActive() && refilter();
+    if (self && !alreadyEmitted) emit stateChanged();
   }
 }
 void FilePickerViewModel::setFilters(const QString& filters) {
@@ -464,8 +518,18 @@ void FilePickerViewModel::setFilterIndex(const int index) {
   static const QRegularExpression separators(QStringLiteral("[ ;]+"));
   m_patterns = patterns.split(separators, Qt::SkipEmptyParts);
   const QPointer self(this);
-  if (!m_loading.isActive()) refilter();
-  if (self) emit stateChanged();
+  const bool alreadyEmitted = !m_loading.isActive() && refilter();
+  if (self && !alreadyEmitted) emit stateChanged();
+}
+void FilePickerViewModel::clearSelection() {
+  m_selected.clear();
+  m_selectedSet.clear();
+  m_selectedNames.clear();
+}
+void FilePickerViewModel::setSelection(QStringList selected, QStringList names) {
+  m_selected = std::move(selected);
+  m_selectedSet = QSet<QString>(m_selected.cbegin(), m_selected.cend());
+  m_selectedNames = std::move(names);
 }
 void FilePickerViewModel::finishFilterPublication() {
   m_filterPublishing = false;
@@ -474,12 +538,12 @@ void FilePickerViewModel::finishFilterPublication() {
     if (!m_loading.isActive()) refilter();
   }
 }
-void FilePickerViewModel::refilter() {
+bool FilePickerViewModel::refilter() {
   m_filterWorker.cancel();
   if (m_filterPublishing) {
     m_filtering.cancel();
     m_refilterPending = true;
-    return;
+    return false;
   }
   m_refilterPending = false;
   const auto ticket = m_filtering.begin(timing::kProgressRevealDelay, [this] { emit stateChanged(); });
@@ -513,8 +577,7 @@ void FilePickerViewModel::refilter() {
         m_listingState = ContentLoadState::Failed;
       }
       m_visible = std::move(result.visible);
-      m_selected = std::move(result.selected);
-      m_selectedNames = std::move(result.selectedNames);
+      setSelection(std::move(result.selected), std::move(result.selectedNames));
       if (result.filename) m_enteredName = std::move(*result.filename);
       m_selectAfterLoad.clear();
       m_state = m_listingState;
@@ -535,7 +598,7 @@ void FilePickerViewModel::refilter() {
     FilteredListing empty;
     if (m_mode == Mode::SaveFile) empty.selected = m_selected;
     apply(AsyncResult<FilteredListing>{std::in_place_index<0>, std::move(empty)});
-    return;
+    return true;
   }
   m_filterWorker.start(
       [entries = m_entries, mode = m_mode, roots = m_allowedRoots, query = m_query, patterns = m_patterns, column = m_sortColumn, order = m_sortOrder,
@@ -544,6 +607,7 @@ void FilePickerViewModel::refilter() {
       },
       apply);
   emit stateChanged();
+  return true;
 }
 
 void FilePickerViewModel::sort(const int column, const Qt::SortOrder order) {
@@ -557,8 +621,7 @@ void FilePickerViewModel::setFilename(const QString& name) {
   if (m_loading.isActive()) return;
   m_enteredName = name;
   m_selectAfterLoad.clear();
-  m_selected.clear();
-  m_selectedNames.clear();
+  clearSelection();
   ++m_selectionGeneration;
   m_result.clear();
   m_resultItems.clear();
@@ -571,19 +634,21 @@ QString FilePickerViewModel::filename() const {
 void FilePickerViewModel::selectRows(const QList<int>& rows) {
   if (m_loading.isActive()) return;
   m_selectAfterLoad.clear();
-  m_selected.clear();
-  m_selectedNames.clear();
+  clearSelection();
   ++m_selectionGeneration;
+  QStringList selected;
   QStringList names;
+  std::optional<QString> selectedSaveFileName;
   for (const int row : rows) {
     if (row < 0 || row >= rowCount()) continue;
-    if (!multiple() && !m_selected.isEmpty()) break;
-    m_selected.append(m_visible[row].path);
+    if (!multiple() && !selected.isEmpty()) break;
+    selected.append(m_visible[row].path);
     names.append(m_visible[row].name);
+    if (!selectedSaveFileName && !m_visible[row].directory) selectedSaveFileName = m_visible[row].name;
   }
-  m_selectedNames = names;
+  setSelection(std::move(selected), std::move(names));
   if (m_mode == Mode::SaveFile) {
-    if (!names.isEmpty()) m_enteredName = names.constFirst();
+    if (selectedSaveFileName) m_enteredName = *selectedSaveFileName;
   } else {
     m_enteredName.clear();
   }
@@ -594,8 +659,10 @@ void FilePickerViewModel::selectRows(const QList<int>& rows) {
   if (self && rowCount() > 0) emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {Qt::CheckStateRole});
 }
 bool FilePickerViewModel::canAccept() const {
-  return !busy() && (m_state == ContentLoadState::Ready || m_state == ContentLoadState::Empty) && !m_path.isEmpty() &&
-         (m_mode == Mode::Directory || !filename().isEmpty());
+  if (busy() || (m_state != ContentLoadState::Ready && m_state != ContentLoadState::Empty) || m_path.isEmpty()) return false;
+  if (m_mode == Mode::Directory) return m_allowVolumeRoot || !m_selected.isEmpty() || !app::paths::isDriveRoot(m_path);
+  if (m_mode == Mode::SaveFile) return !m_selected.isEmpty() || !filename().isEmpty();
+  return !filename().isEmpty();
 }
 bool FilePickerViewModel::fail(const QString& message) {
   m_result.clear();
@@ -612,18 +679,26 @@ void FilePickerViewModel::requestAcceptance() {
   const QString target = selectedSaveTarget ? m_selected.constFirst() : resolve(filename());
   if (candidates.isEmpty()) candidates.append(m_mode == Mode::Directory ? m_path : target);
   if (m_mode == Mode::SaveFile) candidates = {target};
-  for (const auto& candidate : std::as_const(candidates))
+  const QPointer self(this);
+  for (const auto& candidate : std::as_const(candidates)) {
     if (!isPathAllowed(candidate)) {
       fail(PresentationText::tr("Choose a location within the allowed drive or folder."));
-      emit acceptanceFinished(Acceptance::Invalid);
+      if (self) emit acceptanceFinished(Acceptance::Invalid);
       return;
     }
+    if (!m_allowVolumeRoot && m_mode == Mode::Directory && app::paths::isDriveRoot(candidate)) {
+      fail(PresentationText::tr("Select a subfolder instead of the volume root."));
+      if (self) emit acceptanceFinished(Acceptance::Invalid);
+      return;
+    }
+  }
   const auto ticket = m_loading.begin(timing::kProgressRevealDelay, [this] { emit stateChanged(); });
   m_worker.start(
       [browser = m_browser, mode = m_mode, candidates, target = target, patterns = m_patterns, selectedSaveTarget](std::stop_token token) mutable {
         Selection result;
-        const auto invalid = [&](QString error) {
-          result.error = std::move(error);
+        const auto invalid = [&](const SelectionError kind, QString errorTarget = {}) {
+          result.errorKind = kind;
+          result.errorTarget = std::move(errorTarget);
           return result;
         };
         if (mode == Mode::SaveFile) {
@@ -634,23 +709,24 @@ void FilePickerViewModel::requestAcceptance() {
             result.navigation = target;
             return result;
           }
-          if (selectedSaveTarget && !info.exists)
-            return invalid(PresentationText::tr("The selected item no longer exists: %1").arg(app::paths::windowsSeparators(target)));
-          if (!selectedSaveTarget && !validLeafName(app::paths::fileName(target))) return invalid(PresentationText::tr("Enter a valid file name."));
+          if (selectedSaveTarget && !info.exists) return invalid(SelectionError::MissingItem, target);
+          if (!selectedSaveTarget && !app::paths::isValidWindowsFileName(app::paths::fileName(target))) return invalid(SelectionError::InvalidName);
+          bool suffixAppended = false;
           if (!selectedSaveTarget && QFileInfo(app::paths::fileName(target)).suffix().isEmpty()) {
             for (const auto& pattern : patterns) {
               if (pattern.startsWith(QLatin1String("*.")) && !pattern.mid(2).contains(u'*') && !pattern.contains(u'?')) {
                 target += pattern.mid(1);
+                suffixAppended = true;
                 break;
               }
             }
           }
-          if (!selectedSaveTarget) info = browser->inspect(target);
+          if (suffixAppended) info = browser->inspect(target);
           if (token.stop_requested()) return result;
           const auto parent = browser->inspect(app::paths::parentDirectory(target));
-          if (!parent.exists || !parent.directory) return invalid(PresentationText::tr("The destination folder does not exist."));
-          if (info.directory || (!selectedSaveTarget && !validLeafName(app::paths::fileName(target))))
-            return invalid(PresentationText::tr("Enter a valid file name."));
+          if (!parent.exists || !parent.directory) return invalid(SelectionError::MissingParent);
+          if (info.directory || (!selectedSaveTarget && !app::paths::isValidWindowsFileName(app::paths::fileName(target))))
+            return invalid(SelectionError::InvalidName);
           result.paths.append(app::paths::windowsSeparators(target));
           info.path = result.paths.constLast();
           result.items.append(info);
@@ -660,16 +736,16 @@ void FilePickerViewModel::requestAcceptance() {
         for (const auto& candidate : std::as_const(candidates)) {
           if (token.stop_requested()) return result;
           auto info = browser->inspect(candidate);
-          if (!info.exists) return invalid(PresentationText::tr("The selected item no longer exists: %1").arg(app::paths::windowsSeparators(candidate)));
+          if (!info.exists) return invalid(SelectionError::MissingItem, candidate);
           if (info.directory && mode != Mode::Directory && mode != Mode::Mixed) {
             if (candidates.size() == 1) {
               result.status = Acceptance::Navigate;
               result.navigation = candidate;
               return result;
             }
-            return invalid(PresentationText::tr("Select files only, or open a folder to browse its contents."));
+            return invalid(SelectionError::FilesOnly);
           }
-          if (!info.directory && mode == Mode::Directory) return invalid(PresentationText::tr("Select a folder."));
+          if (!info.directory && mode == Mode::Directory) return invalid(SelectionError::FolderOnly);
           result.paths.append(app::paths::windowsSeparators(candidate));
           info.path = result.paths.constLast();
           result.items.append(std::move(info));
@@ -682,13 +758,20 @@ void FilePickerViewModel::requestAcceptance() {
           Selection result;
           if (const auto* failure = std::get_if<std::exception_ptr>(&outcome))
             result.error = failureText(*failure);
-          else
+          else {
             result = std::get<Selection>(std::move(outcome));
+            if (result.errorKind != SelectionError::None) result.error = formatSelectionError(result.errorKind, result.errorTarget);
+          }
           const QPointer<FilePickerViewModel> self(this);
           m_result = std::move(result.paths);
           m_resultItems = std::move(result.items);
-          if (!result.error.isEmpty()) fail(result.error);
-          if (!self) return;
+          if (!result.error.isEmpty()) {
+            emit stateChanged();
+            if (!self) return;
+            fail(result.error);
+            if (self) emit acceptanceFinished(result.status);
+            return;
+          }
           if (result.status == Acceptance::Navigate) navigate(result.navigation);
           if (!self) return;
           emit stateChanged();
@@ -699,7 +782,7 @@ void FilePickerViewModel::requestAcceptance() {
 }
 void FilePickerViewModel::createDirectory(const QString& name) {
   if (busy() || (m_state != ContentLoadState::Ready && m_state != ContentLoadState::Empty)) return;
-  if (!validLeafName(name)) {
+  if (!app::paths::isValidWindowsFileName(name)) {
     fail(PresentationText::tr("Enter a valid folder name."));
     return;
   }
@@ -719,7 +802,7 @@ void FilePickerViewModel::renameEntry(const int row, const QString& name) {
     emit stateChanged();
     return;
   }
-  if (!validLeafName(name)) {
+  if (!app::paths::isValidWindowsFileName(name)) {
     fail(PresentationText::tr("Enter a valid file or folder name."));
     return;
   }
@@ -743,15 +826,15 @@ void FilePickerViewModel::writeEntry(const QString& target, const QString& sourc
           browser->renameEntry(source, target);
         return true;
       },
-      [this, ticket, target](AsyncResult<bool> outcome) {
-        m_loading.publish(ticket, [this, target, outcome = std::move(outcome)] {
+      [this, self = QPointer<FilePickerViewModel>(this), ticket, target](AsyncResult<bool> outcome) {
+        m_loading.publish(ticket, [self, target, outcome = std::move(outcome)]() mutable {
+          if (!self) return;
           if (const auto* failure = std::get_if<std::exception_ptr>(&outcome)) {
-            emit stateChanged();
-            fail(failureText(*failure));
+            emit self->stateChanged();
+            if (self) self->fail(failureText(*failure));
             return;
           }
-          load();
-          m_selectAfterLoad = target;
+          self->load(LoadKind::Navigate, target);
         });
       });
   emit stateChanged();

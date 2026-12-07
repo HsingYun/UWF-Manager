@@ -2,7 +2,6 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "infrastructure/windows/management/wmi/WmiRowUtil.h"
 
-#include <cctype>
 #include <charconv>
 #include <optional>
 #include <string_view>
@@ -14,6 +13,8 @@
 namespace uwf::windows::wmi::row {
 
 namespace {
+
+bool isAsciiAlnum(const char ch) noexcept { return isAsciiLetter(ch) || (ch >= '0' && ch <= '9'); }
 
 [[noreturn]] void throwFieldError(const std::string& key, const char* reason) {
   throw WmiDecodeError("decode WMI row", std::string("field '") + key + "' " + reason);
@@ -88,7 +89,7 @@ class MofPropertyReader final {
 
   void skipTrivia() {
     while (m_position < m_text.size()) {
-      if (std::isspace(static_cast<unsigned char>(m_text[m_position]))) {
+      if (isAsciiWhitespace(m_text[m_position])) {
         ++m_position;
       } else if (m_text.substr(m_position, 2) == "//") {
         const auto end = m_text.find('\n', m_position + 2);
@@ -117,11 +118,10 @@ class MofPropertyReader final {
   std::string_view name() {
     skipTrivia();
     const auto begin = m_position;
-    if (begin == m_text.size() || (!std::isalpha(static_cast<unsigned char>(m_text[begin])) && m_text[begin] != '_'))
-      malformed("invalid property or class name");
+    if (begin == m_text.size() || (!isAsciiLetter(m_text[begin]) && m_text[begin] != '_')) malformed("invalid property or class name");
     while (m_position < m_text.size()) {
       const char character = m_text[m_position];
-      if (!std::isalnum(static_cast<unsigned char>(character)) && character != '_' && character != '.') break;
+      if (!isAsciiAlnum(character) && character != '_' && character != '.') break;
       ++m_position;
     }
     return m_text.substr(begin, m_position - begin);
@@ -160,10 +160,9 @@ class MofPropertyReader final {
     const auto begin = m_position;
     while (m_position < m_text.size()) {
       const char character = m_text[m_position];
-      if (std::isspace(static_cast<unsigned char>(character)) || character == ';' || character == '}' || m_text.substr(m_position, 2) == "//" ||
-          m_text.substr(m_position, 2) == "/*")
+      if (isAsciiWhitespace(character) || character == ';' || character == '}' || m_text.substr(m_position, 2) == "//" || m_text.substr(m_position, 2) == "/*")
         break;
-      if (!std::isalnum(static_cast<unsigned char>(character)) && character != '_' && character != '.' && character != '+' && character != '-')
+      if (!isAsciiAlnum(character) && character != '_' && character != '.' && character != '+' && character != '-')
         malformed("unsupported or malformed property value");
       ++m_position;
     }
@@ -210,7 +209,7 @@ uint64_t requireUInt64(const WmiRow& r, const std::string& key) {
   const auto it = r.find(key);
   if (it == r.end() || !isIntegerLike(it->second.kind())) throwFieldError(key, it == r.end() ? "is missing" : "has the wrong type");
   try {
-    return it->second.toULongLong();
+    return it->second.toUInt64();
   } catch (const WmiValueConversionError&) {
     throwFieldError(key, "is not a valid UInt64");
   }

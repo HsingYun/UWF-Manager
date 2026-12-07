@@ -2,50 +2,75 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "application/enhanced/EnhancedModeManager.h"
 
+#include <QFutureWatcher>
 #include <QPointer>
+#include <system_error>
+
+#include "application/execution/BackgroundWork.h"
+#include "application/operations/contracts/OperationError.h"
 
 namespace uwf::app {
 EnhancedModeManager::EnhancedModeManager(std::shared_ptr<EnhancedModeServiceControl> control, std::shared_ptr<UwfMaintenanceRepository> repository,
-                                         const UwfCapability capability, QObject* parent)
-    : EnhancedModeActions(parent), m_operations(std::make_shared<EnhancedModeOperations>(std::move(control), repository, capability)) {}
+                                         QObject* parent)
+    : EnhancedModeActions(parent), m_operations(std::make_shared<EnhancedModeOperations>(std::move(control), std::move(repository))) {}
 
-EnhancedModeStatus EnhancedModeManager::status() const {
-  if (operationInProgress() && m_observed) {
-    auto result = *m_observed;
-    result.agentState = m_agentState;
-    return result;
-  }
-  const auto operations = m_operations;
-  const auto agentState = m_agentState;
+void EnhancedModeManager::requestRefresh() {
+  // The operation publishes its observed result when it finishes. Coalesce
+  // duplicate refresh requests while a status read is already in flight.
+  if (operationInProgress() || m_refreshInProgress) return;
+  m_refreshInProgress = true;
+  m_refreshStop.request_stop();
+  m_refreshStop = std::stop_source{};
+  const auto refreshToken = m_refreshStop.get_token();
   const auto generation = ++m_observationGeneration;
-  const QPointer guard(this);
-  auto result = operations->status();
-  if (guard) {
-    if (m_observationGeneration == generation)
-      m_observed = result;
-    else if (m_observed)
-      result = *m_observed;
-    result.agentState = m_agentState;
-  } else
-    result.agentState = agentState;
-  return result;
+  using Result = BackgroundResult<EnhancedModeStatus>;
+  QFutureWatcher<Result>* watcher = nullptr;
+  try {
+    watcher = new QFutureWatcher<Result>(this);
+    connect(watcher, &QFutureWatcher<Result>::finished, this, [this, watcher, generation] {
+      watcher->deleteLater();
+      auto outcome = takeBackgroundOutcome(watcher->future());
+      if (m_observationGeneration != generation) return;
+      m_refreshInProgress = false;
+      if (auto* observed = std::get_if<EnhancedModeStatus>(&outcome)) {
+        auto published = *observed;
+        published.agentState = m_agentState;
+        emit statusChanged(std::move(published));
+      } else {
+        emit refreshFailed(std::get<std::exception_ptr>(outcome));
+      }
+    });
+    watcher->setFuture(launchBackground(
+        [operations = m_operations, refreshToken](const std::stop_token stop) {
+          if (stop.stop_requested() || refreshToken.stop_requested())
+            throw OperationError(std::make_error_code(std::errc::operation_canceled), "Enhanced mode refresh canceled", WriteEffect::None);
+          return operations->status();
+        },
+        stopToken()));
+  } catch (...) {
+    m_refreshInProgress = false;
+    delete watcher;
+    throw;
+  }
 }
 void EnhancedModeManager::acceptChangeResult(EnhancedModeChangeResult& result) {
+  m_refreshInProgress = false;
+  m_refreshStop.request_stop();
   ++m_observationGeneration;
-  m_observed = result.status;
-  result.status.agentState = m_agentState;
+  if (!result.status) return;
+  result.status->agentState = m_agentState;
   const QPointer guard(this);
-  emit statusChanged(result.status);
+  emit statusChanged(*result.status);
   if (!guard) return;
   // Session observers may start the agent synchronously. Preserve that newer
   // observation in the result delivered to the operation's initiating view.
-  result.status.agentState = m_agentState;
+  result.status->agentState = m_agentState;
 }
 EnhancedModeActions::ChangeWork EnhancedModeManager::prepareChange(const EnhancedModeAction action, const QString& description) {
-  const auto operations = m_operations;
-  const QString serviceDescription = description;
-  if (!m_observed) static_cast<void>(status());
-  return [operations, action, description = serviceDescription] {
+  m_refreshInProgress = false;
+  m_refreshStop.request_stop();
+  ++m_observationGeneration;
+  return [operations = m_operations, action, description] {
     switch (action) {
       case EnhancedModeAction::Disable:
         return operations->disable();

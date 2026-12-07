@@ -212,8 +212,8 @@ bool identicalIsValid(const QString& source, const QString& language, const bool
       {QStringLiteral("ja"), {QStringLiteral("OK")}},
       {QStringLiteral("nl"),
        {QStringLiteral("OK"), QStringLiteral("Type"), QStringLiteral("Overlay"), QStringLiteral("✓ Filter: %1"), QStringLiteral("Status"),
-        QStringLiteral("Background Intelligent Transfer Service (BITS)"), QStringLiteral("── Batch %1 ──"), QStringLiteral("%1 items"),
-        QStringLiteral("%1 items · %2"), QStringLiteral("%1 records"), QStringLiteral("Account"), QStringLiteral("Module"), QStringLiteral("Downloads")}},
+        QStringLiteral("Background Intelligent Transfer Service (BITS)"), QStringLiteral("── Batch %1 ──"), QStringLiteral("Account"),
+        QStringLiteral("Module"), QStringLiteral("Downloads")}},
       {QStringLiteral("pl"),
        {QStringLiteral("OK"), QStringLiteral("Folder…"), QStringLiteral("Administrator"), QStringLiteral("Folder"), QStringLiteral("System")}},
       {QStringLiteral("pt_BR"), {QStringLiteral("OK"), QStringLiteral("Log"), QStringLiteral("Status"), QStringLiteral("Downloads")}},
@@ -255,7 +255,7 @@ TranslationCatalog readCatalog(QIODevice& input) {
             if (message.plural) {
               while (xml.readNextStartElement()) {
                 if (xml.name() == QLatin1String("numerusform"))
-                  message.forms.append(xml.readElementText());
+                  message.forms.append(xml.readElementText(QXmlStreamReader::IncludeChildElements));
                 else
                   xml.skipCurrentElement();
               }
@@ -345,8 +345,10 @@ QStringList checkCatalog(const TranslationCatalog& catalog, const TranslationCat
     if (found == catalog.messages.end()) problems.append(QStringLiteral("missing message: ") + std::get<1>(key));
   }
   for (const auto& [key, message] : catalog.messages) {
-    if (!reference.messages.contains(key)) problems.append(QStringLiteral("unexpected message: ") + std::get<1>(key));
-    if (reference.messages.contains(key) && reference.messages.at(key).plural != message.plural)
+    const auto found = reference.messages.find(key);
+    if (found == reference.messages.end())
+      problems.append(QStringLiteral("unexpected message: ") + std::get<1>(key));
+    else if (found->second.plural != message.plural)
       problems.append(QStringLiteral("changed numerus: ") + std::get<1>(key));
     for (auto messageProblems = checkMessage(key, message, language, qtSupplement); const auto& problem : std::as_const(messageProblems))
       problems.append(std::get<1>(key).left(90) + QStringLiteral(": ") + problem);

@@ -15,7 +15,7 @@ if(NOT SOURCE_DIR)
 endif()
 
 function(uwf_parse_numeric_version version out_major out_minor out_patch out_build)
-    if(NOT version MATCHES "^([0-9]+)\.([0-9]+)\.([0-9]+)(\.([0-9]+))?$")
+    if(NOT version MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)(\\.([0-9]+))?$")
         message(FATAL_ERROR "GenerateVersionHeader: version must be a.b.c or a.b.c.d, got '${version}'")
     endif()
     set(${out_major} "${CMAKE_MATCH_1}" PARENT_SCOPE)
@@ -35,7 +35,7 @@ if(GIT_EXECUTABLE AND EXISTS "${GIT_EXECUTABLE}")
     execute_process(
         COMMAND "${GIT_EXECUTABLE}" -C "${SOURCE_DIR}" describe
             --tags --long --always --dirty --first-parent
-            --match "[0-9]*" --match "v[0-9]*"
+            --match "[0-9]*.[0-9]*.[0-9]*" --match "v[0-9]*.[0-9]*.[0-9]*"
         RESULT_VARIABLE _describe_result
         OUTPUT_VARIABLE _describe
         ERROR_QUIET
@@ -43,20 +43,25 @@ if(GIT_EXECUTABLE AND EXISTS "${GIT_EXECUTABLE}")
     )
 
     if(_describe_result EQUAL 0 AND
-            _describe MATCHES "^v?([0-9]+)\.([0-9]+)\.([0-9]+)(\.([0-9]+))?-([0-9]+)-g([0-9a-fA-F]+)(-dirty)?$")
+            _describe MATCHES "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+)(\\.[0-9]+)?(-[0-9A-Za-z.-]+)?-([0-9]+)-g([0-9a-fA-F]+)(-dirty)?$")
         set(_v_major "${CMAKE_MATCH_1}")
         set(_v_minor "${CMAKE_MATCH_2}")
         set(_v_patch "${CMAKE_MATCH_3}")
-        set(_tag_build "${CMAKE_MATCH_5}")
+        set(_tag_build_suffix "${CMAKE_MATCH_4}")
+        set(_prerelease_suffix "${CMAKE_MATCH_5}")
         set(_distance "${CMAKE_MATCH_6}")
         set(_short_sha "${CMAKE_MATCH_7}")
         set(_dirty "${CMAKE_MATCH_8}")
 
         set(_tag_version "${_v_major}.${_v_minor}.${_v_patch}")
-        if(NOT _tag_build STREQUAL "")
-            string(APPEND _tag_version ".${_tag_build}")
+        if(NOT _tag_build_suffix STREQUAL "")
+            string(SUBSTRING "${_tag_build_suffix}" 1 -1 _tag_build)
+            string(APPEND _tag_version "${_tag_build_suffix}")
         else()
             set(_tag_build 0)
+        endif()
+        if(NOT _prerelease_suffix STREQUAL "")
+            string(APPEND _tag_version "${_prerelease_suffix}")
         endif()
 
         # Windows VERSIONINFO 只能使用四段数字。第四段在标签的第四段基础上
@@ -66,11 +71,14 @@ if(GIT_EXECUTABLE AND EXISTS "${GIT_EXECUTABLE}")
 
         if(_distance EQUAL 0)
             set(_ver_string "${_tag_version}")
+            if(_dirty)
+                string(APPEND _ver_string "+dirty")
+            endif()
         else()
             set(_ver_string "${_tag_version}+${_distance}.g${_short_sha}")
-        endif()
-        if(_dirty)
-            string(APPEND _ver_string ".dirty")
+            if(_dirty)
+                string(APPEND _ver_string ".dirty")
+            endif()
         endif()
     elseif(_describe_result EQUAL 0 AND _describe MATCHES "^([0-9a-fA-F]+)(-dirty)?$")
         # 仓库还没有数字标签：以回退版本为基准，用全仓库提交数提供递增量。
@@ -90,6 +98,8 @@ if(GIT_EXECUTABLE AND EXISTS "${GIT_EXECUTABLE}")
                 string(APPEND _ver_string ".dirty")
             endif()
         endif()
+    elseif(_describe_result EQUAL 0 AND NOT _describe STREQUAL "" AND NOT QUIET)
+        message(WARNING "GenerateVersionHeader: ignoring unrecognized git describe output '${_describe}'")
     endif()
 endif()
 

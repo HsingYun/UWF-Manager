@@ -11,15 +11,16 @@
 #include <array>
 #include <cstddef>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
+#include "foundation/paths/DriveLetter.h"
 #include "infrastructure/uwf/errors/WindowsUwfError.h"
 #include "infrastructure/uwf/windows/native/NativeUwfAbi.h"
-#include "infrastructure/windows/errors/WindowsErrorText.h"
 #include "infrastructure/windows/errors/WindowsSystemError.h"
 #include "infrastructure/windows/resources/SystemLibrary.h"
 #include "infrastructure/windows/text/UnicodeConversion.h"
@@ -55,52 +56,43 @@ constexpr std::array numberApis{PropertyApi{"UwfCfgGetOverlayType", "UwfCfgSetOv
                                 PropertyApi{"UwfCfgGetResetPersistentOverlaySavedMode", "UwfCfgSetResetPersistentOverlaySavedMode", true}};
 static_assert(booleanApis.size() == static_cast<std::size_t>(BooleanProperty::Count));
 static_assert(numberApis.size() == static_cast<std::size_t>(NumberProperty::Count));
-constexpr std::array otherExports{"UwfCfgGetOverlayInformation",      "UwfCfgGetVolumes",        "UwfCfgGetDriveLetter",         "UwfCfgGetVolumeProtected",
-                                  "UwfCfgGetVolumeBindByDriveLetter", "UwfCfgAddVolume",         "UwfCfgRemoveVolume",           "UwfCfgSetVolumeProtected",
-                                  "UwfCfgSetVolumeBindByDriveLetter", "UwfCfgGetFileExclusions", "UwfCfgAddFileExclusion",       "UwfCfgRemoveFileExclusion",
-                                  "UwfCfgGetRegExclusions",           "UwfCfgAddRegExclusion",   "UwfCfgRemoveRegExclusion",     "UwfCfgCommitFile",
-                                  "UwfCfgCommitFileDeletion",         "UwfCfgCommitRegistry",    "UwfCfgCommitRegistryDeletion", "UwfCfgGetVolumeSwapfileSize",
-                                  "UwfCfgSetVolumeSwapfileSize",      "UwfCfgResetSettings",     "UwfCfgShutdownSystem",         "UwfCfgRestartSystem"};
+constexpr std::array otherExports{"UwfCfgGetOverlayInformation",
+                                  "UwfCfgGetVolumes",
+                                  "UwfCfgGetDriveLetter",
+                                  "UwfCfgGetVolumeProtected",
+                                  "UwfCfgGetVolumeBindByDriveLetter",
+                                  "UwfCfgAddVolume",
+                                  "UwfCfgDoesVolumeExist",
+                                  "UwfCfgRemoveVolume",
+                                  "UwfCfgSetVolumeProtected",
+                                  "UwfCfgSetVolumeBindByDriveLetter",
+                                  "UwfCfgGetFileExclusions",
+                                  "UwfCfgAddFileExclusion",
+                                  "UwfCfgRemoveFileExclusion",
+                                  "UwfCfgGetRegExclusions",
+                                  "UwfCfgAddRegExclusion",
+                                  "UwfCfgRemoveRegExclusion",
+                                  "UwfCfgCommitFile",
+                                  "UwfCfgCommitFileDeletion",
+                                  "UwfCfgCommitRegistry",
+                                  "UwfCfgCommitRegistryDeletion",
+                                  "UwfCfgGetVolumeSwapfileSize",
+                                  "UwfCfgSetVolumeSwapfileSize",
+                                  "UwfCfgResetSettings",
+                                  "UwfCfgShutdownSystem",
+                                  "UwfCfgRestartSystem"};
 
 template <class Property, std::size_t Count>
 const PropertyApi& propertyApi(const Property property, const std::array<PropertyApi, Count>& apis) {
-  const auto index = static_cast<std::size_t>(property);
-  if (index >= apis.size()) throw std::invalid_argument("Unknown UWF property");
-  return apis[index];
+  return apis[static_cast<std::size_t>(property)];
 }
 std::string_view volumeSetter(const VolumeProperty property) {
-  switch (property) {
-    case VolumeProperty::Protected:
-      return "UwfCfgSetVolumeProtected";
-    case VolumeProperty::BindByDriveLetter:
-      return "UwfCfgSetVolumeBindByDriveLetter";
-    case VolumeProperty::Count:
-      break;
-  }
-  throw std::invalid_argument("Unknown UWF volume property");
+  return property == VolumeProperty::Protected ? "UwfCfgSetVolumeProtected" : "UwfCfgSetVolumeBindByDriveLetter";
 }
-std::string_view powerExport(const PowerAction action) {
-  switch (action) {
-    case PowerAction::Shutdown:
-      return "UwfCfgShutdownSystem";
-    case PowerAction::Restart:
-      return "UwfCfgRestartSystem";
-    case PowerAction::Count:
-      break;
-  }
-  throw std::invalid_argument("Unknown UWF power action");
-}
+std::string_view powerExport(const PowerAction action) { return action == PowerAction::Shutdown ? "UwfCfgShutdownSystem" : "UwfCfgRestartSystem"; }
 std::string_view exclusionExport(const ExclusionAction action, const bool registry) {
-  switch (action) {
-    case ExclusionAction::Add:
-      return registry ? "UwfCfgAddRegExclusion" : "UwfCfgAddFileExclusion";
-    case ExclusionAction::Remove:
-      return registry ? "UwfCfgRemoveRegExclusion" : "UwfCfgRemoveFileExclusion";
-    case ExclusionAction::Clear:
-    case ExclusionAction::Count:
-      break;
-  }
-  throw std::invalid_argument("Unknown UWF exclusion action");
+  if (registry) return action == ExclusionAction::Add ? "UwfCfgAddRegExclusion" : "UwfCfgRemoveRegExclusion";
+  return action == ExclusionAction::Add ? "UwfCfgAddFileExclusion" : "UwfCfgRemoveFileExclusion";
 }
 
 struct Requirements {
@@ -114,9 +106,10 @@ struct Requirements {
 Requirements requirements(const Request& request) {
   return std::visit(
       []<class T>(const T& item) -> Requirements {
-        if constexpr (std::is_same_v<T, GetBoolean>)
-          return {{propertyApi(item.property, booleanApis).get}};
-        else if constexpr (std::is_same_v<T, SetBoolean>) {
+        if constexpr (std::is_same_v<T, GetBoolean>) {
+          const auto symbol = propertyApi(item.property, booleanApis).get;
+          return symbol.empty() ? Requirements{{}, false, false, "The native API does not expose a getter for this property"} : Requirements{{symbol}};
+        } else if constexpr (std::is_same_v<T, SetBoolean>) {
           if (item.property == BooleanProperty::ServicingEnabled)
             return {{}, false, false, "The native servicing flag does not implement the complete servicing transition"};
           const auto symbol = propertyApi(item.property, booleanApis).set;
@@ -129,6 +122,8 @@ Requirements requirements(const Request& request) {
           return {{"UwfCfgGetOverlayInformation"}};
         else if constexpr (std::is_same_v<T, GetVolumes>)
           return {{"UwfCfgGetVolumes", "UwfCfgGetDriveLetter", "UwfCfgGetVolumeProtected", "UwfCfgGetVolumeBindByDriveLetter"}, true, true};
+        else if constexpr (std::is_same_v<T, GetVolume>)
+          return {{"UwfCfgDoesVolumeExist", "UwfCfgGetDriveLetter", "UwfCfgGetVolumeProtected", "UwfCfgGetVolumeBindByDriveLetter"}, false, true};
         else if constexpr (std::is_same_v<T, AddVolume>)
           return {{"UwfCfgAddVolume"}};
         else if constexpr (std::is_same_v<T, RemoveVolume>)
@@ -137,8 +132,8 @@ Requirements requirements(const Request& request) {
           return {{volumeSetter(item.property)}};
         else if constexpr (std::is_same_v<T, GetVolumeProperty>)
           return {{item.property == VolumeProperty::Protected ? "UwfCfgGetVolumeProtected" : "UwfCfgGetVolumeBindByDriveLetter"}};
-        else if constexpr (std::is_same_v<T, SetOverlayOption>)
-          return {{}, false, false, "Overlay options are composed by the shared configuration command"};
+        else if constexpr (std::is_same_v<T, SetOverlayOption> || isAllVolumeProtectionRequest<T>)
+          return {{}, false, false, "This operation is composed by the UWF abstraction"};
         else if constexpr (std::is_same_v<T, GetFileExclusions>)
           return {{"UwfCfgGetFileExclusions"}, true};
         else if constexpr (std::is_same_v<T, EditFileExclusion>) {
@@ -157,14 +152,11 @@ Requirements requirements(const Request& request) {
           return {{"UwfCfgCommitFile"}};
         else if constexpr (std::is_same_v<T, CommitFileDeletion>)
           return {{"UwfCfgCommitFileDeletion"}};
-        else if constexpr (std::is_same_v<T, CommitRegistry>) {
-          if (!item.valueName) return {{}, false, false, "The captured registry driver does not support whole-key commit"};
+        else if constexpr (std::is_same_v<T, CommitRegistry>)
           return {{"UwfCfgCommitRegistry"}};
-        } else if constexpr (std::is_same_v<T, CommitRegistryDeletion>) {
-          if (item.valueName && item.valueName->empty())
-            return {{}, false, false, "The captured registry driver cannot safely distinguish default-value deletion from whole-key deletion"};
+        else if constexpr (std::is_same_v<T, CommitRegistryDeletion>)
           return {{"UwfCfgCommitRegistryDeletion"}};
-        } else if constexpr (std::is_same_v<T, GetOverlayFiles>)
+        else if constexpr (std::is_same_v<T, GetOverlayFiles>)
           return {{}, false, false, "Overlay file enumeration has no verified named native C API"};
         else if constexpr (std::is_same_v<T, GetSwapfileSize>)
           return {{"UwfCfgGetVolumeSwapfileSize"}};
@@ -185,7 +177,7 @@ NativeUwfBindings systemBindings() {
   NativeUwfBindings bindings;
   if (!library->loaded()) {
     bindings.unavailableCode = static_cast<std::int64_t>(library->error());
-    bindings.unavailableReason = windowsErrorText(library->error()).toUtf8().toStdString();
+    bindings.unavailableReason = windowsErrorMessage(library->error());
     return bindings;
   }
   bindings.resolveExport = [library](const std::string_view symbol) {
@@ -201,9 +193,6 @@ struct NativeFailure {
   HRESULT code;
   std::string detail;
 };
-ErrorKind errorKind(const HRESULT code, const WindowsUwfErrorContext context = WindowsUwfErrorContext::Operation) {
-  return classifyWindowsUwfError(static_cast<std::uint32_t>(code), context).value_or(ErrorKind::Failed);
-}
 
 using ProducerDeallocate = native::Deallocate;
 class StringArray final {
@@ -246,7 +235,7 @@ class DriveLetterOutput final {
   std::string text() const {
     if (!m_value) throw NativeFailure{ErrorKind::Protocol, "UwfCfgGetDriveLetter", E_UNEXPECTED, "The native drive-letter getter returned no string"};
     auto result = wideToUtf8(m_value);
-    if (!result.empty() && (result.size() != 2 || !((result[0] >= 'A' && result[0] <= 'Z') || (result[0] >= 'a' && result[0] <= 'z')) || result[1] != ':'))
+    if (!result.empty() && !drive::isDriveLetter(result))
       throw NativeFailure{ErrorKind::Protocol, "UwfCfgGetDriveLetter", E_UNEXPECTED, "The native drive-letter getter returned invalid drive metadata"};
     return result;
   }
@@ -258,8 +247,8 @@ class DriveLetterOutput final {
 
 class Calls final {
  public:
-  Calls(const ExportMap& exports, const NativeUwfProcedure freeArray, const NativeUwfProcedure deleteArray, const Context& context)
-      : exports(exports), freeArray(freeArray), deleteArray(deleteArray), context(context) {}
+  Calls(const ExportMap& exports, const NativeUwfProcedure freeArray, const NativeUwfProcedure deleteArray, const Request& request, const Context& context)
+      : exports(exports), freeArray(freeArray), deleteArray(deleteArray), request(request), context(context) {}
   template <class... Args>
   HRESULT invoke(const std::string_view symbol, const bool write, Args... args) {
     checkCanceled();
@@ -270,9 +259,11 @@ class Calls final {
     const auto function = reinterpret_cast<Function>(found->second);
     if (write) dispatchedWrite = true;
     const auto result = function(args...);
-    if (FAILED(result))
-      throw NativeFailure{errorKind(result, write ? WindowsUwfErrorContext::Operation : WindowsUwfErrorContext::Observation), std::string(symbol), result,
-                          windowsErrorText(static_cast<std::uint32_t>(result)).toUtf8().toStdString()};
+    if (FAILED(result)) {
+      const auto kind = write ? classifyWindowsUwfError(static_cast<std::uint32_t>(result), request)
+                              : classifyWindowsUwfError(static_cast<std::uint32_t>(result), WindowsUwfErrorContext::Observation);
+      throw NativeFailure{kind.value_or(ErrorKind::Failed), std::string(symbol), result, windowsErrorMessage(static_cast<std::uint32_t>(result))};
+    }
     return result;
   }
   void checkCanceled() const {
@@ -281,6 +272,7 @@ class Calls final {
   const ExportMap& exports;
   NativeUwfProcedure freeArray;
   NativeUwfProcedure deleteArray;
+  const Request& request;
   const Context& context;
   bool dispatchedWrite = false;
 };
@@ -315,45 +307,85 @@ Value perform(Calls& calls, const SetNumber& request) {
   return std::monostate{};
 }
 Value perform(Calls& calls, const GetOverlayUsage&) {
-  // Match the CSP getters used by uwfmgr: omitted outputs retain zero, and
-  // the entry point's HRESULT still determines success or failure.
-  ULONG consumption = 0, available = 0;
+  // Overlay usage queries can succeed while leaving one or both outputs
+  // unwritten if underlying state reads fail.
+  constexpr ULONG sentinel = std::numeric_limits<ULONG>::max();
+  ULONG consumption = sentinel, available = sentinel;
   calls.invoke("UwfCfgGetOverlayInformation", false, &consumption, &available);
+  if (consumption == sentinel || available == sentinel)
+    throw NativeFailure{ErrorKind::Unavailable, "UwfCfgGetOverlayInformation", E_UNEXPECTED, "The native overlay usage getter did not populate both outputs"};
   return OverlayUsage{static_cast<std::uint32_t>(consumption), static_cast<std::uint32_t>(available)};
+}
+Volume readVolume(Calls& calls, const std::string& id, const Session session) {
+  Volume volume;
+  volume.id = id;
+  const auto wideId = utf8ToWide(volume.id);
+  const auto current = isCurrent(session);
+  // Establish DLL-matched ownership before the call because the output buffer
+  // may be allocated even when the lookup fails.
+  DriveLetterOutput letter(calls.deleteArray);
+  try {
+    calls.invoke("UwfCfgGetDriveLetter", false, current, wideId.c_str(), letter.output());
+    volume.driveLetter = letter.text();
+  } catch (const NativeFailure& failure) {
+    // GUID-only registration need not create the DriveLetter value. Other
+    // fields below still have to confirm that this volume exists.
+    if (failure.code != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) throw;
+    volume.driveLetter = std::string{};
+  }
+  volume.protectedVolume = std::get<bool>(perform(calls, GetVolumeProperty{volume.id, VolumeProperty::Protected, session}));
+  volume.bindByDriveLetter = std::get<bool>(perform(calls, GetVolumeProperty{volume.id, VolumeProperty::BindByDriveLetter, session}));
+  return volume;
 }
 Value perform(Calls& calls, const GetVolumes& request) {
   StringArray array(calls.freeArray);
-  const auto current = isCurrent(request.session);
-  calls.invoke("UwfCfgGetVolumes", false, current, array.output());
+  calls.invoke("UwfCfgGetVolumes", false, isCurrent(request.session), array.output());
   std::vector<Volume> volumes;
   for (const auto& id : array.strings()) {
     calls.checkCanceled();
-    Volume volume;
     const auto identity = parseVolumeId(id);
     if (!identity) throw NativeFailure{ErrorKind::Protocol, "UwfCfgGetVolumes", 0, "The native inventory returned an invalid volume identity"};
-    volume.id = *identity;
-    const auto wideId = utf8ToWide(volume.id);
-    // QuerySzValue may allocate before failing; establish DLL-matched ownership
-    // before the call.
-    DriveLetterOutput letter(calls.deleteArray);
-    try {
-      calls.invoke("UwfCfgGetDriveLetter", false, current, wideId.c_str(), letter.output());
-      volume.driveLetter = letter.text();
-    } catch (const NativeFailure& failure) {
-      // GUID-only registration need not create the DriveLetter value. Other
-      // fields below still have to confirm that this enumerated volume exists.
-      if (failure.code != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) throw;
-    }
-    volume.protectedVolume = std::get<bool>(perform(calls, GetVolumeProperty{volume.id, VolumeProperty::Protected, request.session}));
-    volume.bindByDriveLetter = std::get<bool>(perform(calls, GetVolumeProperty{volume.id, VolumeProperty::BindByDriveLetter, request.session}));
-    volumes.push_back(std::move(volume));
+    volumes.push_back(readVolume(calls, *identity, request.session));
   }
-  return volumes;
+  return VolumeInventory{std::move(volumes), true};
+}
+Value perform(Calls& calls, const GetVolume& request) {
+  const auto id = normalizeVolumeId(request.volume);
+  const auto wideId = utf8ToWide(id);
+  const HRESULT exists = calls.invoke("UwfCfgDoesVolumeExist", false, isCurrent(request.session), wideId.c_str());
+  if (exists != S_OK)
+    throw NativeFailure{ErrorKind::Protocol, "UwfCfgDoesVolumeExist", exists, "The native volume existence check returned an unexpected status"};
+  try {
+    return readVolume(calls, id, request.session);
+  } catch (NativeFailure& failure) {
+    // Volume existence was already confirmed; a missing required property leaf
+    // must not masquerade as whole-volume absence.
+    if (failure.kind == ErrorKind::NotFound) {
+      failure.kind = ErrorKind::Protocol;
+      failure.detail = "The native volume exists, but a required volume property is missing";
+    }
+    throw;
+  }
 }
 Value perform(Calls& calls, const AddVolume& request) {
   const auto id = volumeId(request.volume);
   // The native API derives drive-letter metadata from the volume GUID itself.
-  calls.invoke("UwfCfgAddVolume", true, id.c_str());
+  try {
+    calls.invoke("UwfCfgAddVolume", true, id.c_str());
+  } catch (NativeFailure& failure) {
+    // Volume registration returns E_FAIL when the volume is already registered
+    // for the next session; confirm existence to classify as Conflict with no effect.
+    if (failure.code == E_FAIL) {
+      if (const auto found = calls.exports.find("UwfCfgDoesVolumeExist"); found != calls.exports.end() && found->second) {
+        using DoesVolumeExist = HRESULT(__cdecl*)(bool, const wchar_t*);
+        if (reinterpret_cast<DoesVolumeExist>(found->second)(false, id.c_str()) == S_OK) {
+          calls.dispatchedWrite = false;
+          failure.kind = ErrorKind::Conflict;
+        }
+      }
+    }
+    throw;
+  }
   return std::monostate{};
 }
 Value perform(Calls& calls, const RemoveVolume& request) {
@@ -398,8 +430,54 @@ Value commitFile(Calls& calls, const R& request, const std::string_view symbol) 
   calls.invoke(symbol, true, id.c_str(), path.c_str());
   return std::monostate{};
 }
-Value perform(Calls& calls, const CommitFile& request) { return commitFile(calls, request, "UwfCfgCommitFile"); }
-Value perform(Calls& calls, const CommitFileDeletion& request) { return commitFile(calls, request, "UwfCfgCommitFileDeletion"); }
+Value perform(Calls& calls, const CommitFile& request) {
+  // CUwfManagement::CommitFile resolves an empty DriveLetter against the
+  // process working drive and silently returns S_OK without committing.
+  if (calls.context.facts) {
+    if (const auto* current = findVolumeFacts(calls.context.facts->current, request.volume); current && current->driveLetter && current->driveLetter->empty()) {
+      throw NativeFailure{ErrorKind::Unsupported, "UwfCfgCommitFile", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                          "Native CommitFile requires a configured Current drive letter"};
+    }
+  }
+  return commitFile(calls, request, "UwfCfgCommitFile");
+}
+Value perform(Calls& calls, const CommitFileDeletion& request) {
+  // Native file deletion requires a configured DriveLetter and fails with
+  // ERROR_FILE_NOT_FOUND on GUID-only registrations without modifying disk or
+  // overlay state. Classify as Unsupported with Effect::None so FallbackUwf
+  // routes GUID-only deletions to WMI.
+  if (calls.context.facts) {
+    if (const auto* current = findVolumeFacts(calls.context.facts->current, request.volume); current && current->driveLetter && current->driveLetter->empty()) {
+      throw NativeFailure{ErrorKind::Unsupported, "UwfCfgCommitFileDeletion", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED),
+                          "Native CommitFileDeletion requires a configured Current drive letter"};
+    }
+  }
+  const auto id = volumeId(request.volume), path = utf8ToWide(request.path);
+  try {
+    calls.invoke("UwfCfgCommitFileDeletion", true, id.c_str(), path.c_str());
+    return std::monostate{};
+  } catch (NativeFailure& failure) {
+    if (failure.code == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) && calls.deleteArray) {
+      const auto existsIt = calls.exports.find("UwfCfgDoesVolumeExist");
+      const auto letterIt = calls.exports.find("UwfCfgGetDriveLetter");
+      if (existsIt != calls.exports.end() && existsIt->second && letterIt != calls.exports.end() && letterIt->second) {
+        using DoesVolumeExist = HRESULT(__cdecl*)(bool, const wchar_t*);
+        using GetDriveLetter = HRESULT(__cdecl*)(bool, const wchar_t*, wchar_t**);
+        if (reinterpret_cast<DoesVolumeExist>(existsIt->second)(true, id.c_str()) == S_OK) {
+          DriveLetterOutput letter(calls.deleteArray);
+          const HRESULT letterHr = reinterpret_cast<GetDriveLetter>(letterIt->second)(true, id.c_str(), letter.output());
+          const bool missingLetter = letterHr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || (SUCCEEDED(letterHr) && letter.text().empty());
+          if (missingLetter) {
+            calls.dispatchedWrite = false;
+            failure.kind = ErrorKind::Unsupported;
+            failure.detail = "Native CommitFileDeletion requires a configured Current drive letter";
+          }
+        }
+      }
+    }
+    throw;
+  }
+}
 template <class R>
 Value commitRegistry(Calls& calls, const R& request, const std::string_view symbol) {
   const auto key = utf8ToWide(request.key);
@@ -418,8 +496,16 @@ Value perform(Calls& calls, const GetSwapfileSize& request) {
   calls.invoke("UwfCfgGetVolumeSwapfileSize", false, isCurrent(request.session), id.c_str(), &value);
   return static_cast<std::uint32_t>(value);
 }
-Value perform(Calls&, const CreateSwapfile&) { throw std::logic_error("Swapfile creation must use the shared configuration command"); }
-Value perform(Calls&, const SetOverlayOption&) { throw std::logic_error("Overlay options must use the shared configuration command"); }
+Value perform(Calls& calls, const CreateSwapfile& request) {
+  const auto id = volumeId(request.volume);
+  calls.invoke("UwfCfgSetVolumeSwapfileSize", true, id.c_str(), ULONG{1});
+  return std::monostate{};
+}
+template <class R>
+  requires(std::is_same_v<R, SetOverlayOption> || isAllVolumeProtectionRequest<R>)
+Value perform(Calls&, const R&) {
+  throw std::logic_error("This operation must use the UWF abstraction");
+}
 Value perform(Calls& calls, const GetVolumeProperty& request) {
   const auto id = volumeId(request.volume);
   bool value = false;
@@ -459,33 +545,43 @@ NativeUwfBackend::NativeUwfBackend(NativeUwfBindings bindings) : m_bindings(std:
   }
 }
 std::string NativeUwfBackend::name() const { return std::string(backendName); }
-Capability NativeUwfBackend::probeRaw(const Request& request) const {
-  if (!m_bindings.resolveExport)
-    return {Support::Unavailable, m_bindings.unavailableReason.empty() ? "The UWF native module is unavailable" : m_bindings.unavailableReason};
-  if (sizeof(void*) != 8) return {Support::Unsupported, "The native ABI has only been verified for Windows x64"};
-  try {
-    const auto required = requirements(request);
-    if (!required.unsupported.empty()) return {Support::Unsupported, required.unsupported};
-    for (const auto symbol : required.exports) {
-      const auto found = m_exports.find(symbol);
-      if (found == m_exports.end() || !found->second) return {Support::Unsupported, "Missing native export: " + std::string(symbol)};
-    }
-    const auto* boolean = std::get_if<GetBoolean>(&request);
-    if (boolean && boolean->property == BooleanProperty::PersistTscal && !m_bindings.supportsTscalObservation)
-      return {Support::Unsupported, "The native TSCAL getter has a known unmatched critical-section leave"};
-    if (required.stringArray && !m_free) return {Support::Unsupported, "The native string-array allocator cannot be matched to its deallocator"};
-    if (required.driveLetter && !m_deleteArray) return {Support::Unsupported, "The native drive-letter allocator cannot be matched to its deallocator"};
-    return {Support::Supported, {}};
-  } catch (const std::invalid_argument& error) {
-    return {Support::Unsupported, error.what()};
+Capability NativeUwfBackend::probeImpl(const Request& request) const {
+  if (!m_bindings.resolveExport) {
+    const auto code = static_cast<std::uint32_t>(m_bindings.unavailableCode);
+    const bool absentModule = code == ERROR_MOD_NOT_FOUND || code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND || code == ERROR_PROC_NOT_FOUND;
+    return {absentModule ? Support::Unsupported : Support::Unavailable,
+            m_bindings.unavailableReason.empty() ? "The UWF native module is unavailable" : m_bindings.unavailableReason};
   }
+#if defined(_M_X64) || defined(__x86_64__)
+  constexpr bool kVerifiedX64Abi = true;
+#else
+  constexpr bool kVerifiedX64Abi = false;
+#endif
+  if constexpr (!kVerifiedX64Abi) return {Support::Unsupported, "The native ABI has only been verified for Windows x64"};
+  const auto required = requirements(request);
+  if (!required.unsupported.empty()) return {Support::Unsupported, required.unsupported};
+  for (const auto symbol : required.exports) {
+    const auto found = m_exports.find(symbol);
+    if (found == m_exports.end() || !found->second) return {Support::Unsupported, "Missing native export: " + std::string(symbol)};
+  }
+  const auto* boolean = std::get_if<GetBoolean>(&request);
+  if (boolean && boolean->property == BooleanProperty::PersistTscal && !m_bindings.supportsTscalObservation)
+    return {Support::Unsupported, "The native TSCAL getter has a known unmatched critical-section leave"};
+  if (required.stringArray && !m_free) return {Support::Unsupported, "The native string-array allocator cannot be matched to its deallocator"};
+  if (required.driveLetter && !m_deleteArray) return {Support::Unsupported, "The native drive-letter allocator cannot be matched to its deallocator"};
+  return {Support::Supported, {}};
 }
-Response NativeUwfBackend::executeRaw(const Request& request, const Context& context) const {
-  const auto capability = probeRaw(request);
+Response NativeUwfBackend::dispatch(const Request& request, const Context& context) const {
+  const auto attachUnavailable = [&](Response response) {
+    if (response.failure && response.failure->diagnostics.empty() && m_bindings.unavailableCode != 0)
+      response.failure->diagnostics.push_back({name(), operationName(request), m_bindings.unavailableCode, m_bindings.unavailableReason});
+    return response;
+  };
+  const auto capability = probeImpl(request);
   if (capability.support != Support::Supported)
-    return Response::fail(capability.support == Support::Unavailable ? ErrorKind::Unavailable : ErrorKind::Unsupported, capability.reason, Effect::None,
-                          {{name(), operationName(request), m_bindings.unavailableCode, capability.reason}});
-  Calls calls(m_exports, m_free, m_deleteArray, context);
+    return attachUnavailable(Response::fail(capability.support == Support::Unavailable ? ErrorKind::Unavailable : ErrorKind::Unsupported, capability.reason,
+                                            Effect::None, {{name(), operationName(request), m_bindings.unavailableCode, capability.reason}}));
+  Calls calls(m_exports, m_free, m_deleteArray, request, context);
   try {
     calls.checkCanceled();
     auto value = std::visit([&calls](const auto& item) { return perform(calls, item); }, request);
@@ -493,57 +589,21 @@ Response NativeUwfBackend::executeRaw(const Request& request, const Context& con
     return {std::move(value), {}, effect, {}};
   } catch (const Error& error) {
     const auto& failure = error.failure();
-    return Response::fail(failure.kind, failure.message, calls.dispatchedWrite ? Effect::Uncertain : failure.effect, failure.diagnostics);
+    return attachUnavailable(Response::fail(failure.kind, failure.message, calls.dispatchedWrite ? Effect::Uncertain : failure.effect, failure.diagnostics));
   } catch (const NativeFailure& error) {
-    return Response::fail(error.kind, error.detail, calls.dispatchedWrite ? Effect::Uncertain : Effect::None,
-                          {{name(), error.operation.empty() ? operationName(request) : error.operation, error.code, error.detail}});
+    return attachUnavailable(Response::fail(error.kind, error.detail, calls.dispatchedWrite ? Effect::Uncertain : Effect::None,
+                                            {{name(), error.operation.empty() ? operationName(request) : error.operation, error.code, error.detail}}));
   } catch (const WindowsSystemError& error) {
     const auto code = HRESULT_FROM_WIN32(static_cast<DWORD>(error.code().value()));
-    const auto kind = errorKind(code, WindowsUwfErrorContext::Observation);
-    return Response::fail(kind, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None,
-                          {{name(), "convert native output text", code, error.what()}});
+    const auto kind = classifyWindowsUwfError(static_cast<std::uint32_t>(code), WindowsUwfErrorContext::Observation).value_or(ErrorKind::Failed);
+    return attachUnavailable(Response::fail(kind, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None,
+                                            {{name(), "convert native output text", code, error.what()}}));
   } catch (const std::bad_alloc& error) {
-    return Response::fail(ErrorKind::ResourceExhausted, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None);
+    return attachUnavailable(Response::fail(ErrorKind::ResourceExhausted, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None));
   } catch (const std::invalid_argument& error) {
-    return Response::fail(ErrorKind::InvalidArgument, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None);
+    return attachUnavailable(Response::fail(ErrorKind::InvalidArgument, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None));
   } catch (const std::exception& error) {
-    return Response::fail(ErrorKind::Failed, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None);
-  }
-}
-Capability NativeUwfBackend::probe(const Request& request) const {
-  if (const auto failure = requestInputFailure(request)) return {Support::Unsupported, failure->message};
-  return probeRaw(request);
-}
-Response NativeUwfBackend::execute(const Request& request, const Context& context) const {
-  if (context.stop.stop_requested()) return Response::fail(ErrorKind::Canceled, "UWF operation canceled before dispatch");
-  if (const auto failure = requestInputFailure(request)) return Response::fail(failure->kind, failure->message);
-  auto response =
-      std::holds_alternative<CreateSwapfile>(request) ? writeSwapfile(std::get<CreateSwapfile>(request).volume, 1, context) : executeRaw(request, context);
-  response = normalizeResponse(request, std::move(response));
-  if (response.failure && response.failure->diagnostics.empty() && m_bindings.unavailableCode != 0)
-    response.failure->diagnostics.push_back({name(), operationName(request), m_bindings.unavailableCode, m_bindings.unavailableReason});
-  return response;
-}
-Response NativeUwfBackend::writeSwapfile(const std::string& volume, const std::uint32_t value, const Context& context) const {
-  const auto capability = probeRaw(CreateSwapfile{});
-  if (capability.support != Support::Supported)
-    return Response::fail(capability.support == Support::Unavailable ? ErrorKind::Unavailable : ErrorKind::Unsupported, capability.reason);
-  Calls calls(m_exports, m_free, m_deleteArray, context);
-  try {
-    const auto id = volumeId(volume);
-    calls.invoke("UwfCfgSetVolumeSwapfileSize", true, id.c_str(), static_cast<ULONG>(value));
-    return Response::success(std::monostate{}, Effect::Confirmed);
-  } catch (const NativeFailure& error) {
-    return Response::fail(error.kind, error.detail, calls.dispatchedWrite ? Effect::Uncertain : Effect::None,
-                          {{name(), error.operation, error.code, error.detail}});
-  } catch (const WindowsSystemError& error) {
-    const auto code = HRESULT_FROM_WIN32(static_cast<DWORD>(error.code().value()));
-    return Response::fail(errorKind(code, WindowsUwfErrorContext::Observation), error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None,
-                          {{name(), "convert native swapfile volume identity", code, error.what()}});
-  } catch (const std::bad_alloc& error) {
-    return Response::fail(ErrorKind::ResourceExhausted, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None);
-  } catch (const std::exception& error) {
-    return Response::fail(ErrorKind::Failed, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None);
+    return attachUnavailable(Response::fail(ErrorKind::Failed, error.what(), calls.dispatchedWrite ? Effect::Uncertain : Effect::None));
   }
 }
 }  // namespace uwf::windows::backends

@@ -15,11 +15,14 @@ class SummaryLabel final : public TextLabel {
   explicit SummaryLabel(const QStringList& parts, QWidget* parent = nullptr);
   void setParts(const QStringList& parts);
   [[nodiscard]] const QString& fullText() const { return m_fullText; }
+  [[nodiscard]] bool isPressed() const { return m_pressed; }
+  void activate();
   [[nodiscard]] QSize sizeHint() const override;
  signals:
   void activated(const QString& text);
 
  protected:
+  bool event(QEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   void changeEvent(QEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;

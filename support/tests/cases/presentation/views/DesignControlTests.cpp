@@ -4,6 +4,10 @@
 #include <Windows.h>
 // clang-format on
 #include <QAbstractTextDocumentLayout>
+#if QT_CONFIG(accessibility)
+#include <QAccessible>
+#include <QAccessibleInterface>
+#endif
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
@@ -13,11 +17,14 @@
 #include <QDebug>
 #include <QDialog>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEnterEvent>
 #include <QFocusFrame>
 #include <QFontDatabase>
 #include <QFontMetricsF>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHoverEvent>
 #include <QImage>
 #include <QInputMethodEvent>
 #include <QItemSelectionModel>
@@ -31,6 +38,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QProgressBar>
 #include <QProxyStyle>
@@ -39,14 +47,20 @@
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <QScreen>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QStringListModel>
 #include <QStyleOptionButton>
+#include <QStyleOptionFrame>
+#include <QStyleOptionHeader>
+#include <QStyleOptionProgressBar>
 #include <QStyleOptionSlider>
+#include <QStyleOptionSpinBox>
 #include <QStyleOptionTab>
+#include <QStyleOptionTabWidgetFrame>
 #include <QTabBar>
 #include <QTableView>
 #include <QTest>
@@ -58,8 +72,10 @@
 #include <QTreeView>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <array>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -69,10 +85,13 @@
 
 #include "foundation/logging/Log.h"
 #include "presentation/controls/clipboard/ClipboardText.h"
+#include "presentation/controls/feedback/BusyIndicator.h"
+#include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/feedback/ContentState.h"
 #include "presentation/controls/feedback/Notice.h"
 #include "presentation/controls/feedback/StatusBadge.h"
 #include "presentation/controls/inputs/CodeEditor.h"
+#include "presentation/controls/inputs/LinkButton.h"
 #include "presentation/controls/inputs/NumberBox.h"
 #include "presentation/controls/inputs/SearchField.h"
 #include "presentation/controls/inputs/SelectBox.h"
@@ -92,12 +111,17 @@
 #include "presentation/controls/tables/ResponsiveTableView.h"
 #include "presentation/controls/tables/SelectionListView.h"
 #include "presentation/controls/text/IconView.h"
+#include "presentation/controls/text/SummaryLabel.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/controls/ControlAnimation.h"
+#include "presentation/design/controls/ControlShape.h"
+#include "presentation/design/controls/ItemViewGeometry.h"
 #include "presentation/design/painting/IconPainting.h"
 #include "presentation/design/painting/ItemHighlight.h"
 #include "presentation/design/painting/RasterInkBounds.h"
 #include "presentation/design/painting/TextPainting.h"
 #include "presentation/design/surfaces/PopupPlacement.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignStyle.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/models/ItemRoles.h"
@@ -216,6 +240,17 @@ class DesignControlTests final : public QObject {
     };
     const auto move = [&](const int index) { movePoint(bar->mapTo(&tabs, bar->tabRect(index).center())); };
     rebuild();
+    bar->setTabData(0, QStringLiteral("volume-C"));
+    tabs.setTabCount(0, 4);
+    tabs.setTabIndicator(0, QStringLiteral(":/icons/warn.svg"), QStringLiteral("Warning"));
+    QCOMPARE(bar->tabData(0).toString(), QStringLiteral("volume-C"));
+    QCOMPARE(tabs.tabCount(0), 4);
+    QCOMPARE(tabs.tabIndicator(0), QStringLiteral(":/icons/warn.svg"));
+    QCOMPARE(uwf::ui::tabDecoration(bar, 0).count, 4);
+    QCOMPARE(uwf::ui::tabDecoration(bar, 0).indicatorIcon, QStringLiteral(":/icons/warn.svg"));
+    bar->setTabData(0, QStringLiteral("volume-D"));
+    QCOMPARE(tabs.tabCount(0), 4);
+    QCOMPARE(tabs.tabIndicator(0), QStringLiteral(":/icons/warn.svg"));
     tabs.resize(600, 160);
     tabs.show();
     QVERIFY(QTest::qWaitForWindowExposed(&tabs));
@@ -311,7 +346,7 @@ class DesignControlTests final : public QObject {
     QFETCH(bool, thin);
     QFETCH(int, orientation);
     QScrollBar bar(static_cast<Qt::Orientation>(orientation));
-    if (thin) bar.setProperty("designThinScrollBar", true);
+    if (thin) uwf::ui::setThinScrollBar(&bar, true);
     bar.resize(orientation == Qt::Vertical ? QSize(16, 180) : QSize(180, 16));
     QStyleOptionSlider option;
     option.initFrom(&bar);
@@ -358,16 +393,16 @@ class DesignControlTests final : public QObject {
     QTest::addColumn<int>("kind");
     QTest::addColumn<bool>("localized");
     QTest::addColumn<bool>("selected");
-    QTest::addColumn<bool>("writeConfirmed");
+    QTest::addColumn<bool>("writeSubmitted");
     for (int kind = 0; kind < 3; ++kind)
       for (const bool localized : {false, true})
         for (const bool selected : {false, true}) {
           if (kind != 1 && !selected) continue;
-          for (const bool confirmed : {false, true}) {
-            if (kind == 2 && !confirmed) continue;
+          for (const bool submitted : {false, true}) {
+            if (kind == 2 && !submitted) continue;
             QTest::newRow(
-                qUtf8Printable(QStringLiteral("%1-%2-selected-%3-write-%4").arg(kind).arg(localized ? "localized" : "source").arg(selected).arg(confirmed)))
-                << kind << localized << selected << confirmed;
+                qUtf8Printable(QStringLiteral("%1-%2-selected-%3-write-%4").arg(kind).arg(localized ? "localized" : "source").arg(selected).arg(submitted)))
+                << kind << localized << selected << submitted;
           }
         }
   }
@@ -375,7 +410,7 @@ class DesignControlTests final : public QObject {
     QFETCH(int, kind);
     QFETCH(bool, localized);
     QFETCH(bool, selected);
-    QFETCH(bool, writeConfirmed);
+    QFETCH(bool, writeSubmitted);
     ContextMenuTranslator translator;
     if (localized) QVERIFY(QCoreApplication::installTranslator(&translator));
     const auto restore = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
@@ -410,7 +445,7 @@ class DesignControlTests final : public QObject {
       auto* target = kind == 0 ? static_cast<QWidget*>(&label) : kind == 1 ? table.viewport() : table.horizontalHeader()->viewport();
       const auto position = kind == 1 ? selected ? table.visualRect(model.index(0, 0)).center() : QPoint(-1, -1) : target->rect().center();
       QContextMenuEvent event(QContextMenuEvent::Mouse, position, target->mapToGlobal(position));
-      const auto receipt = writeConfirmed ? uwf::ui::ClipboardWriteResult::Confirmed : uwf::ui::ClipboardWriteResult::Failed;
+      const auto receipt = writeSubmitted ? uwf::ui::ClipboardWriteResult::Submitted : uwf::ui::ClipboardWriteResult::Failed;
       auto menu = uwf::ui::createContextMenu(*target, event, [&](const QString& text) {
         submitted.append(text);
         return receipt;
@@ -442,35 +477,27 @@ class DesignControlTests final : public QObject {
       }
     }
   }
-  void qtClipboardSubmissionReportsItsSingleReceipt() {
+  void qtClipboardReportsSubmission() {
     auto* clipboard = QApplication::clipboard();
     QVERIFY(clipboard);
     const auto previous = clipboard->text();
+    const auto restore = qScopeGuard([&] { clipboard->setText(previous); });
     const auto submitted = QStringLiteral("UWF clipboard single submission ") + QUuid::createUuid().toString();
-    const auto receipt = uwf::ui::writeClipboardText(submitted);
-    const auto restore = qScopeGuard([&] {
-      if (receipt == uwf::ui::ClipboardWriteResult::Confirmed) static_cast<void>(uwf::ui::writeClipboardText(previous));
-    });
-    const auto reports = uwf::recentLogLines(1, 1024);
-    QCOMPARE(reports.size(), std::size_t{1});
-    const auto& report = reports.front();
-    QVERIFY(report.find(" clipboard] event=write result=") != std::string::npos);
-    if (receipt == uwf::ui::ClipboardWriteResult::Confirmed) {
-      QVERIFY(report.find("result=confirmed") != std::string::npos);
-      QVERIFY(report.find("owned=true text_verified=true") != std::string::npos);
-      qInfo("Qt clipboard single submission receipt=Confirmed (ownership/text confirmed at call time)");
-    } else {
-      QCOMPARE(receipt, uwf::ui::ClipboardWriteResult::Failed);
-      QVERIFY(report.find("result=failed reason=") != std::string::npos);
-      QVERIFY(report.find("text_verified=false") != std::string::npos);
-      qInfo("Qt clipboard single submission receipt=Failed (platform write not confirmed; native Qt warnings remain in this result)");
+    const auto replacement = QStringLiteral("Clipboard replaced during notification");
+    const bool offscreen = QApplication::platformName() == QStringLiteral("offscreen");
+    QObject observer;
+    if (offscreen) {
+      connect(clipboard, &QClipboard::dataChanged, &observer, [&] {
+        QCOMPARE(clipboard->text(), submitted);
+        clipboard->setText(replacement);
+      }, Qt::SingleShotConnection);
     }
-    // Later clipboard changes must not alter the completed write receipt.
-    qInfo().noquote() << QString::fromStdString(report);
+    QCOMPARE(uwf::ui::writeClipboardText(submitted), uwf::ui::ClipboardWriteResult::Submitted);
+    if (offscreen) QCOMPARE(clipboard->text(), replacement);
   }
   void clipboardRequestsOutsideTheGuiThreadAreRejected() {
     const auto submitted = QStringLiteral("No clipboard access from a worker");
-    auto receipt = uwf::ui::ClipboardWriteResult::Confirmed;
+    auto receipt = uwf::ui::ClipboardWriteResult::Submitted;
     std::jthread worker([&] { receipt = uwf::ui::writeClipboardText(submitted); });
     worker.join();
     QCOMPARE(receipt, uwf::ui::ClipboardWriteResult::Failed);
@@ -517,7 +544,7 @@ class DesignControlTests final : public QObject {
     int writes = 0;
     auto menu = uwf::ui::createContextMenu(*target, event, [&](const QString&) {
       ++writes;
-      return uwf::ui::ClipboardWriteResult::Confirmed;
+      return uwf::ui::ClipboardWriteResult::Submitted;
     });
     QVERIFY(menu);
     QVERIFY(!menu->parent());
@@ -556,26 +583,26 @@ class DesignControlTests final : public QObject {
     uwf::test::AnimationClock clock;
     const auto initialChildren = viewport.findChildren<QVariantAnimation*>().size();
     for (int row = 0; row < 128; ++row) {
-      const QPoint position(0, row);
-      static_cast<void>(ItemHighlight::opacity(&viewport, position, true));
+      const auto key = static_cast<std::uint64_t>(row);
+      static_cast<void>(ItemHighlight::opacity(&viewport, key, true));
       clock.advanceBy(200);
-      QCOMPARE(ItemHighlight::opacity(&viewport, position, true), 1.0);
-      static_cast<void>(ItemHighlight::opacity(&viewport, position, false));
+      QCOMPARE(ItemHighlight::opacity(&viewport, key, true), 1.0);
+      static_cast<void>(ItemHighlight::opacity(&viewport, key, false));
       clock.advanceBy(200);
-      QCOMPARE(ItemHighlight::opacity(&viewport, position, false), 0.0);
+      QCOMPARE(ItemHighlight::opacity(&viewport, key, false), 0.0);
       QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
     QCOMPARE(viewport.findChildren<QVariantAnimation*>().size(), initialChildren);
-    static_cast<void>(ItemHighlight::opacity(&viewport, QPoint(0, 0), true));
+    static_cast<void>(ItemHighlight::opacity(&viewport, 0, true));
     clock.advanceBy(200);
-    QCOMPARE(ItemHighlight::opacity(&viewport, QPoint(0, 0), true), 1.0);
+    QCOMPARE(ItemHighlight::opacity(&viewport, 0, true), 1.0);
   }
   void semanticTextColorsFollowTheThemeWithoutStylesheetRepolishing() {
     auto& design = uwf::ui::DesignSystem::instance();
     const auto original = design.isLight();
     const auto restore = qScopeGuard([&] { design.setLight(original); });
     uwf::ui::TextLabel label(QStringLiteral("MMMM"));
-    label.setProperty("designTone", "muted");
+    uwf::ui::setTextTone(&label, uwf::ui::TextTone::Muted);
     auto font = label.font();
     font.setPixelSize(30);
     label.setFont(font);
@@ -606,7 +633,7 @@ class DesignControlTests final : public QObject {
     glyph.fill(sourceColor);
     QToolButton command(&host);
     command.setGeometry(20, 20, 230, 36);
-    command.setProperty("designRole", "quiet");
+    uwf::ui::setButtonRole(&command, uwf::ui::ButtonRole::Quiet);
     command.setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     command.setText(QStringLiteral("MMMM"));
     command.setIcon(QIcon(glyph));
@@ -614,8 +641,8 @@ class DesignControlTests final : public QObject {
     command.setFocusPolicy(Qt::NoFocus);
     QToolButton toggle(&host);
     toggle.setGeometry(270, 20, 32, 32);
-    toggle.setProperty("designRole", "quiet");
-    toggle.setProperty("designCheckedIconOnly", true);
+    uwf::ui::setButtonRole(&toggle, uwf::ui::ButtonRole::Quiet);
+    uwf::ui::setButtonCheckedIconOnly(&toggle, true);
     toggle.setToolButtonStyle(Qt::ToolButtonIconOnly);
     toggle.setCheckable(true);
     toggle.setIcon(QIcon(glyph));
@@ -635,7 +662,7 @@ class DesignControlTests final : public QObject {
       const auto blank = command.grab().toImage();
       command.setText(QStringLiteral("MMMM"));
       command.setIcon(QIcon(glyph));
-      command.setProperty("designIconColor", QColor{});
+      uwf::ui::clearButtonIconColor(&command);
       const auto ordinary = command.grab().toImage();
       // The right half contains text and excludes the leading square icon.
       // Keep the text visually stable when only the icon's semantic color changes.
@@ -647,7 +674,7 @@ class DesignControlTests final : public QObject {
       QVERIFY(uwf::test::changedCoverage(blank, ordinary, textBounds) > 0);
       QVERIFY(uwf::test::colorCoverage(ordinary, design.color(Color::Text), command.rect()) > 0);
       QCOMPARE(uwf::test::colorCoverage(ordinary, sourceColor, command.rect()), 0.0);
-      command.setProperty("designIconColor", design.color(Color::Success));
+      uwf::ui::setButtonIconColorRole(&command, Color::Success);
       const auto status = command.grab().toImage();
       QVERIFY(uwf::test::colorCoverage(status, design.color(Color::Success), command.rect()) > 0);
       const auto statusInk = uwf::test::visibleInkBounds(status, design.color(Color::Text), textBackground, textBounds);
@@ -743,9 +770,9 @@ class DesignControlTests final : public QObject {
     const auto later = progress.grab().toImage();
     QVERIFY(uwf::test::changedCoverage(early, later, progress.rect()) > 0);
     progress.hide();
-    const auto phase = progress.property("designBusyPhase");
+    const auto phase = uwf::ui::ControlAnimation::busyPhase(&progress);
     animation.advanceBy(600);
-    QCOMPARE(progress.property("designBusyPhase"), phase);
+    QCOMPARE(uwf::ui::ControlAnimation::busyPhase(&progress), phase);
   }
   void determinateProgressInterpolatesWithoutDelayingTheReportedValue() {
     uwf::test::AnimationClock animation;
@@ -771,6 +798,34 @@ class DesignControlTests final : public QObject {
     QVERIFY(uwf::test::colorCoverage(complete, uwf::ui::DesignSystem::instance().color(uwf::ui::design::Color::Accent), laterPart) >=
             uwf::test::kVisualMinimumCoverage);
     QCOMPARE(progress.value(), 80);
+
+    // Blocked setValue() and reset() bypass valueChanged; ProgressAnimation must still resync on paint.
+    {
+      const QSignalBlocker blocker(&progress);
+      progress.setValue(25);
+    }
+    static_cast<void>(progress.grab());
+    QCOMPARE(uwf::ui::ControlAnimation::progressValue(&progress), 25.0);
+    progress.reset();
+    static_cast<void>(progress.grab());
+    QCOMPARE(uwf::ui::ControlAnimation::progressValue(&progress), static_cast<qreal>(progress.value()));
+
+    // Indeterminate progress stops animating when disabled, and remains centered and visible under reduced motion.
+    auto& design = uwf::ui::DesignSystem::instance();
+    const bool previousAnimations = design.animationsEnabled();
+    const auto restoreAnimations = qScopeGuard([&] { design.setAnimationsEnabled(previousAnimations); });
+    progress.setRange(0, 0);
+    static_cast<void>(progress.grab());
+    progress.setEnabled(false);
+    const qreal disabledPhase = uwf::ui::ControlAnimation::busyPhase(&progress);
+    animation.advanceBy(600);
+    QCOMPARE(uwf::ui::ControlAnimation::busyPhase(&progress), disabledPhase);
+
+    progress.setEnabled(true);
+    design.setAnimationsEnabled(false);
+    const auto reducedBusy = progress.grab().toImage();
+    const QRectF centerBand(progress.width() * .4, progress.height() * .2, progress.width() * .2, progress.height() * .6);
+    QVERIFY(uwf::test::colorCoverage(reducedBusy, design.color(uwf::ui::design::Color::Accent), centerBand) >= uwf::test::kVisualMinimumCoverage);
   }
   void blockedModelResetUpdatesSwitchPresentation_data() {
     QTest::addColumn<bool>("light");
@@ -809,6 +864,14 @@ class DesignControlTests final : public QObject {
     QTest::keyClick(&control, Qt::Key_Space);
     QVERIFY(!control.isChecked());
     QCOMPARE(changes.count(), 1);
+    // Deleting the switch synchronously inside its own clicked handler must not UAF.
+    auto* ephemeral = new uwf::ui::SwitchButton(&window);
+    const QPointer<uwf::ui::SwitchButton> guard(ephemeral);
+    ephemeral->move(100, 20);
+    ephemeral->show();
+    connect(ephemeral, &QAbstractButton::clicked, ephemeral, [ephemeral] { delete ephemeral; });
+    QTest::mouseClick(ephemeral, Qt::LeftButton, Qt::NoModifier, ephemeral->rect().center());
+    QVERIFY(guard.isNull());
   }
   void switchUserInputMovesCenteredThumb_data() {
     QTest::addColumn<bool>("light");
@@ -947,21 +1010,22 @@ class DesignControlTests final : public QObject {
   }
   void dangerButtonFeedback_data() {
     QTest::addColumn<bool>("light");
-    QTest::addColumn<QString>("role");
+    QTest::addColumn<uwf::ui::ButtonRole>("role");
     for (const bool light : {false, true})
-      for (const auto& role : {QStringLiteral("danger"), QStringLiteral("dangerQuiet"), QStringLiteral("destructiveSecondary")})
-        QTest::newRow(qUtf8Printable((light ? QStringLiteral("light-") : QStringLiteral("dark-")) + role)) << light << role;
+      for (const auto& [label, role] : {std::pair{"dangerQuiet", uwf::ui::ButtonRole::DangerQuiet},
+                                        std::pair{"destructiveSecondary", uwf::ui::ButtonRole::DestructiveSecondary}})
+        QTest::newRow(qUtf8Printable((light ? QStringLiteral("light-") : QStringLiteral("dark-")) + QLatin1String(label))) << light << role;
   }
   void dangerButtonFeedback() {
     QFETCH(bool, light);
-    QFETCH(QString, role);
+    QFETCH(uwf::ui::ButtonRole, role);
     using uwf::ui::design::Color;
     auto& design = uwf::ui::DesignSystem::instance();
     const auto previous = design.isLight();
     const auto restore = qScopeGuard([&] { design.setLight(previous); });
     design.setLight(light);
     QPushButton button;
-    button.setProperty("designRole", role);
+    uwf::ui::setButtonRole(&button, role);
     button.resize(160, 36);
     for (const bool pressed : {false, true}) {
       QStyleOptionButton option;
@@ -981,15 +1045,18 @@ class DesignControlTests final : public QObject {
   }
   void buttonMotionAndCanceledPress_data() {
     QTest::addColumn<bool>("light");
-    QTest::addColumn<QString>("role");
+    QTest::addColumn<uwf::ui::ButtonRole>("role");
     for (bool light : {false, true})
-      for (const auto& role :
-           {QStringLiteral("secondary"), QStringLiteral("primary"), QStringLiteral("destructive"), QStringLiteral("close"), QStringLiteral("quiet")})
-        QTest::newRow(qUtf8Printable((light ? QStringLiteral("light-") : QStringLiteral("dark-")) + role)) << light << role;
+      for (const auto& [label, role] : {std::pair{"secondary", uwf::ui::ButtonRole::Secondary},
+                                        std::pair{"primary", uwf::ui::ButtonRole::Primary},
+                                        std::pair{"destructive", uwf::ui::ButtonRole::Destructive},
+                                        std::pair{"close", uwf::ui::ButtonRole::Close},
+                                        std::pair{"quiet", uwf::ui::ButtonRole::Quiet}})
+        QTest::newRow(qUtf8Printable((light ? QStringLiteral("light-") : QStringLiteral("dark-")) + QLatin1String(label))) << light << role;
   }
   void buttonMotionAndCanceledPress() {
     QFETCH(bool, light);
-    QFETCH(QString, role);
+    QFETCH(uwf::ui::ButtonRole, role);
     using uwf::ui::design::Color;
     auto& design = uwf::ui::DesignSystem::instance();
     design.setLight(light);
@@ -998,7 +1065,7 @@ class DesignControlTests final : public QObject {
     QWidget window;
     window.resize(260, 120);
     QPushButton button(QStringLiteral("Action"), &window);
-    button.setProperty("designRole", role);
+    uwf::ui::setButtonRole(&button, role);
     button.setGeometry(20, 20, 160, 36);
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -1025,10 +1092,10 @@ class DesignControlTests final : public QObject {
     QTRY_VERIFY(!button.underMouse());
     clock.advanceBy(160);
     const auto resting = frame(QStringLiteral("rest"));
-    const Color hover = role == QStringLiteral("primary")       ? Color::AccentHover
-                        : role == QStringLiteral("destructive") ? Color::DangerFillHover
-                        : role == QStringLiteral("close")       ? Color::CloseHover
-                                                                : Color::ButtonHover;
+    const Color hover = role == uwf::ui::ButtonRole::Primary       ? Color::AccentHover
+                        : role == uwf::ui::ButtonRole::Destructive ? Color::DangerFillHover
+                        : role == uwf::ui::ButtonRole::Close       ? Color::CloseHover
+                                                                   : Color::ButtonHover;
     uwf::test::moveMouse(button);
     QTRY_VERIFY(button.underMouse());
     clock.advanceBy(40);
@@ -1039,10 +1106,10 @@ class DesignControlTests final : public QObject {
     QVERIFY(uwf::test::changedCoverage(resting, entering, fillRegion) > 0);
     QVERIFY(uwf::test::changedCoverage(entering, hovered, fillRegion) > 0);
     QVERIFY(uwf::test::colorCoverage(hovered, design.color(hover), fillRegion) >= uwf::test::kVisualMinimumCoverage);
-    const Color active = role == QStringLiteral("primary")       ? Color::AccentPressed
-                         : role == QStringLiteral("destructive") ? Color::DangerFillPressed
-                         : role == QStringLiteral("close")       ? Color::ClosePressed
-                                                                 : Color::ButtonPressed;
+    const Color active = role == uwf::ui::ButtonRole::Primary       ? Color::AccentPressed
+                         : role == uwf::ui::ButtonRole::Destructive ? Color::DangerFillPressed
+                         : role == uwf::ui::ButtonRole::Close       ? Color::ClosePressed
+                                                                    : Color::ButtonPressed;
     uwf::test::pressMouse(&button, Qt::LeftButton);
     QTRY_VERIFY(button.isDown());
     QCOMPARE(QApplication::mouseButtons(), Qt::MouseButtons{Qt::LeftButton});
@@ -1427,7 +1494,7 @@ class DesignControlTests final : public QObject {
     auto* popup = QApplication::activePopupWidget();
     if (count == 0) {
       QVERIFY(!popup);
-      QVERIFY(!control.property("designExpanded").toBool());
+      QVERIFY(!uwf::ui::isFieldExpanded(&control));
       return;
     }
     QVERIFY(popup);
@@ -1689,7 +1756,7 @@ class DesignControlTests final : public QObject {
     QWidget window;
     window.resize(240, 120);
     QAbstractButton* button = tool ? static_cast<QAbstractButton*>(new QToolButton(&window)) : static_cast<QAbstractButton*>(new QPushButton(&window));
-    button->setProperty("designRole", "quiet");
+    uwf::ui::setButtonRole(button, uwf::ui::ButtonRole::Quiet);
     button->setGeometry(QRect(QPoint(30, 30), size));
     QPixmap glyph(16, 16);
     glyph.fill(Qt::white);
@@ -1855,16 +1922,18 @@ class DesignControlTests final : public QObject {
   }
   void inlineIconsAndTextShareTheVisibleCenter_data() {
     QTest::addColumn<bool>("light");
-    QTest::addColumn<QString>("role");
+    QTest::addColumn<uwf::ui::ButtonRole>("role");
     QTest::addColumn<QString>("text");
     for (const bool light : {false, true})
-      for (const auto& role : {QStringLiteral("primary"), QStringLiteral("quiet"), QStringLiteral("link")})
+      for (const auto& [label, role] : {std::pair{"primary", uwf::ui::ButtonRole::Primary},
+                                        std::pair{"quiet", uwf::ui::ButtonRole::Quiet},
+                                        std::pair{"link", uwf::ui::ButtonRole::Link}})
         for (const auto& text : {QStringLiteral("测试"), QStringLiteral("Apply")})
-          QTest::newRow(qUtf8Printable(QStringLiteral("%1-%2-%3").arg(light ? "light" : "dark", role, text))) << light << role << text;
+          QTest::newRow(qUtf8Printable(QStringLiteral("%1-%2-%3").arg(light ? "light" : "dark", QLatin1String(label), text))) << light << role << text;
   }
   void inlineIconsAndTextShareTheVisibleCenter() {
     QFETCH(bool, light);
-    QFETCH(QString, role);
+    QFETCH(uwf::ui::ButtonRole, role);
     QFETCH(QString, text);
     auto& system = uwf::ui::DesignSystem::instance();
     system.setLight(light);
@@ -1872,11 +1941,11 @@ class DesignControlTests final : public QObject {
     QWidget window;
     window.resize(220, 100);
     QPushButton button(text, &window);
-    button.setGeometry(20, 20, 180, role == QStringLiteral("link") ? 24 : 36);
-    button.setProperty("designRole", role);
+    button.setGeometry(20, 20, 180, role == uwf::ui::ButtonRole::Link ? 24 : 36);
+    uwf::ui::setButtonRole(&button, role);
     auto font = button.font();
-    font.setPixelSize(role == QStringLiteral("link") ? 11 : 14);
-    font.setWeight(role == QStringLiteral("link") ? QFont::Normal : QFont::Medium);
+    font.setPixelSize(role == uwf::ui::ButtonRole::Link ? 11 : 14);
+    font.setWeight(role == uwf::ui::ButtonRole::Link ? QFont::Normal : QFont::Medium);
     button.setFont(font);
     QPixmap glyph(16, 16);
     glyph.fill(Qt::transparent);
@@ -1891,9 +1960,9 @@ class DesignControlTests final : public QObject {
     QTest::qWait(160);
     const auto frame = button.grab().toImage();
     const qreal scale = frame.devicePixelRatio();
-    const auto ink = system.color(role == QStringLiteral("primary") ? uwf::ui::design::Color::AccentText
-                                  : role == QStringLiteral("link")  ? uwf::ui::design::Color::Accent
-                                                                    : uwf::ui::design::Color::Text);
+    const auto ink = system.color(role == uwf::ui::ButtonRole::Primary ? uwf::ui::design::Color::AccentText
+                                  : role == uwf::ui::ButtonRole::Link  ? uwf::ui::design::Color::Accent
+                                                                       : uwf::ui::design::Color::Text);
     const QColor background = frame.pixelColor(frame.width() / 2, qRound(2 * scale));
     const auto runs = uwf::test::horizontalInkRuns(
         frame, ink, background, frame.rect().adjusted(qRound(4 * scale), qRound(4 * scale), -qRound(4 * scale), -qRound(4 * scale)), qRound(4 * scale));
@@ -1913,22 +1982,24 @@ class DesignControlTests final : public QObject {
   }
   void realCopyButtonGlyphsShareTheVisibleCenter_data() {
     QTest::addColumn<bool>("light");
-    QTest::addColumn<QString>("role");
+    QTest::addColumn<uwf::ui::ButtonRole>("role");
     QTest::addColumn<QString>("text");
     QTest::addColumn<qreal>("scale");
     QTest::addColumn<bool>("stable");
     for (const bool light : {false, true})
-      for (const auto& role : {QStringLiteral("primary"), QStringLiteral("quiet"), QStringLiteral("link")})
+      for (const auto& [label, role] : {std::pair{"primary", uwf::ui::ButtonRole::Primary},
+                                        std::pair{"quiet", uwf::ui::ButtonRole::Quiet},
+                                        std::pair{"link", uwf::ui::ButtonRole::Link}})
         for (const bool chinese : {false, true})
           for (const qreal scale : {1.0, 1.25, 1.5, 2.0})
             for (const bool stable : {false, true})
               QTest::newRow(qUtf8Printable(
-                  QStringLiteral("%1-%2-%3-%4x-%5").arg(light ? "light" : "dark", role, chinese ? "zh" : "en").arg(scale).arg(stable ? "metrics" : "glyph")))
+                  QStringLiteral("%1-%2-%3-%4x-%5").arg(light ? "light" : "dark", QLatin1String(label), chinese ? "zh" : "en").arg(scale).arg(stable ? "metrics" : "glyph")))
                   << light << role << (chinese ? QStringLiteral("复制") : QStringLiteral("Copy")) << scale << stable;
   }
   void realCopyButtonGlyphsShareTheVisibleCenter() {
     QFETCH(bool, light);
-    QFETCH(QString, role);
+    QFETCH(uwf::ui::ButtonRole, role);
     QFETCH(QString, text);
     QFETCH(qreal, scale);
     QFETCH(bool, stable);
@@ -1942,10 +2013,10 @@ class DesignControlTests final : public QObject {
     });
     design.setLight(light);
     QApplication::setPalette(design.palette());
-    const auto ink = design.color(role == QStringLiteral("primary") ? Color::AccentText : role == QStringLiteral("link") ? Color::Accent : Color::Text);
+    const auto ink = design.color(role == uwf::ui::ButtonRole::Primary ? Color::AccentText : role == uwf::ui::ButtonRole::Link ? Color::Accent : Color::Text);
     QPushButton button(text);
-    button.setProperty("designRole", role);
-    if (stable) button.setProperty("designTextVerticalReference", QVariant::fromValue(uwf::ui::TextVerticalReference::FontMetrics));
+    uwf::ui::setButtonRole(&button, role);
+    if (stable) uwf::ui::setTextVerticalReference(&button, uwf::ui::TextVerticalReference::FontMetrics);
     button.setIcon(uwf::ui::coloredSvgIcon(QStringLiteral(":/icons/copy.svg"), ink));
     button.setIconSize({14, 14});
     auto font = uwf::ui::DesignSystem::defaultFont();
@@ -1971,7 +2042,7 @@ class DesignControlTests final : public QObject {
       QVERIFY(frame.save(output.filePath(QString::fromUtf8(QTest::currentDataTag()) + QStringLiteral(".png"))));
     }
     auto referenceFont = button.font();
-    referenceFont.setWeight(role == QStringLiteral("link") ? QFont::Normal : QFont::Medium);
+    referenceFont.setWeight(role == uwf::ui::ButtonRole::Link ? QFont::Normal : QFont::Medium);
     const QFontMetricsF metrics(referenceFont);
     const qreal halfStrut = (metrics.ascent() - metrics.descent()) / 2.0;
     const qreal baseline = qRound((button.height() / 2.0 + halfStrut) * scale) / scale;
@@ -2147,7 +2218,7 @@ class DesignControlTests final : public QObject {
         position = entry == QStringLiteral("context-header-fit") ? source->rect().center() : table->visualRect(model->index(0, 0)).center();
       }
       const QContextMenuEvent event(QContextMenuEvent::Mouse, position, source->mapToGlobal(position));
-      contextMenu = ui::createContextMenu(*source, event, [](const QString&) { return ui::ClipboardWriteResult::Confirmed; });
+      contextMenu = ui::createContextMenu(*source, event, [](const QString&) { return ui::ClipboardWriteResult::Submitted; });
       QVERIFY(contextMenu);
       auto* action = contextMenu->actions().at(entry == QStringLiteral("context-table-select") ? 1 : 0);
       action->setText(text);
@@ -2961,6 +3032,1211 @@ class DesignControlTests final : public QObject {
     child->setFill(Color::Success);
     const auto updated = surface.grab().toImage();
     QVERIFY(uwf::test::colorCoverage(updated, design.color(Color::Success), uwf::test::interiorRegion(surface.rect())) >= uwf::test::kVisualMinimumCoverage);
+  }
+
+  void scrollableCommandMenuPaintsDestructiveItemsCleanly() {
+    auto& design = uwf::ui::DesignSystem::instance();
+    const bool previousLight = design.isLight();
+    const auto restoreLight = qScopeGuard([&] {
+      design.setLight(previousLight);
+      QApplication::setPalette(design.palette());
+    });
+    design.setLight(true);
+    QApplication::setPalette(design.palette());
+
+    QWidget host;
+    host.resize(320, 240);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+    uwf::ui::CommandMenu menu(&host);
+    menu.setMaximumVisibleHeight(220);
+    auto* heading = menu.addAction(QStringLiteral("Actions"));
+    uwf::ui::setMenuHeading(heading, true);
+    auto* destructive = menu.addAction(QIcon(QStringLiteral(":/icons/trash.svg")), QStringLiteral("Remove all"));
+    uwf::ui::setActionRole(destructive, uwf::ui::ButtonRole::Destructive);
+    auto* checked = menu.addAction(QStringLiteral("Checked item"));
+    checked->setCheckable(true);
+    checked->setChecked(true);
+    auto* disabled = menu.addAction(QStringLiteral("Disabled item"));
+    disabled->setEnabled(false);
+    menu.addSeparator();
+    for (int i = 0; i < 24; ++i) menu.addAction(QStringLiteral("Entry %1").arg(i));
+
+    QSignalSpy destructiveTriggered(destructive, &QAction::triggered);
+    QSignalSpy menuTriggered(&menu, &QMenu::triggered);
+    QImage captured;
+    bool driverCompleted = false;
+    QObject::connect(&menu, &QMenu::aboutToShow, &menu, [&] {
+      QTimer::singleShot(0, &menu, [&] {
+        bool clickedDestructive = false;
+        const auto dismissOnAbort = qScopeGuard([&] {
+          if (!clickedDestructive && menu.isVisible()) menu.close();
+        });
+        auto* list = menu.findChild<QListView*>();
+        QVERIFY(list && list->isVisible());
+        QCOMPARE(list->model()->rowCount(), 29);
+        // Initial selection must land on the checked enabled item (row 2), skipping heading row 0.
+        QCOMPARE(list->currentIndex(), list->model()->index(2, 0));
+        captured = QImage(list->viewport()->size(), QImage::Format_ARGB32_Premultiplied);
+        captured.fill(design.color(uwf::ui::design::Color::Surface));
+        list->viewport()->render(&captured);
+        const QRect destructiveRect = list->visualRect(list->model()->index(1, 0));
+        QVERIFY(destructiveRect.isValid());
+        const QColor danger = design.color(uwf::ui::design::Color::Danger);
+        bool sawDangerInk = false;
+        for (int y = destructiveRect.top(); y <= destructiveRect.bottom() && y < captured.height(); ++y) {
+          for (int x = destructiveRect.left(); x <= destructiveRect.right() && x < captured.width(); ++x) {
+            const QColor pixel = captured.pixelColor(x, y);
+            if (std::abs(pixel.red() - danger.red()) < 45 && std::abs(pixel.green() - danger.green()) < 45 &&
+                std::abs(pixel.blue() - danger.blue()) < 45) {
+              sawDangerInk = true;
+              break;
+            }
+          }
+          if (sawDangerInk) break;
+        }
+        QVERIFY2(sawDangerInk, "Scrollable CommandMenu destructive row did not render with Danger ink");
+        // Clicking an enabled menu heading (row 0) or separator (row 4) must not trigger or dismiss the scrollable menu.
+        const QRect headingRect = list->visualRect(list->model()->index(0, 0));
+        const QRect separatorRect = list->visualRect(list->model()->index(4, 0));
+        QVERIFY(headingRect.isValid() && separatorRect.isValid());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, headingRect.center());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, separatorRect.center());
+        QCoreApplication::processEvents();
+        QVERIFY(menu.isVisible());
+        QCOMPARE(menuTriggered.count(), 0);
+        clickedDestructive = true;
+        driverCompleted = true;
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, destructiveRect.center());
+      });
+    });
+    QTimer::singleShot(3000, &menu, &QWidget::close);
+    QCOMPARE(menu.exec(host.mapToGlobal(QPoint(20, 20))), destructive);
+    QVERIFY(driverCompleted);
+    QCOMPARE(destructiveTriggered.count(), 1);
+    QCOMPARE(menuTriggered.count(), 1);
+    QCOMPARE(menuTriggered.first().first().value<QAction*>(), destructive);
+    QVERIFY(!captured.isNull());
+
+    // Without a checked item, initial selection must skip leading heading and disabled rows.
+    uwf::ui::CommandMenu uncheckedMenu(&host);
+    uncheckedMenu.setMaximumVisibleHeight(180);
+    auto* leadingHeading = uncheckedMenu.addAction(QStringLiteral("Section"));
+    uwf::ui::setMenuHeading(leadingHeading, true);
+    auto* leadingDisabled = uncheckedMenu.addAction(QStringLiteral("Unavailable"));
+    leadingDisabled->setEnabled(false);
+    uncheckedMenu.addSeparator();
+    for (int i = 0; i < 20; ++i) uncheckedMenu.addAction(QStringLiteral("Choice %1").arg(i));
+    int uncheckedInitialRow = -1;
+    QObject::connect(&uncheckedMenu, &QMenu::aboutToShow, &uncheckedMenu, [&] {
+      QTimer::singleShot(0, &uncheckedMenu, [&] {
+        const auto close = qScopeGuard([&] { uncheckedMenu.close(); });
+        if (auto* list = uncheckedMenu.findChild<QListView*>()) uncheckedInitialRow = list->currentIndex().row();
+      });
+    });
+    QTimer::singleShot(3000, &uncheckedMenu, &QWidget::close);
+    QCOMPARE(uncheckedMenu.exec(host.mapToGlobal(QPoint(20, 20))), nullptr);
+    QCOMPARE(uncheckedInitialRow, 3);
+  }
+
+  void flowLayoutTakeAtHandlesWidgetDestructionSafely() {
+    QWidget host;
+    auto* layout = new uwf::ui::FlowLayout(&host);
+    layout->setSpacing(8);
+    auto* icon = new uwf::ui::IconView(QIcon(QStringLiteral(":/icons/info.svg")), 16, uwf::ui::design::Color::Muted, &host);
+    icon->setContentsMargins(4, 2, 6, 3);
+    QCOMPARE(icon->sizeHint(), QSize(26, 21));
+    QCOMPARE(icon->minimumSizeHint(), QSize(26, 21));
+    QVERIFY(icon->maximumSize().width() > 16);
+    auto* label = new uwf::ui::TextLabel(QStringLiteral("Flow note"), uwf::ui::TextStyle::Caption, &host);
+    auto* button = new QPushButton(QStringLiteral("Action"), &host);
+    button->setMaximumSize(120, 32);
+    auto* custom = new QWidget(&host);
+    custom->setFixedSize(40, 20);
+    const QPointer<QWidget> customGuard(custom);
+    layout->addWidget(icon);
+    layout->addWidget(label);
+    layout->addWidget(button);
+    layout->addWidget(custom);
+    host.resize(260, 120);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QVERIFY(button->width() <= 120);
+    QVERIFY(button->height() <= 32);
+
+    delete custom;
+    QVERIFY(customGuard.isNull());
+    delete icon;
+    QCOMPARE(layout->count(), 2);
+
+    QLayoutItem* taken = layout->takeAt(0);
+    QVERIFY(taken);
+    QCOMPARE(taken->widget(), label);
+    delete taken;
+    QCOMPARE(layout->count(), 1);
+  }
+
+  void contextMenusHandleModellessViewsRtlSubmenusAndKeyboardRouting() {
+    {
+      QTableView table;
+      QListView list;
+      QTreeView tree;
+      for (QAbstractItemView* view : {static_cast<QAbstractItemView*>(&table), static_cast<QAbstractItemView*>(&list), static_cast<QAbstractItemView*>(&tree)}) {
+        view->resize(200, 120);
+        view->show();
+        QVERIFY(QTest::qWaitForWindowExposed(view));
+        QCOMPARE(view->model(), nullptr);
+        QCOMPARE(view->selectionModel(), nullptr);
+        bool openedMenu = false;
+        int actionCount = 0;
+        bool anyEnabled = false;
+        QTimer::singleShot(0, view, [&] {
+          if (auto* active = qobject_cast<uwf::ui::CommandMenu*>(QApplication::activePopupWidget())) {
+            openedMenu = true;
+            for (const auto* action : active->actions()) {
+              if (action->isSeparator()) continue;
+              ++actionCount;
+              if (action->isEnabled()) anyEnabled = true;
+            }
+            active->close();
+          } else if (auto* popup = QApplication::activePopupWidget()) {
+            popup->close();
+          }
+        });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(12, 12), view->viewport()->mapToGlobal(QPoint(12, 12)));
+        QApplication::sendEvent(view->viewport(), &event);
+        QCoreApplication::processEvents();
+        QVERIFY(openedMenu);
+        QVERIFY(actionCount >= 2);
+        QVERIFY(!anyEnabled);
+      }
+    }
+
+    {
+      const auto previousDir = QApplication::layoutDirection();
+      const auto restoreDir = qScopeGuard([previousDir] { QApplication::setLayoutDirection(previousDir); });
+      QApplication::setLayoutDirection(Qt::RightToLeft);
+
+      QWidget host;
+      host.setLayoutDirection(Qt::RightToLeft);
+      auto* edit = new QLineEdit(QStringLiteral("مرحبا"), &host);
+      edit->setLayoutDirection(Qt::RightToLeft);
+      edit->setGeometry(10, 10, 200, 32);
+      host.resize(240, 80);
+      host.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+      bool standardHasSubmenu = false;
+      if (std::unique_ptr<QMenu> probe(edit->createStandardContextMenu()); probe) {
+        const auto probeActions = probe->actions();
+        for (const auto* action : probeActions) {
+          if (action->menu()) {
+            standardHasSubmenu = true;
+            break;
+          }
+        }
+      }
+
+      QContextMenuEvent event(QContextMenuEvent::Mouse, edit->rect().center(), edit->mapToGlobal(edit->rect().center()));
+      auto styled = uwf::ui::createContextMenu(*edit, event, [](const QString&) { return uwf::ui::ClipboardWriteResult{}; });
+      QVERIFY(styled != nullptr);
+      QVERIFY(!styled->actions().isEmpty());
+      if (standardHasSubmenu) {
+        bool submenuAliveAndOwned = false;
+        const auto actions = styled->actions();
+        for (auto* action : actions) {
+          if (auto* sub = action->menu()) {
+            submenuAliveAndOwned = (sub->parent() == styled.get()) && !sub->actions().isEmpty();
+            break;
+          }
+        }
+        QVERIFY2(submenuAliveAndOwned, "RTL QLineEdit submenu was missing or not reparented onto the CommandMenu");
+      }
+    }
+
+    {
+      QPlainTextEdit editor;
+      editor.setPlainText(QStringLiteral("keyboard context"));
+      editor.resize(260, 140);
+      editor.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&editor));
+
+      bool opened = false;
+      QTimer::singleShot(0, &editor, [&] {
+        auto* popup = QApplication::activePopupWidget();
+        if (auto* menu = qobject_cast<uwf::ui::CommandMenu*>(popup)) opened = !menu->actions().isEmpty();
+        if (popup) popup->close();
+      });
+      QContextMenuEvent keyEvent(QContextMenuEvent::Keyboard, editor.rect().center(), editor.mapToGlobal(editor.rect().center()));
+      QApplication::sendEvent(&editor, &keyEvent);
+      QCoreApplication::processEvents();
+      QVERIFY2(opened, "Keyboard QContextMenuEvent on QPlainTextEdit did not open styled CommandMenu");
+    }
+  }
+
+  void disclosureRtlChevronPointsDownwardAndRespectsReducedMotion() {
+    auto& design = uwf::ui::DesignSystem::instance();
+    const bool previousAnim = design.animationsEnabled();
+    const bool previousLight = design.isLight();
+    const auto restore = qScopeGuard([&] {
+      design.setAnimationsEnabled(previousAnim);
+      design.setLight(previousLight);
+      QApplication::setPalette(design.palette());
+    });
+    design.setLight(true);
+    QApplication::setPalette(design.palette());
+    design.setAnimationsEnabled(false);
+
+    QWidget host;
+    host.setLayoutDirection(Qt::RightToLeft);
+    auto* layout = new QVBoxLayout(&host);
+    auto* disclosure = new uwf::ui::Disclosure(QStringLiteral("تفاصيل"), &host);
+    disclosure->setLayoutDirection(Qt::RightToLeft);
+    disclosure->setCount(7);
+    auto* body = new QLabel(QStringLiteral("محتوى"), disclosure);
+    disclosure->setContent(body);
+    auto* sibling = new QPushButton(QStringLiteral("Other"), &host);
+    layout->addWidget(disclosure);
+    layout->addWidget(sibling);
+    host.resize(320, 180);
+    host.show();
+    host.activateWindow();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+    QCOMPARE(disclosure->toggleButton()->sizePolicy().verticalPolicy(), QSizePolicy::Fixed);
+    QVERIFY(!disclosure->isOpen());
+    disclosure->setOpen(true);
+    QVERIFY(disclosure->isOpen());
+    QVERIFY(body->isVisible());
+
+    // Render BEFORE any disable/re-enable cycle so reduced-motion snapping is genuinely exercised.
+    QAbstractButton* toggle = disclosure->toggleButton();
+    const QColor bg(Qt::white);
+    QImage rendered(toggle->size(), QImage::Format_ARGB32_Premultiplied);
+    rendered.fill(bg);
+    toggle->render(&rendered);
+    const auto spanWidth = [&](const QRect& region) {
+      int left = rendered.width();
+      int right = -1;
+      for (int y = std::clamp(region.top(), 0, rendered.height() - 1); y <= std::clamp(region.bottom(), 0, rendered.height() - 1); ++y) {
+        for (int x = std::clamp(region.left(), 0, rendered.width() - 1); x <= std::clamp(region.right(), 0, rendered.width() - 1); ++x) {
+          const QColor c = rendered.pixelColor(x, y);
+          const int diff = std::abs(c.red() - bg.red()) + std::abs(c.green() - bg.green()) + std::abs(c.blue() - bg.blue());
+          if (c.alpha() > 40 && diff > 30) {
+            left = std::min(left, x);
+            right = std::max(right, x);
+          }
+        }
+      }
+      return right >= left ? (right - left + 1) : 0;
+    };
+    const QRect chevronArea(toggle->width() - 28, 0, 28, toggle->height());
+    int topInk = rendered.height();
+    int bottomInk = -1;
+    for (int y = 0; y < rendered.height(); ++y) {
+      if (spanWidth(QRect(chevronArea.left(), y, chevronArea.width(), 1)) > 0) {
+        topInk = std::min(topInk, y);
+        bottomInk = std::max(bottomInk, y);
+      }
+    }
+    QVERIFY2(bottomInk > topInk + 2, "Expanded RTL Disclosure chevron did not render visible ink");
+    const int midY = (topInk + bottomInk) / 2;
+    const int topHalfWidth = spanWidth(QRect(chevronArea.left(), topInk, chevronArea.width(), std::max(1, midY - topInk)));
+    const int bottomHalfWidth = spanWidth(QRect(chevronArea.left(), midY + 1, chevronArea.width(), std::max(1, bottomInk - midY)));
+    QVERIFY2(topHalfWidth > bottomHalfWidth,
+             qUtf8Printable(QStringLiteral("Expected downward chevron 'v' in RTL expanded state (topWidth=%1 > bottomWidth=%2)").arg(topHalfWidth).arg(bottomHalfWidth)));
+
+    // Focused Disclosure toggle must consume Return and Numpad Enter instead of letting a parent dialog treat them as default-button activation.
+    toggle->setFocus();
+    QVERIFY(toggle->hasFocus());
+    QTest::keyClick(toggle, Qt::Key_Return);
+    QVERIFY(!disclosure->isOpen());
+    QTest::keyClick(toggle, Qt::Key_Enter, Qt::KeypadModifier);
+    QVERIFY(disclosure->isOpen());
+
+#if QT_CONFIG(accessibility)
+    {
+      auto* iface = QAccessible::queryAccessibleInterface(disclosure->toggleButton());
+      QVERIFY(iface);
+      QVERIFY(iface->state().expanded);
+      QVERIFY(iface->text(QAccessible::Name).contains(QStringLiteral("7")) || iface->text(QAccessible::Description).contains(QStringLiteral("7")));
+      auto* actions = iface->actionInterface();
+      QVERIFY(actions);
+      QVERIFY(actions->actionNames().contains(QAccessibleActionInterface::showMenuAction()));
+      QVERIFY(actions->actionNames().contains(QAccessibleActionInterface::setFocusAction()));
+      sibling->setFocus();
+      QVERIFY(sibling->hasFocus());
+      actions->doAction(QAccessibleActionInterface::setFocusAction());
+      QVERIFY(disclosure->toggleButton()->hasFocus());
+      static QObject* trackedDisclosureToggle = nullptr;
+      static int disclosureExpandedChanges = 0;
+      trackedDisclosureToggle = disclosure->toggleButton();
+      disclosureExpandedChanges = 0;
+      const bool previousA11yActive = QAccessible::isActive();
+      QAccessible::setActive(true);
+      const auto previousUpdateHandler = QAccessible::installUpdateHandler([](QAccessibleEvent* event) {
+        if (!event || event->object() != trackedDisclosureToggle || event->type() != QAccessible::StateChanged) return;
+        const auto* stateEvent = static_cast<const QAccessibleStateChangeEvent*>(event);
+        if (stateEvent->changedStates().expanded) ++disclosureExpandedChanges;
+      });
+      const auto restoreA11y = qScopeGuard([previousUpdateHandler, previousA11yActive] {
+        QAccessible::installUpdateHandler(previousUpdateHandler);
+        QAccessible::setActive(previousA11yActive);
+        trackedDisclosureToggle = nullptr;
+      });
+      actions->doAction(QAccessibleActionInterface::showMenuAction());
+      QVERIFY(!disclosure->isOpen());
+      QVERIFY(!iface->state().expanded);
+      QVERIFY(iface->state().collapsed);
+      QCOMPARE(disclosureExpandedChanges, 1);
+      actions->doAction(QAccessibleActionInterface::showMenuAction());
+      QVERIFY(disclosure->isOpen());
+      QVERIFY(iface->state().expanded);
+      QCOMPARE(disclosureExpandedChanges, 2);
+    }
+#endif
+
+    disclosure->setEnabled(false);
+    QTest::mouseClick(disclosure->toggleButton(), Qt::LeftButton);
+    QVERIFY(disclosure->isOpen());
+    disclosure->setEnabled(true);
+  }
+
+  void selectBoxClickToCloseDisabledHoverGuardAndRtlSync() {
+    QWidget host;
+    auto* layout = new QVBoxLayout(&host);
+    auto* fieldLabel = new QLabel(QStringLiteral("&File type"), &host);
+    auto* box = new uwf::ui::SelectBox(&host);
+    fieldLabel->setBuddy(box);
+    auto* sibling = new QPushButton(QStringLiteral("Other"), &host);
+    auto* model = new QStandardItemModel(box);
+    auto* first = new QStandardItem(QStringLiteral("Enabled one"));
+    auto* disabled = new QStandardItem(QStringLiteral("Disabled two"));
+    disabled->setFlags(disabled->flags() & ~Qt::ItemIsEnabled);
+    auto* third = new QStandardItem(QStringLiteral("Enabled three"));
+    model->appendRow(first);
+    model->appendRow(disabled);
+    model->appendRow(third);
+    box->setModel(model);
+    box->setCurrentIndex(0);
+    layout->addWidget(fieldLabel);
+    layout->addWidget(box);
+    layout->addWidget(sibling);
+    host.resize(260, 160);
+    host.show();
+    host.activateWindow();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+#if QT_CONFIG(accessibility)
+    static QObject* trackedSelectBox = nullptr;
+    static int selectExpandNotifications = 0;
+    static int selectCollapseNotifications = 0;
+    trackedSelectBox = box;
+    selectExpandNotifications = 0;
+    selectCollapseNotifications = 0;
+    const bool previousA11yActive = QAccessible::isActive();
+    QAccessible::setActive(true);
+    const auto previousUpdateHandler = QAccessible::installUpdateHandler([](QAccessibleEvent* event) {
+      if (!event || event->object() != trackedSelectBox || event->type() != QAccessible::StateChanged) return;
+      const auto* stateEvent = static_cast<const QAccessibleStateChangeEvent*>(event);
+      if (!stateEvent->changedStates().expanded) return;
+      if (auto* iface = event->accessibleInterface()) {
+        if (iface->state().expanded)
+          ++selectExpandNotifications;
+        else
+          ++selectCollapseNotifications;
+      }
+    });
+    const auto restoreA11y = qScopeGuard([previousUpdateHandler, previousA11yActive] {
+      QAccessible::installUpdateHandler(previousUpdateHandler);
+      QAccessible::setActive(previousA11yActive);
+      trackedSelectBox = nullptr;
+    });
+    {
+      auto* iface = QAccessible::queryAccessibleInterface(box);
+      QVERIFY(iface);
+      QCOMPARE(iface->text(QAccessible::Name), QStringLiteral("File type"));
+      QCOMPARE(iface->text(QAccessible::Value), QStringLiteral("Enabled one"));
+      auto* actions = iface->actionInterface();
+      QVERIFY(actions);
+      QVERIFY(actions->actionNames().contains(QAccessibleActionInterface::setFocusAction()));
+      sibling->setFocus();
+      QVERIFY(sibling->hasFocus());
+      actions->doAction(QAccessibleActionInterface::setFocusAction());
+      QVERIFY(box->hasFocus());
+    }
+#endif
+
+    // Unfocused wheel on SelectBox must not steal parent scroll or change selection; Alt+Up on focused SelectBox opens the popup.
+    sibling->setFocus();
+    QVERIFY(!box->hasFocus());
+    QWheelEvent unfocusedWheel(QPointF(10, 10), box->mapToGlobal(QPoint(10, 10)), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                               false);
+    QApplication::sendEvent(box, &unfocusedWheel);
+    QVERIFY(!unfocusedWheel.isAccepted());
+    QCOMPARE(box->currentIndex(), 0);
+
+    box->setFocus();
+    QVERIFY(box->hasFocus());
+    QTest::keyClick(box, Qt::Key_Up, Qt::AltModifier);
+    QTRY_VERIFY(box->isPopupVisible());
+    QCOMPARE(box->currentIndex(), 0);
+    QCOMPARE(box->optionsView()->contextMenuPolicy(), Qt::NoContextMenu);
+    box->hidePopup();
+    QTRY_VERIFY(!box->isPopupVisible());
+
+    box->showPopup();
+    QTRY_VERIFY(box->isPopupVisible());
+#if QT_CONFIG(accessibility)
+    {
+      auto* iface = QAccessible::queryAccessibleInterface(box);
+      QVERIFY(iface);
+      QVERIFY(iface->state().expanded);
+    }
+    QCOMPARE(selectExpandNotifications, 2);
+    QCOMPARE(selectCollapseNotifications, 1);
+#endif
+
+    QWidget* popup = QApplication::activePopupWidget();
+    QVERIFY(popup);
+    const QPoint boxCenterGlobal = box->mapToGlobal(box->rect().center());
+    QMouseEvent press(QEvent::MouseButtonPress, popup->mapFromGlobal(boxCenterGlobal), boxCenterGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(popup, &press);
+    QVERIFY(popup->testAttribute(Qt::WA_NoMouseReplay));
+    QCoreApplication::processEvents();
+    QVERIFY(!box->isPopupVisible());
+#if QT_CONFIG(accessibility)
+    QCOMPARE(selectCollapseNotifications, 2);
+#endif
+
+    box->showPopup();
+    QTRY_VERIFY(box->isPopupVisible());
+    QListView* options = box->optionsView();
+    QVERIFY(options);
+    QVERIFY(!options->hasAutoScroll());
+    QSignalSpy highlighted(box, &QComboBox::highlighted);
+    const QPoint disabledCenter = options->visualRect(model->index(1, 0)).center();
+    QTest::mouseMove(options->viewport(), disabledCenter);
+    QCoreApplication::processEvents();
+    QCOMPARE(options->currentIndex(), model->index(0, 0));
+    QCOMPARE(highlighted.count(), 0);
+    QTest::mouseClick(options->viewport(), Qt::LeftButton, Qt::NoModifier, disabledCenter);
+    QCoreApplication::processEvents();
+    QVERIFY(box->isPopupVisible());
+    QCOMPARE(box->currentIndex(), 0);
+
+    bool popupClosedBeforeCurrentChanged = false;
+    QObject::connect(box, &QComboBox::currentIndexChanged, &host, [&] { popupClosedBeforeCurrentChanged = !box->isPopupVisible(); });
+    const QPoint enabledThirdCenter = options->visualRect(model->index(2, 0)).center();
+    QTest::mouseMove(options->viewport(), enabledThirdCenter);
+    QCoreApplication::processEvents();
+    QCOMPARE(options->currentIndex(), model->index(2, 0));
+    // Releasing without a prior press inside the options viewport (such as an opening click whose popup overlapped the SelectBox) must not select.
+    QMouseEvent orphanRelease(QEvent::MouseButtonRelease, enabledThirdCenter, options->viewport()->mapToGlobal(enabledThirdCenter), Qt::LeftButton,
+                              Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(options->viewport(), &orphanRelease);
+    QCoreApplication::processEvents();
+    QVERIFY(box->isPopupVisible());
+    QCOMPARE(box->currentIndex(), 0);
+    QTest::mouseClick(options->viewport(), Qt::LeftButton, Qt::NoModifier, enabledThirdCenter);
+    QCoreApplication::processEvents();
+    QVERIFY(!box->isPopupVisible());
+    QVERIFY(popupClosedBeforeCurrentChanged);
+    QCOMPARE(box->currentIndex(), 2);
+#if QT_CONFIG(accessibility)
+    QCOMPARE(selectExpandNotifications, 3);
+    QCOMPARE(selectCollapseNotifications, 3);
+#endif
+
+    // Destroying SelectBox synchronously inside activated() during mouse release must not UAF m_options or this.
+    {
+      auto* ephemeral = new uwf::ui::SelectBox(&host);
+      ephemeral->addItems({QStringLiteral("One"), QStringLiteral("Two")});
+      layout->addWidget(ephemeral);
+      const QPointer<uwf::ui::SelectBox> guard(ephemeral);
+      bool textActivatedAfterDelete = false;
+      QObject::connect(ephemeral, &QComboBox::activated, ephemeral, [ephemeral] { delete ephemeral; });
+      QObject::connect(ephemeral, &QComboBox::textActivated, &host, [&] { textActivatedAfterDelete = true; });
+      ephemeral->showPopup();
+      QTRY_VERIFY(ephemeral->isPopupVisible());
+      auto* ephemeralOptions = ephemeral->optionsView();
+      QVERIFY(ephemeralOptions);
+      const QPoint secondCenter = ephemeralOptions->visualRect(ephemeral->model()->index(1, 0)).center();
+      QTest::mouseClick(ephemeralOptions->viewport(), Qt::LeftButton, Qt::NoModifier, secondCenter);
+      QCoreApplication::processEvents();
+      QVERIFY(guard.isNull());
+      QVERIFY(!textActivatedAfterDelete);
+    }
+
+    host.setLayoutDirection(Qt::RightToLeft);
+    box->setLayoutDirection(Qt::RightToLeft);
+    box->showPopup();
+    QTRY_VERIFY(box->isPopupVisible());
+    QWidget* rtlPopup = QApplication::activePopupWidget();
+    QVERIFY(rtlPopup);
+    QCOMPARE(rtlPopup->layoutDirection(), Qt::RightToLeft);
+    QCOMPARE(options->layoutDirection(), Qt::RightToLeft);
+    box->hidePopup();
+  }
+
+  void switchButtonRightClickDragAndUnknownA11yMixedState() {
+    QWidget host;
+    auto* layout = new QVBoxLayout(&host);
+    auto* sw = new uwf::ui::SwitchButton(&host);
+    auto* sibling = new QPushButton(QStringLiteral("Other"), &host);
+    auto* summary = new uwf::ui::SummaryLabel({QStringLiteral("Win11"), QStringLiteral("UWF")}, &host);
+    layout->addWidget(sw);
+    layout->addWidget(sibling);
+    layout->addWidget(summary);
+    host.resize(200, 140);
+    host.show();
+    host.activateWindow();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+    QVERIFY(!sw->isChecked());
+    const QPoint start(6, sw->height() / 2);
+    const QPoint dragged(sw->width() - 6, sw->height() / 2);
+    QTest::mousePress(sw, Qt::LeftButton, Qt::NoModifier, start);
+    QTest::mouseMove(sw, dragged);
+    QTest::mousePress(sw, Qt::RightButton, Qt::NoModifier, dragged);
+    QTest::mouseRelease(sw, Qt::RightButton, Qt::NoModifier, dragged);
+    QTest::mouseRelease(sw, Qt::LeftButton, Qt::NoModifier, dragged);
+    QCoreApplication::processEvents();
+    QVERIFY(!sw->isDown());
+    const bool afterDrag = sw->isChecked();
+    QVERIFY(afterDrag);
+
+    QTest::mouseClick(sw, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    QVERIFY(!sw->isDown());
+    QCOMPARE(sw->isChecked(), !afterDrag);
+
+    sw->setUnknown(true);
+    QVERIFY(sw->isUnknown());
+#if QT_CONFIG(accessibility)
+    auto* iface = QAccessible::queryAccessibleInterface(sw);
+    QVERIFY(iface);
+    QVERIFY(iface->state().checkStateMixed);
+    QVERIFY(iface->state().checked);
+    auto* switchActions = iface->actionInterface();
+    QVERIFY(switchActions);
+    QVERIFY(switchActions->actionNames().contains(QAccessibleActionInterface::setFocusAction()));
+    sibling->setFocus();
+    QVERIFY(sibling->hasFocus());
+    switchActions->doAction(QAccessibleActionInterface::setFocusAction());
+    QVERIFY(sw->hasFocus());
+
+    auto* summaryIface = QAccessible::queryAccessibleInterface(summary);
+    QVERIFY(summaryIface);
+    auto* summaryActions = summaryIface->actionInterface();
+    QVERIFY(summaryActions);
+    QVERIFY(summaryActions->actionNames().contains(QAccessibleActionInterface::setFocusAction()));
+    sibling->setFocus();
+    QVERIFY(sibling->hasFocus());
+    summaryActions->doAction(QAccessibleActionInterface::setFocusAction());
+    QVERIFY(summary->hasFocus());
+#endif
+  }
+
+  void designStylePreservesWidgetFontsAndPopupTracksRtlChanges() {
+    {
+      QWidget host;
+      auto* button = new QPushButton(QStringLiteral("Plain"), &host);
+      auto* label = new QLabel(QStringLiteral("Plain"), &host);
+      auto* edit = new QLineEdit(QStringLiteral("Plain"), &host);
+      host.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&host));
+      QVERIFY(!button->testAttribute(Qt::WA_SetFont));
+      QVERIFY(!label->testAttribute(Qt::WA_SetFont));
+      QVERIFY(!edit->testAttribute(Qt::WA_SetFont));
+    }
+
+    {
+      QWidget host;
+      host.setLayoutDirection(Qt::LeftToRight);
+      host.resize(200, 120);
+      host.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&host));
+      QMenu menu(&host);
+      menu.addAction(QStringLiteral("Item"));
+      menu.popup(host.mapToGlobal(QPoint(10, 10)));
+      QTRY_VERIFY(menu.isVisible());
+      QCOMPARE(menu.layoutDirection(), Qt::LeftToRight);
+      menu.hide();
+
+      host.setLayoutDirection(Qt::RightToLeft);
+      menu.popup(host.mapToGlobal(QPoint(10, 10)));
+      QTRY_VERIFY(menu.isVisible());
+      QCOMPARE(menu.layoutDirection(), Qt::RightToLeft);
+      menu.hide();
+    }
+
+    {
+      // CE_HeaderLabel must apply header->direction to the painter so RTL leading text aligns right even on an LTR painter.
+      QImage image(200, 28, QImage::Format_ARGB32_Premultiplied);
+      image.fill(Qt::transparent);
+      QPainter painter(&image);
+      painter.setLayoutDirection(Qt::LeftToRight);
+      QStyleOptionHeader option;
+      option.rect = image.rect().adjusted(8, 0, -8, 0);
+      option.direction = Qt::RightToLeft;
+      option.textAlignment = Qt::AlignLeft | Qt::AlignVCenter;
+      option.text = QStringLiteral("RTL");
+      QApplication::style()->drawControl(QStyle::CE_HeaderLabel, &option, &painter);
+      painter.end();
+      const QRectF ink = uwf::ui::rasterInkBounds(image);
+      QVERIFY(!ink.isEmpty());
+      QVERIFY2(ink.center().x() > image.width() / 2.0,
+               qUtf8Printable(QStringLiteral("Expected RTL header text in right half, got ink center x=%1").arg(ink.center().x())));
+    }
+
+    {
+      // QSignalBlocker on ContentHintBox or TabView must not break internal height/layout updates, and NumberBox must scale with large fonts.
+      uwf::ui::ContentHintBox hint;
+      hint.setPlainText(QStringLiteral("Short"));
+      const int shortHeight = hint.heightForWidth(120);
+      {
+        const QSignalBlocker blocker(&hint);
+        hint.setPlainText(QStringLiteral("A much longer paragraph that wraps across multiple lines inside a narrow column to verify cache invalidation."));
+      }
+      QVERIFY(hint.heightForWidth(120) > shortHeight);
+
+      uwf::ui::TabView tabs;
+      tabs.setPageHeightMode(uwf::ui::TabView::PageHeightMode::CurrentPage);
+      auto* shortPage = new QWidget();
+      shortPage->setFixedHeight(40);
+      auto* tallPage = new QWidget();
+      tallPage->setFixedHeight(140);
+      tabs.addTab(shortPage, QStringLiteral("Short"));
+      tabs.addTab(tallPage, QStringLiteral("Tall"));
+      const int shortTabHeight = tabs.sizeHint().height();
+      {
+        const QSignalBlocker blocker(&tabs);
+        tabs.setCurrentIndex(1);
+      }
+      QVERIFY(tabs.sizeHint().height() > shortTabHeight);
+
+      uwf::ui::NumberBox number;
+      QFont bigFont = number.font();
+      bigFont.setPixelSize(40);
+      number.setFont(bigFont);
+      QVERIFY(number.sizeHint().height() >= number.minimumSizeHint().height());
+
+      // Spinbox up/down subcontrol rects must not overlap and must have equal heights on standard fieldHeight (36).
+      QStyleOptionSpinBox spinOption;
+      spinOption.rect = QRect(0, 0, 120, uwf::ui::design::fieldHeight);
+      spinOption.buttonSymbols = QAbstractSpinBox::UpDownArrows;
+      const QRect upRect = QApplication::style()->subControlRect(QStyle::CC_SpinBox, &spinOption, QStyle::SC_SpinBoxUp);
+      const QRect downRect = QApplication::style()->subControlRect(QStyle::CC_SpinBox, &spinOption, QStyle::SC_SpinBoxDown);
+      QVERIFY(!upRect.intersects(downRect));
+      QCOMPARE(upRect.height(), downRect.height());
+
+      // CE_ShapedFrame must not draw a border when QFrame::NoFrame is explicitly set on a QPlainTextEdit.
+      QPlainTextEdit framelessEdit;
+      framelessEdit.setFrameShape(QFrame::NoFrame);
+      QImage frameImage(120, 40, QImage::Format_ARGB32_Premultiplied);
+      frameImage.fill(Qt::transparent);
+      QPainter framePainter(&frameImage);
+      QStyleOptionFrame frameOption;
+      frameOption.rect = frameImage.rect();
+      frameOption.frameShape = QFrame::NoFrame;
+      QApplication::style()->drawControl(QStyle::CE_ShapedFrame, &frameOption, &framePainter, &framelessEdit);
+      framePainter.end();
+      QVERIFY(uwf::ui::rasterInkBounds(frameImage).isEmpty());
+
+      // Unfocused wheel on NumberBox/TabView and Ctrl+Wheel on ContentHintBox/CodeEditor must be ignored.
+      number.setValue(5);
+      QWheelEvent numberWheel(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+      QApplication::sendEvent(&number, &numberWheel);
+      QVERIFY(!numberWheel.isAccepted());
+      QCOMPARE(number.value(), 5.0);
+
+      QWheelEvent tabWheel(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+      QApplication::sendEvent(tabs.tabBar(), &tabWheel);
+      QVERIFY(!tabWheel.isAccepted());
+      QCOMPARE(tabs.currentIndex(), 1);
+      // TabBar focus frame targets only the active tab, respects scroll buttons, and survives decoration/style refreshes.
+      QVERIFY(uwf::ui::isFocusIndicatorEnabled(tabs.tabBar()));
+      {
+        auto* corner = new QPushButton(QStringLiteral("Corner"), &tabs);
+        corner->setFixedWidth(100);
+        tabs.setCornerWidget(corner, Qt::TopRightCorner);
+        tabs.show();
+        tabs.resize(420, 120);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QCoreApplication::processEvents();
+        QVERIFY(corner->geometry().left() > tabs.tabBar()->geometry().right());
+        QFocusFrame frame(&tabs);
+        frame.setWidget(tabs.tabBar());
+        QImage focusFrameImage(frame.size(), QImage::Format_ARGB32_Premultiplied);
+        focusFrameImage.fill(Qt::transparent);
+        frame.render(&focusFrameImage, QPoint(), QRegion(), QWidget::RenderFlags());
+        const QRectF ink = uwf::ui::rasterInkBounds(focusFrameImage);
+        QVERIFY(!ink.isEmpty());
+        const QRectF cornerInFrame(QPointF(frame.mapFromParent(corner->geometry().topLeft())), QSizeF(corner->size()));
+        QVERIFY(!ink.intersects(cornerInFrame));
+
+        // Overflowing TabView with visible scroll buttons must not paint the focus frame over scroll buttons.
+        uwf::ui::TabView overflowTabs;
+        for (int index = 0; index < 8; ++index) overflowTabs.addTab(new QWidget(&overflowTabs), QStringLiteral("Tab section %1").arg(index));
+        overflowTabs.show();
+        overflowTabs.resize(180, 100);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QCoreApplication::processEvents();
+        QFocusFrame overflowFrame(&overflowTabs);
+        overflowFrame.setWidget(overflowTabs.tabBar());
+        QImage overflowImage(overflowFrame.size(), QImage::Format_ARGB32_Premultiplied);
+        overflowImage.fill(Qt::transparent);
+        overflowFrame.render(&overflowImage, QPoint(), QRegion(), QWidget::RenderFlags());
+        const QRectF overflowInk = uwf::ui::rasterInkBounds(overflowImage);
+        for (const auto scrollButtons = overflowTabs.tabBar()->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly);
+             const auto* scrollButton : scrollButtons) {
+          if (!scrollButton->isVisibleTo(overflowTabs.tabBar())) continue;
+          const QPoint topLeftInTabs = overflowTabs.tabBar()->mapToParent(scrollButton->geometry().topLeft());
+          const QRectF buttonInFrame(QPointF(overflowFrame.mapFromParent(topLeftInTabs)), QSizeF(scrollButton->size()));
+          QVERIFY(!overflowInk.intersects(buttonInFrame));
+        }
+
+        // Focused TabBar keeps FocusIndicator visible across decoration updates and StyleChange.
+        tabs.activateWindow();
+        tabs.tabBar()->setFocus(Qt::TabFocusReason);
+        QTest::keyClick(tabs.tabBar(), Qt::Key_Right);
+        QCoreApplication::processEvents();
+        const auto activeFocusFrame = [&] {
+          QFocusFrame* found = nullptr;
+          for (const auto frames = tabs.findChildren<QFocusFrame*>(); auto* candidate : frames)
+            if (candidate != &frame && candidate->widget() == tabs.tabBar()) found = candidate;
+          return found;
+        };
+        QFocusFrame* tabFocus = activeFocusFrame();
+        QVERIFY(tabFocus && tabFocus->isVisible());
+        tabs.setTabCount(0, 7);
+        tabs.setCompact(true);
+        QCoreApplication::processEvents();
+        QVERIFY(tabFocus->isVisible());
+        QEvent styleChange(QEvent::StyleChange);
+        QApplication::sendEvent(tabs.tabBar(), &styleChange);
+        QCoreApplication::processEvents();
+        QVERIFY(tabFocus->isVisible());
+      }
+
+      // Tabbing to an initially off-viewport button in a QScrollArea must keep the focus frame visible once scrolled into view.
+      {
+        QScrollArea scrollArea;
+        scrollArea.setWidgetResizable(true);
+        auto* scrollBody = new QWidget(&scrollArea);
+        auto* scrollLayout = new QVBoxLayout(scrollBody);
+        auto* topButton = new QPushButton(QStringLiteral("Top"), scrollBody);
+        scrollLayout->addWidget(topButton);
+        scrollLayout->addSpacing(320);
+        auto* bottomButton = new QPushButton(QStringLiteral("Bottom"), scrollBody);
+        scrollLayout->addWidget(bottomButton);
+        scrollArea.setWidget(scrollBody);
+        scrollArea.resize(260, 120);
+        scrollArea.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&scrollArea));
+        scrollArea.activateWindow();
+        topButton->setFocus(Qt::TabFocusReason);
+        QTest::keyClick(topButton, Qt::Key_Tab);
+        QCoreApplication::processEvents();
+        QCOMPARE(QApplication::focusWidget(), bottomButton);
+        QFocusFrame* scrolledFrame = nullptr;
+        for (const auto frames = scrollArea.findChildren<QFocusFrame*>(); auto* candidate : frames)
+          if (candidate->widget() == bottomButton) scrolledFrame = candidate;
+        QVERIFY(scrolledFrame && scrolledFrame->isVisible());
+        QTest::mousePress(bottomButton, Qt::LeftButton);
+        QTest::mouseRelease(bottomButton, Qt::LeftButton);
+      }
+
+      // Keyboard-focusing a standalone top-level widget must not show an orphaned empty QFocusFrame.
+      {
+        QPushButton topLevelButton(QStringLiteral("Standalone"));
+        topLevelButton.resize(120, 36);
+        topLevelButton.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&topLevelButton));
+        topLevelButton.activateWindow();
+        topLevelButton.setFocus(Qt::TabFocusReason);
+        QTest::keyClick(&topLevelButton, Qt::Key_Tab);
+        QCoreApplication::processEvents();
+        for (const auto frames = topLevelButton.findChildren<QFocusFrame*>(); const auto* orphan : frames) QVERIFY(!orphan->isVisible());
+        QTest::mousePress(&topLevelButton, Qt::LeftButton);
+        QTest::mouseRelease(&topLevelButton, Qt::LeftButton);
+      }
+
+      // Keyboard-pressed ButtonRole::Close (sunken without hover) must use bright white glyph ink over ClosePressed.
+      {
+        auto& designRef = uwf::ui::DesignSystem::instance();
+        const bool prevAnim = designRef.animationsEnabled();
+        const auto restoreAnim = qScopeGuard([&] { designRef.setAnimationsEnabled(prevAnim); });
+        designRef.setAnimationsEnabled(false);
+        QPushButton closeButton;
+        uwf::ui::setButtonRole(&closeButton, uwf::ui::ButtonRole::Close);
+        closeButton.setIcon(QIcon(QStringLiteral(":/icons/close.svg")));
+        QStyleOptionButton closeOpt;
+        closeOpt.initFrom(&closeButton);
+        closeOpt.rect = QRect(0, 0, 32, 32);
+        closeOpt.icon = closeButton.icon();
+        closeOpt.state = QStyle::State_Enabled | QStyle::State_Sunken;
+        QImage closeImage(32, 32, QImage::Format_ARGB32_Premultiplied);
+        closeImage.fill(Qt::transparent);
+        QPainter closePainter(&closeImage);
+        QApplication::style()->drawControl(QStyle::CE_PushButton, &closeOpt, &closePainter, &closeButton);
+        closePainter.end();
+        bool hasBrightGlyph = false;
+        for (int y = 8; y < 24 && !hasBrightGlyph; ++y)
+          for (int x = 8; x < 24; ++x)
+            if (const QColor pixel = closeImage.pixelColor(x, y); pixel.red() > 210 && pixel.green() > 210 && pixel.blue() > 210) hasBrightGlyph = true;
+        QVERIFY(hasBrightGlyph);
+      }
+
+      // Style geometry/painting edge cases: wide progress range, negative pageStep, narrow tab bar, 1px shape, empty icon, zero rowHeight.
+      {
+        QStyleOptionProgressBar progressOpt;
+        progressOpt.rect = QRect(0, 0, 100, 12);
+        progressOpt.minimum = std::numeric_limits<int>::min();
+        progressOpt.maximum = std::numeric_limits<int>::max();
+        progressOpt.progress = 0;
+        progressOpt.state = QStyle::State_Enabled;
+        QImage progressImage(100, 12, QImage::Format_ARGB32_Premultiplied);
+        progressImage.fill(Qt::transparent);
+        QPainter progressPainter(&progressImage);
+        QApplication::style()->drawControl(QStyle::CE_ProgressBar, &progressOpt, &progressPainter, nullptr);
+        QVERIFY(!uwf::ui::rasterInkBounds(progressImage).isEmpty());
+
+        QStyleOptionSlider sliderOpt;
+        sliderOpt.orientation = Qt::Vertical;
+        sliderOpt.rect = QRect(0, 0, 12, 80);
+        sliderOpt.minimum = 0;
+        sliderOpt.maximum = 100;
+        sliderOpt.pageStep = -100;
+        const QRect sliderRect = QApplication::style()->subControlRect(QStyle::CC_ScrollBar, &sliderOpt, QStyle::SC_ScrollBarSlider, nullptr);
+        QVERIFY(sliderRect.height() >= 0);
+
+        QStyleOptionTabWidgetFrame tabFrameOpt;
+        tabFrameOpt.rect = QRect(0, 0, 40, 200);
+        tabFrameOpt.tabBarSize = QSize(40, 36);
+        tabFrameOpt.rightCornerWidgetSize = QSize(120, 36);
+        const QRect barRect = QApplication::style()->subElementRect(QStyle::SE_TabWidgetTabBar, &tabFrameOpt, nullptr);
+        QCOMPARE(barRect.width(), 0);
+
+        uwf::ui::TabView cornerTabs;
+        cornerTabs.addTab(new QWidget(&cornerTabs), QStringLiteral("One"));
+        auto* leftCorner = new QPushButton(QStringLiteral("L"), &cornerTabs);
+        leftCorner->setMinimumWidth(60);
+        auto* hiddenRightCorner = new QPushButton(QStringLiteral("R"), &cornerTabs);
+        hiddenRightCorner->setMinimumWidth(90);
+        cornerTabs.setCornerWidget(leftCorner, Qt::TopLeftCorner);
+        cornerTabs.setCornerWidget(hiddenRightCorner, Qt::TopRightCorner);
+        hiddenRightCorner->hide();
+        cornerTabs.show();
+        cornerTabs.resize(300, 100);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        QCoreApplication::processEvents();
+        QCOMPARE(cornerTabs.tabBar()->geometry().left(), leftCorner->geometry().right() + 1);
+        QCOMPARE(cornerTabs.tabBar()->geometry().width(), 300 - leftCorner->width());
+
+        QImage thinShape(2, 2, QImage::Format_ARGB32_Premultiplied);
+        thinShape.fill(Qt::transparent);
+        QPainter thinPainter(&thinShape);
+        uwf::ui::paintControlShape(thinPainter, QRectF(0, 0, 2, 2), 4, Qt::transparent, QColor(Qt::red));
+        thinPainter.end();
+        QVERIFY(!uwf::ui::rasterInkBounds(thinShape).isEmpty());
+
+        const QIcon svgIcon = uwf::ui::coloredSvgIcon(QStringLiteral(":/icons/info.svg"), QColor(Qt::black));
+        QVERIFY(svgIcon.pixmap(QSize(0, 0)).isNull());
+
+        uwf::ui::BusyIndicator spinner;
+        spinner.setVerticalAlignmentOffset(0.0);
+        spinner.setVerticalAlignmentOffset(0.25);
+        spinner.setVerticalAlignmentOffset(0.0);
+
+        QListView emptyList;
+        QVERIFY(uwf::ui::minimumItemViewHeight(emptyList, 0, 100) >= 100);
+      }
+
+      QFont hintFont = hint.font();
+      hintFont.setPixelSize(13);
+      hint.setFont(hintFont);
+      QWheelEvent ctrlWheel(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, 240), Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+      QApplication::sendEvent(hint.viewport(), &ctrlWheel);
+      QVERIFY(!ctrlWheel.isAccepted());
+      QCOMPARE(hint.font().pixelSize(), 13);
+
+      uwf::ui::CodeEditor editor;
+      editor.setReadOnly(true);
+      QWheelEvent editorCtrlWheel(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, 240), Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+      QApplication::sendEvent(editor.viewport(), &editorCtrlWheel);
+      QVERIFY(!editorCtrlWheel.isAccepted());
+      QCOMPARE(editor.font().pixelSize(), 13);
+
+      // Link buttons default to autoDefault=true so Enter activates focused link actions inside dialogs.
+      QWidget linkHost;
+      auto* link = uwf::ui::createLinkButton(QStringLiteral("Details"), {}, &linkHost);
+      QVERIFY(link->autoDefault());
+    }
+  }
+
+  void buttonPressAnimationSyncsInitialAndReducedMotionStates() {
+    auto& design = uwf::ui::DesignSystem::instance();
+    const bool previousAnimations = design.animationsEnabled();
+    const auto restoreAnimations = qScopeGuard([&] { design.setAnimationsEnabled(previousAnimations); });
+
+    design.setAnimationsEnabled(true);
+    {
+      QWidget host;
+      auto* prePressed = new QPushButton(QStringLiteral("Pressed"), &host);
+      prePressed->setDown(true);
+      host.resize(160, 80);
+      host.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&host));
+      QCOMPARE(uwf::ui::ControlAnimation::press(prePressed, true), 1.0);
+    }
+
+    {
+      uwf::test::AnimationClock clock;
+      QWidget host;
+      auto* button = new QPushButton(QStringLiteral("Idle"), &host);
+      host.resize(160, 80);
+      host.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&host));
+      QCOMPARE(uwf::ui::ControlAnimation::press(button, false), 0.0);
+      button->setDown(true);
+      const qreal initialPress = uwf::ui::ControlAnimation::press(button, true);
+      QCOMPARE(initialPress, 0.0);
+      clock.advanceBy(uwf::ui::design::pressDurationMs / 2);
+      const qreal midPress = uwf::ui::ControlAnimation::press(button, true);
+      QVERIFY(midPress > 0.0 && midPress < 1.0);
+      clock.advanceBy(uwf::ui::design::pressDurationMs);
+      QCOMPARE(uwf::ui::ControlAnimation::press(button, true), 1.0);
+    }
+
+    design.setAnimationsEnabled(false);
+    {
+      QWidget host;
+      auto* button = new QPushButton(QStringLiteral("Reduced"), &host);
+      host.resize(160, 80);
+      host.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&host));
+      QCOMPARE(uwf::ui::ControlAnimation::press(button, false), 0.0);
+      button->setDown(true);
+      QCOMPARE(uwf::ui::ControlAnimation::press(button, true), 1.0);
+      button->setDown(false);
+      QCOMPARE(uwf::ui::ControlAnimation::press(button, false), 0.0);
+    }
+  }
+
+  void lineEditClearButtonRendersCrispCrossAcrossThemes() {
+    auto& design = uwf::ui::DesignSystem::instance();
+    const bool previousLight = design.isLight();
+    const auto restoreLight = qScopeGuard([&] {
+      design.setLight(previousLight);
+      QApplication::setPalette(design.palette());
+    });
+
+    auto verifyTheme = [&](const bool light) -> double {
+      design.setLight(light);
+      QApplication::setPalette(design.palette());
+      QWidget host;
+      auto* layout = new QVBoxLayout(&host);
+      layout->setContentsMargins(8, 8, 8, 8);
+      auto* search = new uwf::ui::SearchField(&host);
+      search->setFixedSize(260, 30);
+      search->setText(QStringLiteral("C:\\Windows\\Temp"));
+      layout->addWidget(search);
+      host.resize(280, 48);
+      host.show();
+      if (!QTest::qWaitForWindowExposed(&host)) return -1.0;
+
+      QToolButton* clearButton = nullptr;
+      for (const auto buttons = search->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly); auto* candidate : buttons) {
+        if (candidate->isVisible() && candidate->geometry().center().x() > search->width() / 2) {
+          clearButton = candidate;
+          break;
+        }
+      }
+      if (!clearButton || !clearButton->isVisible()) return -1.0;
+
+      QElapsedTimer timer;
+      timer.start();
+      while (timer.elapsed() < 1000) {
+        QCoreApplication::processEvents();
+        const QVariant opacity = clearButton->property("opacity");
+        if (!opacity.isValid() || opacity.toReal() >= 0.99) break;
+        QTest::qWait(10);
+      }
+
+      QImage rendered(clearButton->size(), QImage::Format_ARGB32_Premultiplied);
+      rendered.fill(Qt::transparent);
+      clearButton->render(&rendered, QPoint(), QRegion(), QWidget::RenderFlags());
+
+      int minX = rendered.width();
+      int minY = rendered.height();
+      int maxX = -1;
+      int maxY = -1;
+      double totalLuma = 0.0;
+      int opaqueSamples = 0;
+      for (int y = 0; y < rendered.height(); ++y) {
+        for (int x = 0; x < rendered.width(); ++x) {
+          const QColor px = rendered.pixelColor(x, y);
+          if (px.alpha() > 16) {
+            minX = std::min(minX, x);
+            minY = std::min(minY, y);
+            maxX = std::max(maxX, x);
+            maxY = std::max(maxY, y);
+          }
+          if (px.alpha() >= 160) {
+            totalLuma += 0.2126 * px.redF() + 0.7152 * px.greenF() + 0.0722 * px.blueF();
+            ++opaqueSamples;
+          }
+        }
+      }
+      if (maxX - minX < 5 || maxY - minY < 5 || opaqueSamples == 0) return -1.0;
+
+      const int cx = (minX + maxX) / 2;
+      const int cy = (minY + maxY) / 2;
+      auto maxAlphaIn = [&](const int x0, const int y0, const int x1, const int y1) {
+        int peak = 0;
+        for (int y = std::max(0, y0); y <= std::min(rendered.height() - 1, y1); ++y)
+          for (int x = std::max(0, x0); x <= std::min(rendered.width() - 1, x1); ++x) peak = std::max(peak, rendered.pixelColor(x, y).alpha());
+        return peak;
+      };
+
+      if (maxAlphaIn(cx - 1, cy - 1, cx + 1, cy + 1) < 120) return -1.0;
+      if (rendered.pixelColor(cx, minY).alpha() > 16) return -1.0;
+      if (rendered.pixelColor(cx, maxY).alpha() > 16) return -1.0;
+      if (rendered.pixelColor(minX, cy).alpha() > 16) return -1.0;
+      if (rendered.pixelColor(maxX, cy).alpha() > 16) return -1.0;
+      if (maxAlphaIn(minX, minY, minX + 2, minY + 2) < 80) return -1.0;
+      if (maxAlphaIn(maxX - 2, minY, maxX, minY + 2) < 80) return -1.0;
+      if (maxAlphaIn(minX, maxY - 2, minX + 2, maxY) < 80) return -1.0;
+      if (maxAlphaIn(maxX - 2, maxY - 2, maxX, maxY) < 80) return -1.0;
+      QTest::mouseClick(clearButton, Qt::LeftButton, Qt::NoModifier, clearButton->rect().center());
+      if (!search->text().isEmpty()) return -1.0;
+      return totalLuma / opaqueSamples;
+    };
+
+    const double lightLuma = verifyTheme(true);
+    QVERIFY2(lightLuma >= 0.0, "Light theme SearchField clear button did not render a crisp cross ('X')");
+    const double darkLuma = verifyTheme(false);
+    QVERIFY2(darkLuma >= 0.0, "Dark theme SearchField clear button did not render a crisp cross ('X')");
+    QVERIFY2(darkLuma > lightLuma + 0.15,
+             qUtf8Printable(QStringLiteral("SearchField clear cross ink did not adapt between Light (%1) and Dark (%2)").arg(lightLuma).arg(darkLuma)));
+  }
+
+  void popupTriggersLockHoverWhileOpenAndResetOnClose() {
+    auto& design = uwf::ui::DesignSystem::instance();
+    const bool previousLight = design.isLight();
+    const auto restoreLight = qScopeGuard([&] {
+      design.setLight(previousLight);
+      QApplication::setPalette(design.palette());
+    });
+    design.setLight(true);
+    QApplication::setPalette(design.palette());
+
+    QWidget host;
+    auto* layout = new QHBoxLayout(&host);
+    layout->setContentsMargins(16, 16, 16, 16);
+
+    auto* tool = new QToolButton(&host);
+    tool->setAutoRaise(true);
+    uwf::ui::setButtonRole(tool, uwf::ui::ButtonRole::Quiet);
+    auto* toolAction = new QAction(QStringLiteral("More"), tool);
+    auto* toolMenu = new uwf::ui::CommandMenu(tool);
+    toolMenu->addAction(QStringLiteral("Item A"));
+    toolAction->setMenu(toolMenu);
+    tool->setDefaultAction(toolAction);
+    tool->setPopupMode(QToolButton::InstantPopup);
+    tool->setFixedSize(96, 32);
+    layout->addWidget(tool);
+
+    auto* push = new QPushButton(QStringLiteral("Add"), &host);
+    uwf::ui::setButtonRole(push, uwf::ui::ButtonRole::Secondary);
+    auto* pushMenu = new uwf::ui::CommandMenu(push);
+    pushMenu->addAction(QStringLiteral("Item B"));
+    push->setMenu(pushMenu);
+    push->setFixedSize(96, 32);
+    layout->addWidget(push);
+
+    auto* select = new uwf::ui::SelectBox(&host);
+    select->addItems({QStringLiteral("RAM"), QStringLiteral("Disk")});
+    select->setFixedSize(120, 32);
+    layout->addWidget(select);
+
+    host.resize(400, 96);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+    const QColor pressedColor = design.color(uwf::ui::design::Color::ButtonPressed);
+    const QColor hoverColor = design.color(uwf::ui::design::Color::ButtonHover);
+
+    const auto verifyMenuButtonCycle = [&](QAbstractButton* trigger, QMenu* menu) {
+      bool observedOpen = false;
+      bool openStateValid = false;
+      QTimer driver;
+      driver.setInterval(10);
+      QObject::connect(&driver, &QTimer::timeout, trigger, [&] {
+        if (!menu->isVisible()) return;
+        if (!observedOpen) {
+          observedOpen = true;
+          QHoverEvent leave(QEvent::HoverLeave, QPointF(-1, -1), QPointF(-1, -1), trigger->rect().center());
+          QApplication::sendEvent(trigger, &leave);
+        }
+        trigger->repaint();
+        const auto state = uwf::ui::ControlAnimation::currentStates(trigger);
+        if (!qFuzzyCompare(state.hover, 1.0) || !qFuzzyCompare(state.press + 1.0, 1.0)) return;
+        const QImage openImg = trigger->grab().toImage();
+        const QRectF sample(trigger->width() * 0.15, trigger->height() * 0.25, trigger->width() * 0.2, trigger->height() * 0.5);
+        openStateValid = uwf::test::colorCoverage(openImg, hoverColor, sample) >= uwf::test::kVisualMinimumCoverage;
+        driver.stop();
+        menu->close();
+      });
+      QTimer watchdog;
+      watchdog.setSingleShot(true);
+      QObject::connect(&watchdog, &QTimer::timeout, menu, &QWidget::close);
+      driver.start();
+      watchdog.start(3000);
+      QTest::mousePress(trigger, Qt::LeftButton, Qt::NoModifier, trigger->rect().center());
+      QTRY_VERIFY_WITH_TIMEOUT(observedOpen && !menu->isVisible(), 3500);
+      driver.stop();
+      watchdog.stop();
+      QVERIFY2(openStateValid, "Trigger button lost hover highlight or stayed pressed while its menu was open");
+      QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(trigger).press, 0.0);
+      QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(trigger).hover, 0.0);
+      QCOMPARE(uwf::ui::ControlAnimation::press(trigger, false), 0.0);
+      const QImage closedImg = trigger->grab().toImage();
+      const QRectF sample(trigger->width() * 0.15, trigger->height() * 0.25, trigger->width() * 0.2, trigger->height() * 0.5);
+      QCOMPARE(uwf::test::colorCoverage(closedImg, pressedColor, sample), 0.0);
+      QCOMPARE(uwf::test::colorCoverage(closedImg, hoverColor, sample), 0.0);
+    };
+
+    verifyMenuButtonCycle(tool, toolMenu);
+    verifyMenuButtonCycle(push, pushMenu);
+
+    select->showPopup();
+    QTRY_VERIFY(select->isPopupVisible());
+    QHoverEvent leave(QEvent::HoverLeave, QPointF(-1, -1), QPointF(-1, -1), select->rect().center());
+    QApplication::sendEvent(select, &leave);
+    QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(select).hover, 1.0);
+    QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(select).press, 0.0);
+    select->hidePopup();
+    QTRY_VERIFY(!select->isPopupVisible());
+    QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(select).press, 0.0);
+    QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(select).hover, 0.0);
+
+    // Deleting a CommandMenu synchronously inside one of its own action slots during exec() must not UAF.
+    auto* ephemeralMenu = new uwf::ui::CommandMenu(&host);
+    const QPointer<uwf::ui::CommandMenu> menuGuard(ephemeralMenu);
+    QAction* selfDelete = ephemeralMenu->addAction(QStringLiteral("Self delete"));
+    QObject::connect(selfDelete, &QAction::triggered, ephemeralMenu, [ephemeralMenu] { delete ephemeralMenu; });
+    QObject::connect(ephemeralMenu, &QMenu::aboutToShow, ephemeralMenu, [ephemeralMenu, selfDelete] {
+      QTimer::singleShot(0, ephemeralMenu, [ephemeralMenu, selfDelete] {
+        if (ephemeralMenu->isVisible()) selfDelete->trigger();
+      });
+    });
+    QTimer::singleShot(3000, ephemeralMenu, &QWidget::close);
+    QCOMPARE(ephemeralMenu->exec(host.mapToGlobal(QPoint(20, 20))), nullptr);
+    QVERIFY(menuGuard.isNull());
   }
 };
 }  // namespace

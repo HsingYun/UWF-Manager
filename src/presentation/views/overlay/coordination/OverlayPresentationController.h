@@ -20,12 +20,13 @@ class TrayController;
 class OverlayPresentationController : public QObject {
   Q_OBJECT
  public:
-  OverlayPresentationController(std::shared_ptr<presentation::OverlayViewModel> viewModel, TrayController& tray, QObject* parent = nullptr);
+  OverlayPresentationController(std::shared_ptr<presentation::OverlayViewModel> viewModel, TrayController& tray, std::unique_ptr<OverlayHub> hub,
+                                QObject* parent = nullptr);
   ~OverlayPresentationController() override;
 
   void bindAction(QAction* displaysAction);
 
-  [[nodiscard]] presentation::ObservationPause pauseObservation() { return m_viewModel->pauseObservation(); }
+  void requestFreshUsage();
   [[nodiscard]] bool hubEnabled() const;
   [[nodiscard]] bool hubRequestedVisible() const;
   [[nodiscard]] bool hubPresented() const;

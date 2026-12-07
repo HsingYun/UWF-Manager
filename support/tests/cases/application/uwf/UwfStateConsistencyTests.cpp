@@ -16,6 +16,7 @@
 #include "application/uwf/UwfRequestPrecheck.h"
 #include "application/uwf/UwfStateUpdates.h"
 #include "application/uwf/adapters/UwfReadState.h"
+#include "domain/uwf/model/OverlayType.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 
 namespace {
@@ -76,16 +77,17 @@ class UwfStateConsistencyTests final : public QObject {
     QFETCH(std::uint32_t, expectedMask);
     QFETCH(std::uint32_t, expectedBits);
     UwfStateFacts state;
-    if (beforeType >= 0) state.next.overlayType = Fact<std::uint32_t>::known(static_cast<std::uint32_t>(beforeType));
-    state.next.overlayFlags = {knownMask, valueBits};
+    if (beforeType >= 0) state.next.overlayType = static_cast<std::uint32_t>(beforeType);
+    state.next.overlayFlags = ObservedBitFacts::bits({knownMask, valueBits});
     const bool storage = operation == 2;
     const Request request = storage ? Request{CreateSwapfile{volumeC}} : Request{SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(operation)}};
     const auto update = app::recordUwfState(state, request, Response::success());
     QCOMPARE(update, storage || beforeType < 0 ? app::UwfStateUpdate::RefreshRequired : app::UwfStateUpdate::Complete);
-    QCOMPARE(state.next.overlayType.value, std::optional<std::uint32_t>{storage ? 1u : static_cast<std::uint32_t>(operation)});
-    QCOMPARE(state.next.overlayFlags.knownMask, expectedMask);
-    QCOMPARE(state.next.overlayFlags.valueBits, expectedBits);
-    QVERIFY(state.next.overlayFlags.valid());
+    QCOMPARE(state.next.overlayType, std::optional<std::uint32_t>{storage ? 1u : static_cast<std::uint32_t>(operation)});
+    QVERIFY(state.next.overlayFlags.bits() != nullptr);
+    QCOMPARE(state.next.overlayFlags.bits()->knownMask, expectedMask);
+    QCOMPARE(state.next.overlayFlags.bits()->valueBits, expectedBits);
+    QVERIFY(state.next.overlayFlags.bits()->valid());
   }
   void filterChangesPublishTheirResetAndRomEffects_data() {
     QTest::addColumn<int>("mode");
@@ -97,10 +99,10 @@ class UwfStateConsistencyTests final : public QObject {
     QFETCH(int, mode);
     auto initial = initialState();
     initial.current.filterEnabled = mode != 2;
-    initial.current.overlayType = mode == 1 ? static_cast<std::uint32_t>(OverlayType::Ram) : static_cast<std::uint32_t>(OverlayType::Disk);
+    initial.current.overlayType = mode == 1 ? static_cast<std::uint32_t>(core::OverlayType::RAM) : static_cast<std::uint32_t>(core::OverlayType::Disk);
     initial.current.overlayFlags = mode == 1 ? flags::readOnlyMedia : mode == 2 ? 0x80000000u : 0x80000002u;
     initial.next = initial.current;
-    initial.runtime.controlDevicePresent = mode != 2;
+    initial.runtime.host.controlDevicePresent = mode != 2;
     Fixture fixture(std::move(initial));
     VERIFY_STATE(fixture);
     const bool desired = mode == 2;
@@ -114,6 +116,45 @@ class UwfStateConsistencyTests final : public QObject {
     if (mode == 2)
       for (const auto& request : fixture.native->primitiveRequests()) QVERIFY(isWrite(request));
   }
+  void filterReceiptsInvalidateOnlyViewsThatMayHaveChanged_data() {
+    QTest::addColumn<std::uint32_t>("before");
+    QTest::addColumn<Effect>("effect");
+    QTest::addColumn<bool>("invalidated");
+    QTest::newRow("creates-views") << 0u << Effect::Confirmed << true;
+    QTest::newRow("failure-after-creation") << 0u << Effect::Uncertain << true;
+    QTest::newRow("rejected-before-creation") << 0u << Effect::None << false;
+    QTest::newRow("views-already-created") << disposition::filterChange << Effect::Confirmed << false;
+    QTest::newRow("full-commit-only-adds-a-flag") << disposition::fullCommit << Effect::Confirmed << false;
+  }
+  void filterReceiptsInvalidateOnlyViewsThatMayHaveChanged() {
+    QFETCH(std::uint32_t, before);
+    QFETCH(Effect, effect);
+    QFETCH(bool, invalidated);
+    auto initial = initialState();
+    initial.current.filterEnabled = true;
+    initial.current.overlayFlags = flags::readOnlyMedia;
+    initial.current.overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
+    initial.next = initial.current;
+    initial.runtime.horm.romDisposition = before;
+    Fixture fixture(std::move(initial));
+    const auto dispatch = fixture.system.state();
+    auto facts = dispatch;
+    facts.runtime.romDisposition = {};
+    facts.targets[volumeC].persistentFileViewReady = false;
+    facts.targets[volumeD].persistentFileViewReady = true;
+    fixture.system.updateState(std::move(facts));
+    const Request change = SetBoolean{BooleanProperty::FilterEnabled, false};
+    if (effect != Effect::Confirmed) {
+      auto fault = rejected(change);
+      if (effect == Effect::Uncertain) fault.timing = Fake::FaultTiming::AfterEffect;
+      fixture.native->inject(std::move(fault));
+    }
+    const auto response = fixture.system.execute(change, {{}, &dispatch});
+    QCOMPARE(response.effect, effect);
+    const auto state = fixture.system.state();
+    QCOMPARE(state.targets.at(volumeC).persistentFileViewReady, invalidated ? std::nullopt : std::optional{false});
+    QCOMPARE(state.targets.at(volumeD).persistentFileViewReady, invalidated ? std::nullopt : std::optional{true});
+  }
   void successfulResetAcknowledgementDoesNotInventTheDriverCache_data() {
     QTest::addColumn<bool>("filter");
     QTest::newRow("explicit-reset-clear") << false;
@@ -124,9 +165,9 @@ class UwfStateConsistencyTests final : public QObject {
     auto initial = initialState();
     initial.current.filterEnabled = true;
     initial.next = initial.current;
-    initial.runtime.resetPersistentState = 0;
-    initial.runtime.persistentRollbackState = 0;
-    initial.runtime.persistentResetHeaderWriteFails = true;
+    initial.runtime.reset.state = 0;
+    initial.runtime.reset.rollbackState = 0;
+    initial.runtime.reset.headerWriteFails = true;
     Fixture fixture(std::move(initial));
     const Request request = filter ? Request{SetBoolean{BooleanProperty::FilterEnabled, false}}
                                    : Request{SetNumber{NumberProperty::ResetPersistentState, static_cast<std::uint32_t>(ResetMode::Clear)}};
@@ -138,19 +179,19 @@ class UwfStateConsistencyTests final : public QObject {
     const auto native = fixture.native->snapshot();
     // The filter changes its private in-memory intent before the header failure;
     // the global driver swallows that error and keeps its public cache at zero.
-    QCOMPARE(native.runtime.persistentRollbackState, std::uint32_t{1});
-    QCOMPARE(native.runtime.resetPersistentState, std::uint32_t{0});
-    QCOMPARE(fixture.system.state().runtime.resetState.value, std::optional<std::uint32_t>{0});
+    QCOMPARE(native.runtime.reset.rollbackState, std::uint32_t{1});
+    QCOMPARE(native.runtime.reset.state, std::uint32_t{0});
+    QCOMPARE(fixture.system.state().runtime.resetState.observedValue(), std::optional<std::uint32_t>{0});
     QVERIFY(!fixture.system.state().refreshFailure);
     QCOMPARE(std::ranges::count(fixture.native->primitiveRequests(), Request{GetNumber{NumberProperty::ResetPersistentState}}), 1);
-    if (filter) QCOMPARE(fixture.system.state().next.filterEnabled.value, std::optional{false});
+    if (filter) QCOMPARE(fixture.system.state().next.filterEnabled, std::optional{false});
     VERIFY_STATE(fixture);
   }
-  void failedResetObservationRetainsKnownStateAndRequiresARealRecoveryRefresh() {
+  void failedResetObservationDegradesFieldWithoutBlockingUnrelatedWrites() {
     auto initial = initialState();
     initial.current.filterEnabled = true;
     initial.next = initial.current;
-    initial.runtime.resetPersistentState = 0;
+    initial.runtime.reset.state = 0;
     Fixture fixture(std::move(initial));
     const Request reset = SetNumber{NumberProperty::ResetPersistentState, static_cast<std::uint32_t>(ResetMode::Clear)};
     fixture.native->inject(rejected(GetNumber{NumberProperty::ResetPersistentState}));
@@ -159,25 +200,24 @@ class UwfStateConsistencyTests final : public QObject {
     QCOMPARE(response.effect, Effect::Confirmed);
     QCOMPARE(response.failure->effect, Effect::Confirmed);
     QVERIFY(response.failure->message.find("write completed") != std::string::npos);
-    QCOMPARE(fixture.native->snapshot().runtime.resetPersistentState, std::uint32_t{1});
-    QCOMPARE(fixture.system.state().runtime.resetState.value, std::optional<std::uint32_t>{0});
-    QVERIFY(fixture.system.state().refreshFailure);
-    const auto before = fixture.native->trace().size();
-    const auto blocked = fixture.system.execute(SetNumber{NumberProperty::CriticalThreshold, 900});
-    QVERIFY(blocked.failure);
-    QCOMPARE(blocked.effect, Effect::None);
-    QCOMPARE(fixture.native->trace().size(), before);
+    QCOMPARE(fixture.native->snapshot().runtime.reset.state, std::uint32_t{1});
+    // The failed optional reset observation clears the stale value and records
+    // a field-level failure instead of poisoning unrelated writes globally.
+    QVERIFY(!fixture.system.state().runtime.resetState.observedValue().has_value());
+    QVERIFY(fixture.system.state().runtime.resetState.isFailed());
+    QVERIFY(!fixture.system.state().refreshFailure);
+    QVERIFY(fixture.system.execute(SetNumber{NumberProperty::CriticalThreshold, 900}).succeeded());
     QVERIFY(fixture.system.refreshState().succeeded());
     QVERIFY(!fixture.system.state().refreshFailure);
-    QCOMPARE(fixture.system.state().runtime.resetState.value, std::optional<std::uint32_t>{1});
-    QVERIFY(fixture.system.execute(SetNumber{NumberProperty::CriticalThreshold, 900}).succeeded());
+    QVERIFY(!fixture.system.state().runtime.resetState.isFailed());
+    QCOMPARE(fixture.system.state().runtime.resetState.observedValue(), std::optional<std::uint32_t>{1});
     QCOMPARE(fixture.writes(), (std::vector<Request>{reset, SetNumber{NumberProperty::CriticalThreshold, 900}}));
     VERIFY_STATE(fixture);
   }
   void hormDisablePreservesDispositionThreeAndBlocksFullCommitBeforeDispatch() {
     auto initial = initialState();
     initial.current.filterEnabled = true;
-    initial.current.overlayType = static_cast<std::uint32_t>(OverlayType::Ram);
+    initial.current.overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
     initial.current.overlayFlags = flags::readOnlyMedia;
     for (auto& [id, volume] : initial.current.volumes) {
       (void)id;
@@ -186,9 +226,19 @@ class UwfStateConsistencyTests final : public QObject {
     initial.next = initial.current;
     Fixture fixture(std::move(initial));
     VERIFY_STATE(fixture);
+    const Request commit = CommitFile{volumeC, "\\maintenance.bin"};
+    fixture.native->seedFile(volumeC, "\\maintenance.bin", "contents");
+    auto facts = fixture.system.state();
+    facts.targets.at(volumeC).persistentFileViewReady = true;
+    fixture.system.updateState(std::move(facts));
     QVERIFY(fixture.system.execute(SetBoolean{BooleanProperty::HormEnabled, true}).succeeded());
+    QVERIFY(!fixture.system.state().targets.at(volumeC).persistentFileViewReady.has_value());
     VERIFY_STATE(fixture);
+    facts = fixture.system.state();
+    facts.targets.at(volumeC).persistentFileViewReady = false;
+    fixture.system.updateState(std::move(facts));
     QVERIFY(fixture.system.execute(SetBoolean{BooleanProperty::HormEnabled, false}).succeeded());
+    QVERIFY(fixture.system.execute(commit).succeeded());
     VERIFY_STATE(fixture);
     QCOMPARE(fixture.system.state().runtime.romDisposition.valueBits, std::uint32_t{3});
     const auto before = fixture.native->primitiveRequests();
@@ -202,12 +252,12 @@ class UwfStateConsistencyTests final : public QObject {
   }
   void readingResetZeroDoesNotInventAnAvailableControlDevice() {
     auto initial = initialState();
-    initial.runtime.controlDevicePresent = false;
+    initial.runtime.host.controlDevicePresent = false;
     Fixture fixture(std::move(initial));
     const auto response = fixture.system.execute(GetNumber{NumberProperty::ResetPersistentState, Session::Current});
     QVERIFY(response.succeeded());
     QCOMPARE(std::get<std::uint32_t>(response.value), std::uint32_t{0});
-    QCOMPARE(fixture.system.state().runtime.controlDevicePresent.value, std::optional{false});
+    QCOMPARE(fixture.system.state().runtime.controlDevicePresent, std::optional{false});
     QCOMPARE(fixture.native->primitiveRequests().size(), std::size_t{1});
     QCOMPARE(fixture.refreshes->value, 0);
     VERIFY_STATE(fixture);
@@ -215,14 +265,13 @@ class UwfStateConsistencyTests final : public QObject {
   void fullCommitPublishesConfigurationAndExplicitUsageObservesNativeCopies() {
     auto initial = initialState();
     initial.current.filterEnabled = true;
-    initial.current.overlayType = static_cast<std::uint32_t>(OverlayType::Ram);
+    initial.current.overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
     initial.current.overlayFlags = flags::readOnlyMedia;
     initial.next = initial.current;
     Fixture fixture(std::move(initial));
     const std::string contents(2 * 1024 * 1024 + 17, 'x');
     fixture.native->seedFile(volumeC, "\\dirty.bin", "before");
     fixture.native->writeFile(volumeC, "\\dirty.bin", contents);
-    fixture.system.updateState(observedFacts(*fixture.native));
     VERIFY_STATE(fixture);
     const auto beforeUsage = fixture.system.execute(GetOverlayUsage{});
     QVERIFY(beforeUsage.succeeded());
@@ -234,7 +283,7 @@ class UwfStateConsistencyTests final : public QObject {
     QCOMPARE(fixture.writes(), std::vector<Request>{request});
     VERIFY_STATE(fixture);
     const auto state = fixture.system.state();
-    QCOMPARE(state.runtime.fullCommit.value, std::optional{true});
+    QCOMPARE(state.runtime.fullCommit, std::optional{true});
     const auto afterUsage = fixture.system.execute(GetOverlayUsage{});
     QVERIFY(afterUsage.succeeded());
     QCOMPARE(std::get<OverlayUsage>(afterUsage.value).consumptionMb, std::uint32_t{0});
@@ -251,6 +300,7 @@ class UwfStateConsistencyTests final : public QObject {
   void emptyCreationContextCannotReviveOldRegistrationMetadata() {
     QFETCH(int, route);
     auto initial = initialState();
+    initial.next.volumes.at(volumeC).volume.driveLetter = "R:";
     initial.next.volumes.at(volumeC).volume.bindByDriveLetter = true;
     initial.next.volumes.at(volumeC).swapfileSize = 9;
     initial.next.volumes.at(volumeC).fileExclusions = {"\\OldRegistration"};
@@ -274,7 +324,6 @@ class UwfStateConsistencyTests final : public QObject {
       QVERIFY(fixture.system.execute(protect).succeeded());
       expected.push_back(add);
       expected.push_back(protect);
-      expected.push_back(SetVolume{volumeC, VolumeProperty::BindByDriveLetter, false});
     } else {
       QVERIFY(fixture.system.execute(add).succeeded());
       expected.push_back(add);
@@ -283,13 +332,13 @@ class UwfStateConsistencyTests final : public QObject {
     QCOMPARE(fixture.refreshes->value, 1);
     VERIFY_STATE(fixture);
     const auto published = fixture.system.state();
-    const auto& registered = published.next.volumes.at(volumeC);
-    QCOMPARE(registered.present.value, std::optional{true});
-    QCOMPARE(registered.driveLetter.value, std::optional<std::string>{""});
-    QCOMPARE(registered.physicalDriveLetter.value, std::optional<std::string>{"C:"});
-    QCOMPARE(registered.bindByDriveLetter.value, std::optional{false});
-    QCOMPARE(registered.swapfileMarker.value, std::optional<std::uint32_t>{0});
-    QVERIFY(registered.fileExclusions.value && registered.fileExclusions.value->empty());
+    QVERIFY(published.next.volumes && published.next.volumes.find(volumeC) != nullptr);
+    const auto& registered = *published.next.volumes.find(volumeC);
+    QCOMPARE(registered.driveLetter, std::optional<std::string>{"C:"});
+    QCOMPARE(resolvedPhysicalDriveLetter(published, volumeC, *registered.driveLetter), std::optional<std::string>{"C:"});
+    QCOMPARE(registered.bindByDriveLetter, std::optional{false});
+    QCOMPARE(registered.swapfileMarker, std::optional<std::uint32_t>{0});
+    QVERIFY(registered.fileExclusions && registered.fileExclusions->empty());
     core::UwfSnapshot projection;
     try {
       const auto sample = fixture.system.execute(GetOverlayUsage{});
@@ -300,7 +349,7 @@ class UwfStateConsistencyTests final : public QObject {
     }
     const auto row = std::ranges::find_if(projection.next.volumes, [](const auto& volume) { return normalizeVolumeId(volume.volumeName) == volumeC; });
     QVERIFY(row != projection.next.volumes.end());
-    QVERIFY(row->driveLetter.empty());
+    QCOMPARE(row->driveLetter, std::string{"C:"});
     QVERIFY(projection.next.fileExclusions.at(row->volumeName).empty());
   }
   void resetDefaultsRefreshesEveryChangedPrimaryObservation() {
@@ -324,14 +373,14 @@ class UwfStateConsistencyTests final : public QObject {
     QVERIFY2(response.succeeded(), response.failure ? response.failure->message.c_str() : "");
     QCOMPARE(fixture.refreshes->value, 1);
     VERIFY_STATE(fixture);
-    QCOMPARE(fixture.system.state().runtime.warningThreshold.value, std::optional<std::uint32_t>{10});
-    QCOMPARE(fixture.system.state().runtime.criticalThreshold.value, std::optional<std::uint32_t>{20});
-    QCOMPARE(fixture.system.state().next.overlayFlags.valueBits, std::uint32_t{0x80});
+    QCOMPARE(fixture.system.state().runtime.warningThreshold, std::optional<std::uint32_t>{10});
+    QCOMPARE(fixture.system.state().runtime.criticalThreshold, std::optional<std::uint32_t>{20});
+    QCOMPARE(fixture.system.state().next.overlayFlags.completeValue(), std::optional<std::uint32_t>{0x80});
   }
   void servicingRefreshesItsSavedFilterAndRestorationEffects() {
     auto initial = initialState();
     initial.next.filterEnabled = true;
-    initial.runtime.controlDevicePresent = false;
+    initial.runtime.host.controlDevicePresent = false;
     Fixture fixture(std::move(initial));
     QVERIFY(fixture.system.execute(SetBoolean{BooleanProperty::ServicingEnabled, true}).succeeded());
     QCOMPARE(fixture.refreshes->value, 1);
@@ -339,6 +388,21 @@ class UwfStateConsistencyTests final : public QObject {
     QVERIFY(fixture.system.execute(SetBoolean{BooleanProperty::ServicingEnabled, false}).succeeded());
     QCOMPARE(fixture.refreshes->value, 2);
     VERIFY_STATE(fixture);
+  }
+  void enteringServicingCanRecreatePersistentViewsThroughItsFilterSetter() {
+    auto initial = initialState();
+    initial.current.filterEnabled = true;
+    initial.current.overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
+    initial.current.overlayFlags = flags::readOnlyMedia;
+    initial.next = initial.current;
+    Fixture fixture(std::move(initial));
+    auto facts = fixture.system.state();
+    facts.targets.at(volumeC).persistentFileViewReady = false;
+    fixture.system.updateState(std::move(facts));
+    QVERIFY(fixture.system.execute(SetBoolean{BooleanProperty::ServicingEnabled, false}).succeeded());
+    QCOMPARE(fixture.system.state().targets.at(volumeC).persistentFileViewReady, std::optional{false});
+    QVERIFY(fixture.system.execute(SetBoolean{BooleanProperty::ServicingEnabled, true}).succeeded());
+    QVERIFY(!fixture.system.state().targets.at(volumeC).persistentFileViewReady.has_value());
   }
   void partialClearKeepsAcknowledgedRemovalsAndRetriesOnlyRemainingEntries_data() {
     QTest::addColumn<bool>("registry");
@@ -392,11 +456,11 @@ class UwfStateConsistencyTests final : public QObject {
     QCOMPARE(std::ranges::count(fixture.native->primitiveRequests(), protection), 0);
     QCOMPARE(fixture.refreshes->value, 1);
     VERIFY_STATE(fixture);
-    QCOMPARE(fixture.system.state().next.volumes.at(volumeC).present.value, std::optional{true});
-    QCOMPARE(fixture.system.state().next.volumes.at(volumeC).protectedVolume.value, std::optional{false});
-    QCOMPARE(fixture.system.state().next.volumes.at(volumeC).bindByDriveLetter.value, std::optional{false});
+    QVERIFY(fixture.system.state().next.volumes && fixture.system.state().next.volumes.find(volumeC) != nullptr);
+    QCOMPARE(fixture.system.state().next.volumes.find(volumeC)->protectedVolume, std::optional{false});
+    QCOMPARE(fixture.system.state().next.volumes.find(volumeC)->bindByDriveLetter, std::optional{false});
     QVERIFY(fixture.system.execute(intent).succeeded());
-    QCOMPARE(fixture.writes(), (std::vector<Request>{AddVolume{volumeC, "C:"}, protection, intent}));
+    QCOMPARE(fixture.writes(), (std::vector<Request>{AddVolume{volumeC, "C:"}, protection, protection}));
     QCOMPARE(fixture.refreshes->value, 1);
     VERIFY_STATE(fixture);
   }
@@ -439,7 +503,7 @@ class UwfStateConsistencyTests final : public QObject {
     QVERIFY(setter.wait_for(5s) == std::future_status::ready);
     const auto response = setter.get();
     QVERIFY(response.succeeded());
-    QCOMPARE(fixture.system.state().runtime.warningThreshold.value, std::optional<std::uint32_t>{777});
+    QCOMPARE(fixture.system.state().runtime.warningThreshold, std::optional<std::uint32_t>{777});
     VERIFY_STATE(fixture);
   }
 };

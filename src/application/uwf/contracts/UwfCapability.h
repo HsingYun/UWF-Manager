@@ -4,7 +4,7 @@
 
 namespace uwf::app {
 
-// Startup capability is separate from live session observations.
+// Host UWF availability resolved from the single authoritative UWF state port.
 enum class UwfCapability {
   Available,
   Unavailable,

@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "domain/uwf/model/OverlayType.h"
 #include "infrastructure/uwf/routing/FallbackUwf.h"
 #include "infrastructure/uwf/windows/RuntimeAdmissionFacts.h"
 #include "infrastructure/uwf/windows/native/NativeUwfAbi.h"
@@ -50,7 +51,7 @@ struct NativeState {
   int postWriteReads = 0;
   std::optional<bool> protectedVolume;
   std::optional<bool> bindByDriveLetter;
-  ULONG overlayType = static_cast<ULONG>(OverlayType::Ram);
+  ULONG overlayType = static_cast<ULONG>(uwf::core::OverlayType::RAM);
   ULONG number = unsignedValue;
   ULONG usageConsumption = 37, usageAvailable = 987;
   int usageOutputMask = 3;
@@ -180,7 +181,7 @@ HRESULT __cdecl setSwapfile(const wchar_t* volume, const ULONG value) {
   ++active->swapWriteAttempts;
   if (active->swapAllocationFailure) throw std::bad_alloc{};
   active->volumes.emplace_back(volume);
-  if (active->mutate) active->overlayType = value ? static_cast<ULONG>(OverlayType::Disk) : static_cast<ULONG>(OverlayType::Ram);
+  if (active->mutate) active->overlayType = value ? static_cast<ULONG>(uwf::core::OverlayType::Disk) : static_cast<ULONG>(uwf::core::OverlayType::RAM);
   return setNumber(value);
 }
 HRESULT __cdecl getSwapfile(const bool current, const wchar_t* volume, ULONG* value) {
@@ -200,6 +201,11 @@ HRESULT __cdecl addVolume(const wchar_t* volume) {
   active->bindByDriveLetter = false;
   active->volumeExistsStatus = S_OK;
   return active->status;
+}
+HRESULT __cdecl addVolumeStatusOnly(const wchar_t* volume) {
+  ++active->calls;
+  active->volumes.emplace_back(volume);
+  return active->writeStatus.value_or(active->status);
 }
 HRESULT __cdecl acknowledgeVolumeRemoval(const wchar_t* volume) {
   ++active->calls;
@@ -731,11 +737,16 @@ const auto& nativeCapabilityCases() {
       NativeCapabilityCase{"SetOverlayOption.ReadOnlyMedia", SetOverlayOption{OverlayOption::ReadOnlyMedia, true}, Support::Unsupported},
       NativeCapabilityCase{"GetOverlayUsage", GetOverlayUsage{}, Support::Supported},
       NativeCapabilityCase{"GetVolumes", GetVolumes{}, Support::Supported},
+      NativeCapabilityCase{"GetVolume", GetVolume{guid}, Support::Supported},
       NativeCapabilityCase{"AddVolume", AddVolume{guid, "C:"}, Support::Supported},
       NativeCapabilityCase{"RemoveVolume", RemoveVolume{guid}, Support::Supported},
       NativeCapabilityCase{"SetVolume.Protected", SetVolume{guid, VolumeProperty::Protected, true}, Support::Supported},
       NativeCapabilityCase{"SetVolume.BindByDriveLetter", SetVolume{guid, VolumeProperty::BindByDriveLetter, true}, Support::Supported},
       NativeCapabilityCase{"GetVolumeProperty.Protected", GetVolumeProperty{guid, VolumeProperty::Protected}, Support::Supported},
+      NativeCapabilityCase{"GetAllProtected", GetAllProtected{}, Support::Unsupported},
+      NativeCapabilityCase{"GetAllUnprotected", GetAllUnprotected{}, Support::Unsupported},
+      NativeCapabilityCase{"ProtectAll", ProtectAll{}, Support::Unsupported},
+      NativeCapabilityCase{"UnprotectAll", UnprotectAll{}, Support::Unsupported},
       NativeCapabilityCase{"GetVolumeProperty.BindByDriveLetter", GetVolumeProperty{guid, VolumeProperty::BindByDriveLetter}, Support::Supported},
       NativeCapabilityCase{"GetFileExclusions", GetFileExclusions{guid}, Support::Supported},
       NativeCapabilityCase{"EditFileExclusion.Add", EditFileExclusion{guid, "\\Data", ExclusionAction::Add}, Support::Supported},
@@ -905,8 +916,8 @@ const auto& nativeReadCases() {
       NativeReadCase{"GetOverlayUsage", GetOverlayUsage{}, OverlayUsage{37, 987}, OverlayUsage{37, 987}, {"UwfCfgGetOverlayInformation"}, {}, {}},
       NativeReadCase{"GetVolumes",
                      GetVolumes{},
-                     std::vector<Volume>{{guid, "C:", true, false, {}}},
-                     std::vector<Volume>{{guid, "D:", false, true, {}}},
+                     VolumeInventory{{{guid, "C:", true, false, {}}}, true},
+                     VolumeInventory{{{guid, "D:", false, true, {}}}, true},
                      {"UwfCfgGetVolumes", "UwfCfgGetDriveLetter", "UwfCfgGetVolumeProtected", "UwfCfgGetVolumeBindByDriveLetter"},
                      {true, true, true, true},
                      {false, false, false, false}},
@@ -966,7 +977,7 @@ class NativeUwfBackendTests final : public QObject {
     symbols.state.protectedVolume = false;
     if (entry.fixture == NativeWriteFixture::RuntimeReset) {
       symbols.state.currentBoolean = true;
-      symbols.state.overlayType = static_cast<ULONG>(OverlayType::Disk);
+      symbols.state.overlayType = static_cast<ULONG>(uwf::core::OverlayType::Disk);
       symbols.state.overlayFlags = 3;  // Loaded Disk: Passthrough + Persistent.
     }
     if (entry.fixture == NativeWriteFixture::FileRemove) symbols.state.strings = {L"\\Data\\NativeLiteral"};
@@ -1106,15 +1117,16 @@ class NativeUwfBackendTests final : public QObject {
         for (const bool current : {true, false}) {
           if (!scoped && !current) continue;
           const auto name = QStringLiteral("%1/tscal-%2/%3")
-                                .arg(QString::fromLatin1(entry.slot))
-                                .arg(supportsTscalObservation ? QStringLiteral("supported") : QStringLiteral("guarded"))
-                                .arg(scoped ? current ? QStringLiteral("Current") : QStringLiteral("Next") : QStringLiteral("fixed-scope"));
+                                .arg(QString::fromLatin1(entry.slot),
+                                     supportsTscalObservation ? QStringLiteral("supported") : QStringLiteral("guarded"),
+                                     scoped ? current ? QStringLiteral("Current") : QStringLiteral("Next")
+                                            : QStringLiteral("fixed-scope"));
           QTest::newRow(qUtf8Printable(name)) << static_cast<int>(index) << supportsTscalObservation << current;
           ++rows;
         }
       }
     }
-    QCOMPARE(rows, 170);
+    QCOMPARE(rows, 182);
   }
   void everyAbstractSlotHasAnExplicitNativeCapability() {
     QFETCH(int, caseIndex);
@@ -1198,7 +1210,7 @@ class NativeUwfBackendTests final : public QObject {
     QCOMPARE(missing.name(), std::string{"Native"});
     const auto failure = missing.execute(GetOverlayUsage{});
     QVERIFY(failure.failure);
-    QCOMPARE(failure.failure->kind, ErrorKind::Unavailable);
+    QCOMPARE(failure.failure->kind, ErrorKind::Unsupported);
     QCOMPARE(failure.effect, Effect::None);
     QCOMPARE(failure.failure->diagnostics.front().code, std::int64_t{ERROR_MOD_NOT_FOUND});
     for (const auto& diagnostic : failure.failure->diagnostics) QCOMPARE(diagnostic.backend, std::string{"Native"});
@@ -1344,14 +1356,14 @@ class NativeUwfBackendTests final : public QObject {
     QCOMPARE(std::get<bool>(response.value), !current);
     QCOMPARE(complete.state.sessions, std::vector<bool>{current});
   }
-  void usagePreservesCliZeroInitialization_data() {
+  void usageRejectsUnwrittenOutputsInsteadOfSynthesizingZero_data() {
     QTest::addColumn<int>("outputMask");
     QTest::addColumn<bool>("failed");
     for (int mask = 0; mask < 4; ++mask)
       for (const bool failed : {false, true})
         QTest::newRow(qPrintable(QStringLiteral("output-mask-%1/%2").arg(mask).arg(failed ? "failed" : "success"))) << mask << failed;
   }
-  void usagePreservesCliZeroInitialization() {
+  void usageRejectsUnwrittenOutputsInsteadOfSynthesizingZero() {
     QFETCH(int, outputMask);
     QFETCH(bool, failed);
     Symbols symbols;
@@ -1361,7 +1373,8 @@ class NativeUwfBackendTests final : public QObject {
     const NativeUwfBackend backend(symbols.bindings());
     QCOMPARE(backend.probe(GetOverlayUsage{}).support, Support::Supported);
     const auto response = backend.execute(GetOverlayUsage{});
-    QCOMPARE(response.succeeded(), !failed);
+    const bool complete = !failed && outputMask == 3;
+    QCOMPARE(response.succeeded(), complete);
     QCOMPARE(response.effect, Effect::None);
     QCOMPARE(symbols.state.calls, 1);
     QVERIFY(!symbols.state.dispatchedWrite);
@@ -1369,8 +1382,12 @@ class NativeUwfBackendTests final : public QObject {
       QVERIFY(response.failure);
       QCOMPARE(response.failure->kind, ErrorKind::AccessDenied);
       QVERIFY(std::holds_alternative<std::monostate>(response.value));
+    } else if (!complete) {
+      QVERIFY(response.failure);
+      QCOMPARE(response.failure->kind, ErrorKind::Unavailable);
+      QVERIFY(std::holds_alternative<std::monostate>(response.value));
     } else {
-      const OverlayUsage expected{outputMask & 1 ? symbols.state.usageConsumption : 0U, outputMask & 2 ? symbols.state.usageAvailable : 0U};
+      const OverlayUsage expected{symbols.state.usageConsumption, symbols.state.usageAvailable};
       QCOMPARE(std::get<OverlayUsage>(response.value), expected);
     }
   }
@@ -1521,7 +1538,7 @@ class NativeUwfBackendTests final : public QObject {
     QCOMPARE(response.failure->kind, ErrorKind::ResourceExhausted);
     QCOMPARE(response.effect, Effect::Uncertain);
     QCOMPARE(symbols.state.swapWriteAttempts, 1);
-    QCOMPARE(symbols.state.overlayType, static_cast<ULONG>(OverlayType::Ram));
+    QCOMPARE(symbols.state.overlayType, static_cast<ULONG>(uwf::core::OverlayType::RAM));
     QCOMPARE(symbols.state.number, ULONG{2048});
     QCOMPARE(symbols.state.postWriteReads, 0);
   }
@@ -1559,7 +1576,7 @@ class NativeUwfBackendTests final : public QObject {
         symbols.state.horm = false;
         symbols.state.currentBoolean = boolean && (boolean->property == BooleanProperty::HormEnabled || boolean->property == BooleanProperty::OverlayCommit);
         symbols.state.overlayFlags = boolean && boolean->property == BooleanProperty::HormEnabled ? flags::readOnlyMedia : 0;
-        symbols.state.overlayType = static_cast<ULONG>(OverlayType::Ram);
+        symbols.state.overlayType = static_cast<ULONG>(uwf::core::OverlayType::RAM);
         symbols.state.number = 2048;
         const auto result = backend.execute(request);
         QCOMPARE(result.succeeded(), status == S_OK);
@@ -1632,7 +1649,7 @@ class NativeUwfBackendTests final : public QObject {
     const std::array requests{Request{SetBoolean{BooleanProperty::FilterEnabled, true}},
                               Request{SetBoolean{BooleanProperty::HormEnabled, true}},
                               Request{SetBoolean{BooleanProperty::PersistDomainSecretKey, true}},
-                              Request{SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(OverlayType::Disk)}},
+                              Request{SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(uwf::core::OverlayType::Disk)}},
                               Request{SetNumber{NumberProperty::MaximumOverlaySize, 4096}},
                               Request{SetNumber{NumberProperty::WarningThreshold, 128}},
                               Request{SetVolume{guid, VolumeProperty::BindByDriveLetter, true}},
@@ -1731,7 +1748,7 @@ class NativeUwfBackendTests final : public QObject {
     QCOMPARE(symbols.state.strings, std::vector<std::wstring>{L"retained configuration"});
     QVERIFY(symbols.state.boolean);
     QVERIFY(!symbols.state.horm);
-    QCOMPARE(symbols.state.overlayType, static_cast<ULONG>(OverlayType::Ram));
+    QCOMPARE(symbols.state.overlayType, static_cast<ULONG>(uwf::core::OverlayType::RAM));
     QCOMPARE(symbols.state.number, static_cast<ULONG>(unsignedValue));
     if (supported) {
       QVERIFY(!symbols.resolutions.empty());
@@ -1904,10 +1921,12 @@ class NativeUwfBackendTests final : public QObject {
       QCOMPARE(response.failure->kind, *observation.failure);
       if (observation.status == E_ACCESSDENIED) QCOMPARE(response.failure->diagnostics.front().code, std::int64_t{E_ACCESSDENIED});
     } else {
-      const auto& volumes = std::get<std::vector<Volume>>(response.value);
+      const auto& inventory = std::get<VolumeInventory>(response.value);
+      QVERIFY(inventory.complete);
+      const auto& volumes = inventory.volumes;
       QCOMPARE(volumes.size(), std::size_t{1});
       QCOMPARE(volumes.front().id, std::string(guid));
-      QCOMPARE(volumes.front().driveLetter, std::string(observation.expectedDrive));
+      QCOMPARE(volumes.front().driveLetter, std::optional<std::string>{std::string(observation.expectedDrive)});
     }
     QCOMPARE(symbols.state.arrayReleases, 1);
     QCOMPARE(symbols.state.driveReleases, observation.omitOutput ? 0 : 1);
@@ -1926,7 +1945,8 @@ class NativeUwfBackendTests final : public QObject {
       const bool valid = symbols.state.driveLetter.empty() || symbols.state.driveLetter.size() == 2;
       QCOMPARE(response.succeeded(), valid);
       if (valid)
-        QCOMPARE(std::get<std::vector<Volume>>(response.value).front().driveLetter, symbols.state.driveLetter.empty() ? std::string{} : std::string("C:"));
+        QCOMPARE(std::get<VolumeInventory>(response.value).volumes.front().driveLetter,
+                 std::optional<std::string>{symbols.state.driveLetter.empty() ? std::string{} : std::string("C:")});
       else {
         QCOMPARE(response.failure->kind, ErrorKind::Protocol);
         QCOMPARE(response.effect, Effect::None);
@@ -1943,9 +1963,10 @@ class NativeUwfBackendTests final : public QObject {
     NativeUwfBackend backend(symbols.bindings());
     symbols.state.driveStatus = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
     const auto result = call(backend, GetVolumes{});
-    QCOMPARE(result.size(), std::size_t{1});
-    QVERIFY(result.front().driveLetter.empty());
-    QVERIFY(result.front().protectedVolume);
+    QVERIFY(result.complete);
+    QCOMPARE(result.volumes.size(), std::size_t{1});
+    QCOMPARE(result.volumes.front().driveLetter, std::optional<std::string>{std::string{}});
+    QVERIFY(result.volumes.front().protectedVolume);
     symbols.state.driveStatus = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     QVERIFY(backend.execute(GetVolumes{}).failure);
     symbols.state.driveStatus = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
@@ -1988,9 +2009,10 @@ class NativeUwfBackendTests final : public QObject {
     symbols.state.strings = {L"HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor"};
     QCOMPARE(call(backend, GetRegistryExclusions{}), std::vector<std::string>({"HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor"}));
     symbols.state.strings = {L"11111111-2222-3333-4444-555555555555"};
-    const auto volumes = call(backend, GetVolumes{});
-    QCOMPARE(volumes.size(), std::size_t{1});
-    QCOMPARE(volumes.front().id, normalizeVolumeId(guid));
+    const auto inventory = call(backend, GetVolumes{});
+    QVERIFY(inventory.complete);
+    QCOMPARE(inventory.volumes.size(), std::size_t{1});
+    QCOMPARE(inventory.volumes.front().id, normalizeVolumeId(guid));
     QCOMPARE(symbols.state.arrayReleases, 3);
     QCOMPARE(symbols.state.driveReleases, 1);
     QVERIFY(symbols.state.releaseMatched);
@@ -2043,10 +2065,12 @@ class NativeUwfBackendTests final : public QObject {
     QCOMPARE(symbols.state.arrayReleases, 2);
     symbols.state.arrayStatus = S_OK;
     symbols.state.strings = {L"11111111-2222-3333-4444-555555555555"};
-    const auto volumes = call(backend, GetVolumes{Session::Next});
+    const auto inventory = call(backend, GetVolumes{Session::Next});
+    QVERIFY(inventory.complete);
+    const auto& volumes = inventory.volumes;
     QCOMPARE(volumes.size(), std::size_t{1});
     QCOMPARE(volumes.front().id, normalizeVolumeId(guid));
-    QCOMPARE(volumes.front().driveLetter, std::string("C:"));
+    QCOMPARE(volumes.front().driveLetter, std::optional<std::string>{"C:"});
     QVERIFY(volumes.front().protectedVolume);
     QVERIFY(volumes.front().bindByDriveLetter);
     QVERIFY(!volumes.front().commitPending);
@@ -2134,14 +2158,14 @@ class NativeUwfBackendTests final : public QObject {
     QVERIFY(std::holds_alternative<Failure>(details));
     QCOMPARE(std::get<Failure>(details).kind, ErrorKind::Canceled);
     QCOMPARE(std::get<Failure>(details).effect, Effect::None);
-    const auto inspected = uwf::windows::inspectVolumeAdmission(guid, true, VolumeAdmissionPurpose::Registration, context);
+    const auto inspected = uwf::windows::inspectVolumeAdmission(guid, true, context);
     QVERIFY(std::holds_alternative<Failure>(inspected));
     QCOMPARE(std::get<Failure>(inspected).kind, ErrorKind::Canceled);
-    const auto servicing = uwf::windows::readServicingAdmission(true, context);
+    const auto servicing = uwf::windows::readServicingAdmission(context);
     QVERIFY(std::holds_alternative<Failure>(servicing));
     QCOMPARE(std::get<Failure>(servicing).kind, ErrorKind::Canceled);
     QCOMPARE(std::get<Failure>(servicing).effect, Effect::None);
-    const auto malformed = uwf::windows::inspectVolumeAdmission("Volume{incomplete}", false, VolumeAdmissionPurpose::Registration, {});
+    const auto malformed = uwf::windows::inspectVolumeAdmission("Volume{incomplete}", false, {});
     QVERIFY(std::holds_alternative<Failure>(malformed));
     QCOMPARE(std::get<Failure>(malformed).kind, ErrorKind::InvalidArgument);
   }
@@ -2163,7 +2187,7 @@ class NativeUwfBackendTests final : public QObject {
     QTest::addColumn<bool>("deletion");
     QTest::addColumn<int>("relativeUnits");
     for (const bool deletion : {false, true})
-      for (const int units : {1, 259, 260}) QTest::newRow(qUtf8Printable(QStringLiteral("%1/path-%2").arg(deletion).arg(units))) << deletion << units;
+      for (const int units : {1, 257, 258, 259, 260}) QTest::newRow(qUtf8Printable(QStringLiteral("%1/path-%2").arg(deletion).arg(units))) << deletion << units;
   }
   void fileMaintenancePreservesItsRequestWithoutQueryingDriveMetadata() {
     QFETCH(bool, deletion);
@@ -2177,7 +2201,7 @@ class NativeUwfBackendTests final : public QObject {
     const auto path = "\\" + std::string(static_cast<std::size_t>(relativeUnits - 1), 'x');
     const Request request = deletion ? Request{CommitFileDeletion{wrappedGuid, path}} : Request{CommitFile{wrappedGuid, path}};
     const auto response = backend.execute(request);
-    const bool fits = relativeUnits < 260;
+    const bool fits = relativeUnits <= 257;
     QCOMPARE(response.succeeded(), fits);
     QCOMPARE(response.effect, fits ? Effect::Confirmed : Effect::None);
     QCOMPARE(symbols.state.calls, fits ? 1 : 0);
@@ -2188,6 +2212,178 @@ class NativeUwfBackendTests final : public QObject {
       QCOMPARE(symbols.state.paths, std::vector<std::wstring>{uwf::windows::utf8ToWide(path)});
     } else
       QCOMPARE(response.failure->kind, ErrorKind::InvalidArgument);
+  }
+  void duplicateNativeAddVolumeMapsEFailToConflict() {
+    for (const bool exists : {true, false}) {
+      Symbols symbols;
+      symbols.state.writeStatus = E_FAIL;
+      symbols.state.volumeExistsStatus = exists ? S_OK : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+      symbols.add("UwfCfgAddVolume", addVolumeStatusOnly);
+      symbols.add("UwfCfgDoesVolumeExist", doesVolumeExist);
+      const NativeUwfBackend backend(symbols.bindings());
+      const auto response = backend.execute(AddVolume{guid, {}});
+      QVERIFY(!response.succeeded());
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, exists ? ErrorKind::Conflict : ErrorKind::Failed);
+      QCOMPARE(response.effect, exists ? Effect::None : Effect::Uncertain);
+      QCOMPARE(symbols.state.sessions, std::vector<bool>{false});
+      QCOMPARE(symbols.state.calls, 2);
+    }
+  }
+  void missingNativeDllReportsUnsupportedWhileOtherLoadErrorsStayUnavailable() {
+    const Request probeRequest = GetBoolean{BooleanProperty::FilterEnabled, Session::Current};
+    for (const DWORD absentCode : {DWORD{ERROR_MOD_NOT_FOUND}, DWORD{ERROR_FILE_NOT_FOUND}, DWORD{ERROR_PATH_NOT_FOUND}}) {
+      NativeUwfBindings bindings;
+      bindings.unavailableReason = "uwfcfgmgmt.dll is not installed";
+      bindings.unavailableCode = static_cast<std::int64_t>(absentCode);
+      const NativeUwfBackend backend(std::move(bindings));
+      QCOMPARE(backend.probe(probeRequest).support, Support::Unsupported);
+      const auto response = backend.execute(probeRequest);
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::Unsupported);
+    }
+    NativeUwfBindings blocked;
+    blocked.unavailableReason = "uwfcfgmgmt.dll load denied";
+    blocked.unavailableCode = static_cast<std::int64_t>(ERROR_ACCESS_DENIED);
+    const NativeUwfBackend unavailableBackend(std::move(blocked));
+    QCOMPARE(unavailableBackend.probe(probeRequest).support, Support::Unavailable);
+    const auto response = unavailableBackend.execute(probeRequest);
+    QVERIFY(response.failure.has_value());
+    QCOMPARE(response.failure->kind, ErrorKind::Unavailable);
+  }
+  void guidOnlyCommitFileDeletionReturnsUnsupportedForWmiFallback() {
+    // 1. Pre-dispatch check: when published Current facts show a drive-letterless volume,
+    // Native CommitFileDeletion returns Unsupported with Effect::None without dispatching.
+    {
+      Symbols symbols;
+      symbols.add("UwfCfgCommitFileDeletion", commitNativeFile);
+      symbols.add("UwfCfgGetDriveLetter", getDriveLetter);
+      const NativeUwfBackend backend(symbols.bindings());
+      UwfStateFacts facts;
+      facts.current.volumes.emplace()[normalizeVolumeId(guid)].driveLetter = std::string{};
+      const auto response = backend.execute(CommitFileDeletion{wrappedGuid, "\\data.bin"}, Context{{}, &facts});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::Unsupported);
+      QCOMPARE(response.effect, Effect::None);
+      QCOMPARE(symbols.state.calls, 0);
+      QCOMPARE(symbols.state.fileCommits, 0);
+    }
+    // 2. Post-dispatch disambiguation: when Current facts are unknown and native
+    // file deletion returns ERROR_FILE_NOT_FOUND, checking volume existence and
+    // configured drive letter confirms an existing Current volume with an empty
+    // drive letter and maps to Unsupported with Effect::None so FallbackUwf can
+    // fall back to WMI.
+    {
+      Symbols symbols;
+      symbols.arrays();
+      symbols.state.writeStatus = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+      symbols.state.volumeExistsStatus = S_OK;
+      symbols.state.driveLetter = L"";
+      symbols.add("UwfCfgCommitFileDeletion", commitNativeFile);
+      symbols.add("UwfCfgDoesVolumeExist", doesVolumeExist);
+      const NativeUwfBackend backend(symbols.bindings());
+      const auto response = backend.execute(CommitFileDeletion{wrappedGuid, "\\data.bin"});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::Unsupported);
+      QCOMPARE(response.effect, Effect::None);
+      QCOMPARE(symbols.state.fileCommits, 1);
+      QCOMPARE(symbols.state.driveReleases, 1);
+      QVERIFY(symbols.state.releaseMatched);
+    }
+    // 3. When volume existence checks report the Current volume is genuinely absent,
+    // ERROR_FILE_NOT_FOUND remains ErrorKind::NotFound (must not misclassify as Unsupported).
+    {
+      Symbols symbols;
+      symbols.arrays();
+      symbols.state.writeStatus = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+      symbols.state.volumeExistsStatus = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+      symbols.state.driveLetter = L"";
+      symbols.add("UwfCfgCommitFileDeletion", commitNativeFile);
+      symbols.add("UwfCfgDoesVolumeExist", doesVolumeExist);
+      const NativeUwfBackend backend(symbols.bindings());
+      const auto response = backend.execute(CommitFileDeletion{wrappedGuid, "\\data.bin"});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::NotFound);
+      QCOMPARE(response.effect, Effect::Uncertain);
+      QCOMPARE(symbols.state.fileCommits, 1);
+      QCOMPARE(symbols.state.driveReleases, 0);
+    }
+  }
+
+  void getVolumeDistinguishesWholeVolumeAbsenceFromMissingPropertyLeaf() {
+    // 1. Confirmed absence from UwfCfgDoesVolumeExist stops before property reads and returns NotFound.
+    {
+      Symbols symbols;
+      symbols.arrays();
+      symbols.state.volumeExistsStatus = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+      const NativeUwfBackend backend(symbols.bindings());
+      const auto response = backend.execute(GetVolume{wrappedGuid, Session::Current});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::NotFound);
+      QCOMPARE(response.effect, Effect::None);
+      QCOMPARE(symbols.state.calls, 1);
+      QCOMPARE(symbols.state.driveReleases, 0);
+    }
+    // 2. Unexpected success status (S_FALSE) from UwfCfgDoesVolumeExist is rejected as Protocol.
+    {
+      Symbols symbols;
+      symbols.arrays();
+      symbols.state.volumeExistsStatus = S_FALSE;
+      const NativeUwfBackend backend(symbols.bindings());
+      const auto response = backend.execute(GetVolume{wrappedGuid, Session::Current});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::Protocol);
+      QCOMPARE(symbols.state.calls, 1);
+    }
+    // 3. When UwfCfgDoesVolumeExist returns S_OK, a missing Protected or BindByDriveLetter leaf
+    //    must return Protocol (never NotFound) so callers never cache whole-volume absence.
+    for (const bool missingProtected : {true, false}) {
+      Symbols symbols;
+      symbols.arrays();
+      symbols.state.volumeExistsStatus = S_OK;
+      if (missingProtected) {
+        symbols.state.protectedStatus = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+      } else {
+        symbols.state.driveStatus = S_OK;
+        symbols.state.protectedStatus = S_OK;
+        symbols.state.status = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+      }
+      const NativeUwfBackend backend(symbols.bindings());
+      const auto response = backend.execute(GetVolume{wrappedGuid, Session::Current});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::Protocol);
+      QCOMPARE(response.effect, Effect::None);
+      QVERIFY(symbols.state.releaseMatched);
+    }
+    // 4. Existing GUID-only volume (missing DriveLetter with ERROR_FILE_NOT_FOUND) still succeeds.
+    {
+      Symbols symbols;
+      symbols.arrays();
+      symbols.state.volumeExistsStatus = S_OK;
+      symbols.state.driveStatus = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+      symbols.state.protectedVolume = true;
+      symbols.state.bindByDriveLetter = false;
+      const NativeUwfBackend backend(symbols.bindings());
+      const auto response = backend.execute(GetVolume{wrappedGuid, Session::Current});
+      QVERIFY(response.succeeded());
+      const auto& volume = std::get<Volume>(response.value);
+      QCOMPARE(volume.driveLetter, std::optional<std::string>{std::string{}});
+      QVERIFY(volume.protectedVolume);
+      QVERIFY(!volume.bindByDriveLetter);
+      QVERIFY(symbols.state.releaseMatched);
+    }
+  }
+  void guidOnlyCommitFileRejectsBeforeNativeDispatch() {
+    Symbols symbols;
+    symbols.add("UwfCfgCommitFile", commitNativeFile);
+    const NativeUwfBackend backend(symbols.bindings());
+    UwfStateFacts facts;
+    facts.current.volumes.emplace()[normalizeVolumeId(guid)].driveLetter = std::string{};
+    const auto response = backend.execute(CommitFile{wrappedGuid, "\\Data"}, {{}, &facts});
+    QVERIFY(response.failure.has_value());
+    QCOMPARE(response.failure->kind, ErrorKind::Unsupported);
+    QCOMPARE(response.effect, Effect::None);
+    QCOMPARE(symbols.state.calls, 0);
   }
 };
 QTEST_APPLESS_MAIN(NativeUwfBackendTests)

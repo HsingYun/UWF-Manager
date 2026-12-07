@@ -20,7 +20,7 @@ inline QModelIndex navigateRegistry(presentation::RegistryPickerViewModel& model
     QTest::qFail("Registry navigation did not finish", __FILE__, __LINE__);
     return {};
   }
-  return finished.constLast().constFirst().value<QModelIndex>();
+  return finished.constLast().constFirst().value<presentation::RegistryPickerViewModel::NavigationResult>().index;
 }
 inline bool loadRegistryChildren(presentation::RegistryPickerViewModel& model, const QModelIndex& parent) {
   QSignalSpy failed(&model, &presentation::RegistryPickerViewModel::childrenLoadFailed);

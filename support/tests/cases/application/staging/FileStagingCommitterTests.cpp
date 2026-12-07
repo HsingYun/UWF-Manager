@@ -15,13 +15,13 @@
 
 #include "application/commit/contracts/CommitTraversalSource.h"
 #include "application/operations/contracts/OperationError.h"
-#include "application/staging/execution/FileStagingCommandResult.h"
 #include "application/staging/execution/FileStagingTask.h"
 #include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
 #include "foundation/logging/Log.h"
 #include "infrastructure/windows/commit/WindowsCommitTraversalSource.h"
 #include "infrastructure/windows/filesystem/paths/VolumePaths.h"
 #include "simulation/app/MemoryFileStagingStore.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/FileStagingFixture.h"
 #include "support/app/FileTargetFixture.h"
@@ -35,7 +35,7 @@ using namespace uwf::test::application;
 class MemoryStagingSource final : public app::CommitTraversalSource {
  public:
   app::CommitTargetKind kind = app::CommitTargetKind::File;
-  QString skippedReason;
+  app::CommitSkip skip{};
   QString readError;
   QStringList children;
   std::function<std::optional<app::CommitNode>(const app::CommitNode&, int)> inspectResult;
@@ -51,7 +51,7 @@ class MemoryStagingSource final : public app::CommitTraversalSource {
     if (!present) return std::nullopt;
     auto node = target;
     node.kind = kind;
-    node.skippedReason = skippedReason;
+    node.skip = skip;
     return node;
   }
   bool exists(const app::CommitNode&) const override { return present; }
@@ -84,6 +84,30 @@ QStringList stagingFailureLogs() {
 class FileStagingCommitterTests final : public QObject {
   Q_OBJECT
  private slots:
+  void cancellationPreservesThePreviousProviderFailureEffect() {
+    UwfMaintenanceFixture fixture;
+    const auto first = QStringLiteral("C:\\first.bin");
+    const auto second = QStringLiteral("C:\\second.bin");
+    fixture.stageFile(first);
+    fixture.stageFile(second);
+    fixture.state->commitFailure = std::make_exception_ptr(
+        app::OperationError(std::make_error_code(std::errc::io_error), "Write completion unknown", app::WriteEffect::Uncertain));
+    app::FileStagingCommitter committer(fixture.repository(), std::make_shared<MemoryStagingSource>());
+    auto plan = committer.plan({{app::FileStagingKind::File, first}, {app::FileStagingKind::File, second}});
+    auto operation = committer.revalidate(plan);
+    (void)operation.advance();
+    std::stop_source stop;
+    stop.request_stop();
+    try {
+      (void)operation.advance(stop.get_token());
+      QFAIL("A canceled batch must not dispatch the second file");
+    } catch (const app::OperationError& error) {
+      QCOMPARE(error.code(), std::make_error_code(std::errc::operation_canceled));
+      QCOMPARE(error.writeEffect(), app::WriteEffect::Uncertain);
+    }
+    QCOMPARE(fixture.state->commits.size(), std::size_t{1});
+  }
+
   void mountedAliasesCommitOnePhysicalTargetOnce() {
     UwfMaintenanceFixture fixture;
     const auto direct = QStringLiteral("C:\\file.bin");
@@ -99,53 +123,6 @@ class FileStagingCommitterTests final : public QObject {
     QCOMPARE(fixture.state->commits.size(), std::size_t{1});
   }
 
-  void completedRequestsRetainTheActualCommitAccounting_data() {
-    QTest::addColumn<qulonglong>("discovered");
-    QTest::addColumn<qulonglong>("committed");
-    QTest::addColumn<qulonglong>("skipped");
-    QTest::addColumn<qulonglong>("skippedEntries");
-    QTest::addColumn<bool>("failed");
-    struct Accounting {
-      const char* name;
-      qulonglong discovered, committed, skipped, skippedEntries;
-    };
-    constexpr std::array cases{Accounting{"empty", 0, 0, 0, 0}, Accounting{"committed-file", 1, 1, 0, 0}, Accounting{"skipped-file", 1, 0, 1, 0},
-                               Accounting{"skipped-entry", 0, 0, 0, 1}, Accounting{"mixed", 5, 3, 2, 7}};
-    for (const auto& accounting : cases)
-      for (const bool failed : {false, true})
-        QTest::newRow(qUtf8Printable(QStringLiteral("%1/%2").arg(accounting.name, failed ? "with-failures" : "success")))
-            << accounting.discovered << accounting.committed << accounting.skipped << accounting.skippedEntries << failed;
-  }
-  void completedRequestsRetainTheActualCommitAccounting() {
-    QFETCH(qulonglong, discovered);
-    QFETCH(qulonglong, committed);
-    QFETCH(qulonglong, skipped);
-    QFETCH(qulonglong, skippedEntries);
-    QFETCH(bool, failed);
-    app::FileStagingCommitResult result{static_cast<std::size_t>(discovered),
-                                        static_cast<std::size_t>(committed),
-                                        static_cast<std::size_t>(skipped),
-                                        static_cast<std::size_t>(skippedEntries),
-                                        {},
-                                        app::WriteEffect::None};
-    if (failed) {
-      // Entry failures need not have contributed a discovered file. Preserve
-      // their separate accounting instead of inventing a failed-file total.
-      result.failures.append({QStringLiteral("relative.txt"), app::FileStagingCommitFailureKind::InvalidPath, {}});
-      result.failures.append({QStringLiteral("C:\\unread-folder"), app::FileStagingCommitFailureKind::DirectoryEnumerationFailed, {}});
-    }
-    const auto detail = QStringLiteral("retained operation diagnostics");
-    const auto summary = app::toFileStagingCommandResult(result, detail);
-    QVERIFY(summary.completed());
-    QCOMPARE(summary.outcome, failed ? app::FileStagingCommandOutcome::CompletedWithFailures : app::FileStagingCommandOutcome::Succeeded);
-    QCOMPARE(summary.discoveredFiles, static_cast<std::size_t>(discovered));
-    QCOMPARE(summary.committedFiles, static_cast<std::size_t>(committed));
-    QCOMPARE(summary.skippedFiles, static_cast<std::size_t>(skipped));
-    QCOMPARE(summary.skippedEntries, static_cast<std::size_t>(skippedEntries));
-    QCOMPARE(summary.failedTargets, failed ? std::size_t{2} : std::size_t{0});
-    QCOMPARE(summary.detail, failed ? detail : QString{});
-  }
-
   void allSkippedPlansRetainTheirResolvedIdentityUntilBeginCommit() {
     for (const bool protectedTarget : {false, true}) {
       UwfMaintenanceFixture fixture;
@@ -153,12 +130,12 @@ class FileStagingCommitterTests final : public QObject {
       if (protectedTarget) fixture.state->exclusions = {QStringLiteral("\\skipped.bin")};
       const auto source = std::make_shared<MemoryStagingSource>();
       app::FileStagingCommitter committer(fixture.repository(), source);
-      auto plan = committer.prepare(app::FileStagingCommitter::scan(committer.prepareScan({{app::FileStagingKind::File, QStringLiteral("C:\\skipped.bin")}})));
+      auto plan = committer.plan({{app::FileStagingKind::File, QStringLiteral("C:\\skipped.bin")}});
       QCOMPARE(plan.fileCount(), std::size_t{0});
       QCOMPARE(fixture.state->volumeReads, protectedTarget ? 1 : 0);
       source->volumeIdentity = otherFixtureVolumeId;
       try {
-        (void)committer.beginCommit(std::move(plan));
+        (void)committer.revalidate(plan);
         QFAIL("An all-skipped result cannot certify a path rebound to another volume");
       } catch (const app::OperationError& error) {
         QCOMPARE(error.failureKind(), app::OperationFailureKind::Conflict);
@@ -174,7 +151,8 @@ class FileStagingCommitterTests final : public QObject {
     fixture.stageFile(path);
     const auto source = std::make_shared<MemoryStagingSource>();
     app::FileStagingCommitter committer(fixture.repository(), source);
-    auto operation = committer.beginCommit(committer.prepare(app::FileStagingCommitter::scan(committer.prepareScan({{app::FileStagingKind::File, path}}))));
+    auto stagingPlan = committer.plan({{app::FileStagingKind::File, path}});
+    auto operation = committer.revalidate(stagingPlan);
     source->volumeIdentity = otherFixtureVolumeId;
     (void)operation.advance();
     const auto& result = operation.result();
@@ -226,6 +204,11 @@ class FileStagingCommitterTests final : public QObject {
   void batchPrerequisiteFailuresPropagateWithoutTargetResults();
   void skippedTargetsNeverInvokeCommit();
   void aTargetRemovedAfterTraversalIsNotRecreated();
+  void nestedReparsePointRecordsFailureAndExcludedChildrenDoNotInflatePausedEntries();
+  void revalidateRecordsUnmountPerTargetAndRethrowsRebindConflict();
+  void rawProviderLiteralPrefixDoesNotSkipOverlayCommit();
+  void revalidateDropsUnboundEmptyDirectoryAndFilesWithoutOutOfRange();
+  void unsupportedOverlayFlagsDoesNotSkipExcludedStagedFiles();
 };
 
 void FileStagingCommitterTests::storedPatternsDoNotInventSuccessfulStaging_data() {
@@ -241,12 +224,13 @@ void FileStagingCommitterTests::storedPatternsDoNotInventSuccessfulStaging() {
   constexpr auto volume = UwfMaintenanceFixture::volumeId;
   uwf::simulation::FakeUwfBackend::State initial;
   initial.current.filterEnabled = true;
-  initial.runtime.fileMaintenancePrefixes[volume] = "C:";
+  initial.runtime.host.fileMaintenancePrefixes[volume] = "C:";
   const std::string pattern = "\\Coverage" + std::string(static_cast<std::size_t>(tails), '\\');
   initial.current.volumes.emplace(volume, uwf::simulation::FakeUwfBackend::VolumeConfiguration{
                                               .volume = {volume, "C:", true, false, false}, .fileExclusions = {pattern}, .swapfileSize = 0});
   initial.next = initial.current;
   const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   backend->seedFile(volume, "\\Coverage\\Child.bin", "base");
   backend->writeFile(volume, "\\Coverage\\Child.bin", "changed");
   auto source = std::make_shared<MemoryStagingSource>();
@@ -258,8 +242,9 @@ void FileStagingCommitterTests::storedPatternsDoNotInventSuccessfulStaging() {
   if (directory) source->children = {QStringLiteral("C:\\Coverage\\Child.bin")};
   const QList<app::FileStagingEntry> entries{{directory ? app::FileStagingKind::Directory : app::FileStagingKind::File,
                                               directory ? QStringLiteral("C:\\Coverage") : QStringLiteral("C:\\Coverage\\Child.bin")}};
-  app::FileStagingCommitter committer(app::uwfMaintenanceRepository(backend), source);
-  auto operation = committer.beginCommit(committer.prepare(app::FileStagingCommitter::scan(committer.prepareScan(entries))));
+  app::FileStagingCommitter committer(app::uwfMaintenanceRepository(system), source);
+  auto stagingPlan = committer.plan(entries);
+  auto operation = committer.revalidate(stagingPlan);
   while (!operation.finished()) static_cast<void>(operation.advance());
   QCOMPARE(operation.result().committedFiles, tails == 2 ? std::size_t{1} : std::size_t{0});
   QCOMPARE(operation.result().failures.size(), tails == 1 ? 1 : 0);
@@ -280,7 +265,8 @@ void FileStagingCommitterTests::everyFailedTargetIsLoggedBeyondTheVisibleFailure
   for (const auto& entry : entries) fixture.stageFile(entry.path);
   auto source = std::make_shared<MemoryStagingSource>();
   app::FileStagingCommitter committer(fixture.repository(), source);
-  auto operation = committer.beginCommit(committer.prepare(app::FileStagingCommitter::scan(committer.prepareScan(entries))));
+  auto stagingPlan = committer.plan(entries);
+  auto operation = committer.revalidate(stagingPlan);
   QVERIFY(stagingFailureLogs().isEmpty());
   while (!operation.finished()) static_cast<void>(operation.advance());
   QCOMPARE(fixture.state->commits.size(), 100);
@@ -294,7 +280,6 @@ void FileStagingCommitterTests::everyFailedTargetIsLoggedBeyondTheVisibleFailure
   }
   const auto copied = operation.result();
   QCOMPARE(copied.failures.back().path, entries.back().path);
-  static_cast<void>(app::toFileStagingCommandResult(operation.result(), QStringLiteral("UI summary")));
   QCOMPARE(stagingFailureLogs(), logged);
 }
 
@@ -349,7 +334,7 @@ void FileStagingCommitterTests::failuresAreLoggedAtTheirOrigin() {
         if (!duringCommit || call > 1) {
           if (kind == Kind::PathInspectionFailed) throw std::runtime_error(diagnostic.toStdString());
           if (kind == Kind::FileTypeChanged) node.kind = app::CommitTargetKind::Folder;
-          if (kind == Kind::ReparsePoint) node.skippedReason = QStringLiteral("reparse point");
+          if (kind == Kind::ReparsePoint) node.skip = {app::CommitSkipReason::ReparsePoint, {}};
         }
         return node;
       };
@@ -388,7 +373,8 @@ void FileStagingCommitterTests::failuresAreLoggedAtTheirOrigin() {
       break;
   }
   app::FileStagingCommitter committer(fixture.repository(), source);
-  auto operation = committer.beginCommit(committer.prepare(app::FileStagingCommitter::scan(committer.prepareScan({entry}))));
+  auto stagingPlan = committer.plan({entry});
+  auto operation = committer.revalidate(stagingPlan);
   executing = true;
   while (!operation.finished()) (void)operation.advance();
   const auto result = operation.result();
@@ -452,8 +438,8 @@ void FileStagingCommitterTests::skippedTargetsNeverInvokeCommit() {
   UwfMaintenanceFixture fixture;
   auto files = std::make_shared<MemoryStagingSource>();
   app::FileStagingCommitter committer(fixture.repository(), files);
-  auto operation = committer.beginCommit(
-      committer.prepare(app::FileStagingCommitter::scan(committer.prepareScan({{app::FileStagingKind::File, QStringLiteral("C:\\Data\\disappeared.bin")}}))));
+  auto stagingPlan = committer.plan({{app::FileStagingKind::File, QStringLiteral("C:\\Data\\disappeared.bin")}});
+  auto operation = committer.revalidate(stagingPlan);
   files->present = false;
   fixture.state->commitFailure = std::make_exception_ptr(std::runtime_error("a skipped target must not submit a commit"));
   static_cast<void>(operation.advance());
@@ -530,11 +516,8 @@ void FileStagingCommitterTests::fileStagingCommitterOnlyWritesEligibleCurrentTar
   std::stop_source canceledScan;
   canceledScan.request_stop();
   app::FileStagingCommitter canceledCommitter(canceled.repository(), files);
-  auto canceledOperation = canceledCommitter.beginCommit(
-      canceledCommitter.prepare(app::FileStagingCommitter::scan(canceledCommitter.prepareScan(existing), canceledScan.get_token())));
-  QVERIFY(canceledOperation.finished());
-  QCOMPARE(canceledOperation.result().discoveredFiles, std::size_t{0});
-  QCOMPARE(canceled.state->volumeReads, 1);
+  QVERIFY_THROWS_EXCEPTION(app::OperationError, (void)canceledCommitter.plan(existing, canceledScan.get_token()));
+  QCOMPARE(canceled.state->volumeReads, 0);
   QVERIFY(canceled.state->commits.empty());
 
   UwfMaintenanceFixture absent;
@@ -583,10 +566,6 @@ void FileStagingCommitterTests::fileStagingCommitterOnlyWritesEligibleCurrentTar
   QCOMPARE(nestedResult.discoveredFiles, std::size_t{1});
   QVERIFY(nestedResult.succeeded());
   QVERIFY(nested.state->commits.empty());
-  const auto commandResult = app::toFileStagingCommandResult(nestedResult, {});
-  QCOMPARE(commandResult.outcome, app::FileStagingCommandOutcome::Succeeded);
-  QCOMPARE(commandResult.discoveredFiles, std::size_t{1});
-  QCOMPARE(commandResult.skippedFiles, std::size_t{1});
 
   UwfMaintenanceFixture exclusionFailure;
   (void)exclusionFailure.useFileSystemTarget(*files, existingPath);
@@ -600,7 +579,8 @@ void FileStagingCommitterTests::fileStagingCommitterOnlyWritesEligibleCurrentTar
   detached.stageFile(existingPath, "state");
   auto operation = [&] {
     app::FileStagingCommitter temporary(detached.repository(), files);
-    return temporary.beginCommit(temporary.prepare(app::FileStagingCommitter::scan(temporary.prepareScan(existing))));
+    auto stagingPlan = temporary.plan(existing);
+    return temporary.revalidate(stagingPlan);
   }();
   QCOMPARE(operation.totalFiles(), std::size_t{1});
   QCOMPARE(operation.advance(), existingPath);
@@ -619,10 +599,13 @@ void FileStagingCommitterTests::fileStagingCommitterOnlyWritesEligibleCurrentTar
 
 void FileStagingCommitterTests::fileStagingTaskRejectsUnavailableCapabilityWithoutRepositoryCalls() {
   UwfMaintenanceFixture fixture;
+  fixture.state->uwfCapability = uwf::app::UwfCapability::Unavailable;
   uwf::simulation::application::MemoryFileStagingStore staging;
   staging.entries = {{app::FileStagingKind::File, QStringLiteral("C:\\State\\one.bin")}, {app::FileStagingKind::Directory, QStringLiteral("D:\\State")}};
 
-  app::FileStagingTask task(fixture.repository(), staging.load(), uwf::app::UwfCapability::Unavailable, uwf::windows::systemCommitTraversalSource());
+  const auto repository = fixture.repository();
+  fixture.backend->clearTrace();
+  app::FileStagingTask task(repository, staging.load(), uwf::windows::systemCommitTraversalSource());
   QVERIFY_THROWS_EXCEPTION(std::runtime_error, static_cast<void>(task.pollPreparation()));
   QVERIFY(task.failed());
   QVERIFY(!task.finished());
@@ -642,6 +625,365 @@ void FileStagingCommitterTests::aTargetRemovedAfterTraversalIsNotRecreated() {
   QCOMPARE(result.failures.front().kind, app::FileStagingCommitFailureKind::ProviderFailure);
   QVERIFY(!fixture.backend->visibleFile(UwfMaintenanceFixture::volumeId, "\\Data\\removed.bin"));
   QVERIFY(!fixture.backend->readFile(UwfMaintenanceFixture::volumeId, "\\Data\\removed.bin"));
+}
+
+void FileStagingCommitterTests::nestedReparsePointRecordsFailureAndExcludedChildrenDoNotInflatePausedEntries() {
+  UwfMaintenanceFixture fixture;
+  fixture.stageFile(QStringLiteral("C:\\Dir\\real.bin"));
+  auto source = std::make_shared<MemoryStagingSource>();
+  source->children = {QStringLiteral("C:\\Dir\\link"), QStringLiteral("C:\\Dir\\real.bin")};
+  source->inspectResult = [](const app::CommitNode& target, int) -> std::optional<app::CommitNode> {
+    auto node = target;
+    node.kind = target.path == QStringLiteral("C:\\Dir") ? app::CommitTargetKind::Folder : app::CommitTargetKind::File;
+    if (target.path.endsWith(QStringLiteral("\\link"))) node.skip = {app::CommitSkipReason::ReparsePoint, {}};
+    return node;
+  };
+  app::FileStagingCommitter committer(fixture.repository(), source);
+  const auto result = completeFileStaging(committer, {{app::FileStagingKind::Directory, QStringLiteral("C:\\Dir")}});
+  QCOMPARE(result.committedFiles, std::size_t{1});
+  QCOMPARE(result.failures.size(), qsizetype{1});
+  QCOMPARE(result.failures.front().kind, app::FileStagingCommitFailureKind::ReparsePoint);
+  QCOMPARE(result.failures.front().path, QStringLiteral("C:\\Dir\\link"));
+
+  UwfMaintenanceFixture pausedFixture;
+  pausedFixture.state->exclusions = {QStringLiteral("\\Dir\\excluded.bin")};
+  pausedFixture.stageFile(QStringLiteral("C:\\Dir\\real.bin"));
+  const auto repo = pausedFixture.repository();
+  auto pausedSource = std::make_shared<MemoryStagingSource>();
+  pausedSource->children = {QStringLiteral("C:\\Dir\\excluded.bin"), QStringLiteral("C:\\Dir\\real.bin")};
+  pausedSource->inspectResult = [](const app::CommitNode& target, int) -> std::optional<app::CommitNode> {
+    auto node = target;
+    node.kind = target.path == QStringLiteral("C:\\Dir") ? app::CommitTargetKind::Folder : app::CommitTargetKind::File;
+    return node;
+  };
+  app::FileStagingCommitter pausedCommitter(repo, pausedSource);
+  auto stagingPlan = pausedCommitter.plan({{app::FileStagingKind::Directory, QStringLiteral("C:\\Dir")}});
+  auto state = pausedFixture.backend->snapshot();
+  state.current.overlayFlags = compat::flags::readOnlyMedia;
+  pausedFixture.seed(std::move(state));
+  const auto operation = pausedCommitter.revalidate(stagingPlan);
+  QVERIFY(operation.finished());
+  QCOMPARE(operation.result().pausedEntries, std::size_t{1});
+  QCOMPARE(operation.result().pausedFiles, std::size_t{1});
+  QCOMPARE(operation.result().skippedFiles, std::size_t{1});
+  QVERIFY(operation.result().failures.isEmpty());
+}
+
+void FileStagingCommitterTests::revalidateRecordsUnmountPerTargetAndRethrowsRebindConflict() {
+  // B5 regression:
+  // 1. Secondary volume unmounted (non-Conflict exception) between plan() and
+  //    revalidate() records VolumeResolutionFailed for that target while remaining
+  //    valid volume files still commit.
+  const QString cPath = QStringLiteral("C:\\one.bin");
+  const QString dPath = QStringLiteral("D:\\two.bin");
+  const auto makeTwoVolumeFixture = [&] {
+    UwfMaintenanceFixture fixture;
+    auto state = fixture.backend->snapshot();
+    state.current.volumes.emplace(
+        otherFixtureVolumeId,
+        uwf::simulation::FakeUwfBackend::VolumeConfiguration{{otherFixtureVolumeId, "D:", true, false, false}, {}, 0});
+    state.next = state.current;
+    state.runtime.host.fileMaintenancePrefixes[otherFixtureVolumeId] = "D:";
+    fixture.seed(std::move(state));
+    fixture.backend->seedFile(fixtureVolumeId, "\\one.bin", "base-c");
+    fixture.backend->writeFile(fixtureVolumeId, "\\one.bin", "dirty-c");
+    fixture.backend->seedFile(otherFixtureVolumeId, "\\two.bin", "base-d");
+    fixture.backend->writeFile(otherFixtureVolumeId, "\\two.bin", "dirty-d");
+    return fixture;
+  };
+  {
+    auto fixture = makeTwoVolumeFixture();
+    bool unmountD = false;
+    auto source = std::make_shared<MemoryStagingSource>();
+    source->targetResolver = [&](const QString& path) {
+      if (path.startsWith(QStringLiteral("D:"), Qt::CaseInsensitive)) {
+        if (unmountD) throw std::runtime_error("Volume D: unmounted");
+        return memoryFileTarget(path, otherFixtureVolumeId);
+      }
+      return memoryFileTarget(path, fixtureVolumeId);
+    };
+    app::FileStagingCommitter committer(fixture.repository(), source);
+    auto plan = committer.plan({{app::FileStagingKind::File, cPath}, {app::FileStagingKind::File, dPath}});
+    unmountD = true;
+    auto operation = committer.revalidate(plan);
+    while (!operation.finished()) static_cast<void>(operation.advance());
+    const auto result = operation.result();
+    QCOMPARE(result.committedFiles, std::size_t{1});
+    QCOMPARE(result.failures.size(), qsizetype{1});
+    QCOMPARE(result.failures.front().path, dPath);
+    QCOMPARE(result.failures.front().kind, app::FileStagingCommitFailureKind::VolumeResolutionFailed);
+    QCOMPARE(fixture.state->commits, std::vector<std::string>{"\\one.bin"});
+  }
+  // 2. Volume rebind (OperationFailureKind::Conflict) during revalidate() must still
+  //    rethrow Conflict instead of degrading into a per-item failure.
+  {
+    auto fixture = makeTwoVolumeFixture();
+    bool rebindD = false;
+    auto source = std::make_shared<MemoryStagingSource>();
+    source->targetResolver = [&](const QString& path) {
+      if (path.startsWith(QStringLiteral("D:"), Qt::CaseInsensitive))
+        return memoryFileTarget(path, rebindD ? fixtureVolumeId : otherFixtureVolumeId);
+      return memoryFileTarget(path, fixtureVolumeId);
+    };
+    app::FileStagingCommitter committer(fixture.repository(), source);
+    auto plan = committer.plan({{app::FileStagingKind::File, cPath}, {app::FileStagingKind::File, dPath}});
+    rebindD = true;
+    try {
+      static_cast<void>(committer.revalidate(plan));
+      QFAIL("Volume rebind Conflict must propagate out of revalidate()");
+    } catch (const app::OperationError& error) {
+      QCOMPARE(error.failureKind(), app::OperationFailureKind::Conflict);
+    }
+    QVERIFY(fixture.state->commits.empty());
+  }
+}
+
+void FileStagingCommitterTests::rawProviderLiteralPrefixDoesNotSkipOverlayCommit() {
+  // A literal drive-prefixed entry ("D:\\Data" or "C:\\Data") in C:'s raw
+  // provider file exclusions does not match C:'s "\\Data\\file.txt" in the
+  // UWF driver or management precheck, so staging must commit it while still
+  // skipping a genuine volume-relative "\\Excluded" pattern.
+  constexpr auto volume = UwfMaintenanceFixture::volumeId;
+  uwf::simulation::FakeUwfBackend::State initial;
+  initial.current.filterEnabled = true;
+  initial.runtime.host.fileMaintenancePrefixes[volume] = "C:";
+  initial.current.volumes.emplace(
+      volume, uwf::simulation::FakeUwfBackend::VolumeConfiguration{
+                  .volume = {volume, "C:", true, false, false}, .fileExclusions = {"D:\\Data", "C:\\Data", "\\Excluded"}, .swapfileSize = 0});
+  initial.next = initial.current;
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  backend->seedFile(volume, "\\Data\\file.txt", "base");
+  backend->writeFile(volume, "\\Data\\file.txt", "changed");
+  backend->seedFile(volume, "\\Excluded\\skip.txt", "base");
+  backend->writeFile(volume, "\\Excluded\\skip.txt", "excluded-write");
+
+  auto source = std::make_shared<MemoryStagingSource>();
+  source->inspectResult = [](const app::CommitNode& target, int) {
+    auto observed = target;
+    observed.kind = target.path.endsWith(QStringLiteral(".txt")) ? app::CommitTargetKind::File : app::CommitTargetKind::Folder;
+    return std::optional{observed};
+  };
+  app::FileStagingCommitter committer(app::uwfMaintenanceRepository(system), source);
+  const auto result = completeFileStaging(
+      committer,
+      {{app::FileStagingKind::File, QStringLiteral("C:\\Data\\file.txt")}, {app::FileStagingKind::File, QStringLiteral("C:\\Excluded\\skip.txt")}});
+  QVERIFY(result.succeeded());
+  QCOMPARE(result.committedFiles, std::size_t{1});
+  QCOMPARE(result.skippedEntries, std::size_t{1});
+  QVERIFY(result.failures.isEmpty());
+  backend->simulateRestart();
+  QCOMPARE(backend->visibleFile(volume, "\\Data\\file.txt"), std::optional<std::string>{"changed"});
+}
+
+void FileStagingCommitterTests::revalidateDropsUnboundEmptyDirectoryAndFilesWithoutOutOfRange() {
+  const auto makeTwoProtectedVolumes = [] {
+    uwf::simulation::FakeUwfBackend::State initial;
+    initial.current.filterEnabled = true;
+    initial.runtime.host.fileMaintenancePrefixes[fixtureVolumeId] = "C:";
+    initial.runtime.host.fileMaintenancePrefixes[otherFixtureVolumeId] = "D:";
+    initial.current.volumes.emplace(
+        fixtureVolumeId,
+        uwf::simulation::FakeUwfBackend::VolumeConfiguration{.volume = {fixtureVolumeId, "C:", true, false, false}, .fileExclusions = {}, .swapfileSize = 0});
+    initial.current.volumes.emplace(
+        otherFixtureVolumeId, uwf::simulation::FakeUwfBackend::VolumeConfiguration{
+                                  .volume = {otherFixtureVolumeId, "D:", true, false, false}, .fileExclusions = {"\\Dir\\skip.bin"}, .swapfileSize = 0});
+    initial.next = initial.current;
+    const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    return std::pair{backend, system};
+  };
+
+  // 1. Empty staged directory on a protected volume that unmounts before revalidate().
+  {
+    const auto [backend, system] = makeTwoProtectedVolumes();
+    bool unmountD = false;
+    auto source = std::make_shared<MemoryStagingSource>();
+    source->kind = app::CommitTargetKind::Folder;
+    source->targetResolver = [&](const QString& path) {
+      if (path.startsWith(QStringLiteral("D:"), Qt::CaseInsensitive)) {
+        if (unmountD) throw std::runtime_error("Volume D: unmounted");
+        return memoryFileTarget(path, otherFixtureVolumeId);
+      }
+      return memoryFileTarget(path, fixtureVolumeId);
+    };
+    app::FileStagingCommitter committer(app::uwfMaintenanceRepository(system), source);
+    auto plan = committer.plan({{app::FileStagingKind::Directory, QStringLiteral("D:\\EmptyDir")}});
+    QCOMPARE(plan.fileCount(), std::size_t{0});
+    unmountD = true;
+    auto operation = committer.revalidate(plan);
+    QVERIFY(operation.finished());
+    QCOMPARE(operation.result().failures.size(), qsizetype{1});
+    QCOMPARE(operation.result().failures.front().path, QStringLiteral("D:\\EmptyDir"));
+    QCOMPARE(operation.result().failures.front().kind, app::FileStagingCommitFailureKind::VolumeResolutionFailed);
+    QVERIFY(backend->trace().empty() || std::ranges::none_of(backend->trace(), [](const auto& entry) { return compat::isWrite(entry.request); }));
+  }
+
+  // 2. Mixed C: file + D: directory (with normal & excluded files) when D: unmounts.
+  {
+    const auto [backend, system] = makeTwoProtectedVolumes();
+    backend->seedFile(fixtureVolumeId, "\\keep.bin", "base-c");
+    backend->writeFile(fixtureVolumeId, "\\keep.bin", "dirty-c");
+    backend->seedFile(otherFixtureVolumeId, "\\Dir\\dirty.bin", "base-d");
+    backend->writeFile(otherFixtureVolumeId, "\\Dir\\dirty.bin", "dirty-d");
+    bool unmountD = false;
+    auto source = std::make_shared<MemoryStagingSource>();
+    source->children = {QStringLiteral("D:\\Dir\\dirty.bin"), QStringLiteral("D:\\Dir\\skip.bin")};
+    source->inspectResult = [](const app::CommitNode& target, int) {
+      auto observed = target;
+      observed.kind = target.path.endsWith(QStringLiteral(".bin")) ? app::CommitTargetKind::File : app::CommitTargetKind::Folder;
+      return std::optional{observed};
+    };
+    source->targetResolver = [&](const QString& path) {
+      if (path.startsWith(QStringLiteral("D:"), Qt::CaseInsensitive)) {
+        if (unmountD) throw std::runtime_error("Volume D: unmounted");
+        return memoryFileTarget(path, otherFixtureVolumeId);
+      }
+      return memoryFileTarget(path, fixtureVolumeId);
+    };
+    app::FileStagingCommitter committer(app::uwfMaintenanceRepository(system), source);
+    auto plan = committer.plan(
+        {{app::FileStagingKind::File, QStringLiteral("C:\\keep.bin")}, {app::FileStagingKind::Directory, QStringLiteral("D:\\Dir")}});
+    QCOMPARE(plan.fileCount(), std::size_t{2});
+    unmountD = true;
+    auto operation = committer.revalidate(plan);
+    while (!operation.finished()) static_cast<void>(operation.advance());
+    const auto& result = operation.result();
+    QCOMPARE(result.committedFiles, std::size_t{1});
+    QCOMPARE(result.failures.size(), qsizetype{1});
+    QCOMPARE(result.failures.front().path, QStringLiteral("D:\\Dir"));
+    QCOMPARE(result.failures.front().kind, app::FileStagingCommitFailureKind::VolumeResolutionFailed);
+    backend->simulateRestart();
+    QCOMPARE(backend->visibleFile(fixtureVolumeId, "\\keep.bin"), std::optional<std::string>{"dirty-c"});
+  }
+
+  // 3. Excluded children reuse their parent's volume binding without extra resolveFileTarget() calls during revalidate().
+  {
+    uwf::simulation::FakeUwfBackend::State initial;
+    initial.current.filterEnabled = true;
+    initial.runtime.host.fileMaintenancePrefixes[fixtureVolumeId] = "C:";
+    initial.current.volumes.emplace(
+        fixtureVolumeId, uwf::simulation::FakeUwfBackend::VolumeConfiguration{
+                             .volume = {fixtureVolumeId, "C:", true, false, false}, .fileExclusions = {"\\Dir\\Skip"}, .swapfileSize = 0});
+    initial.next = initial.current;
+    const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->seedFile(fixtureVolumeId, "\\Dir\\keep.bin", "base");
+    backend->writeFile(fixtureVolumeId, "\\Dir\\keep.bin", "dirty");
+    int resolveCalls = 0;
+    auto source = std::make_shared<MemoryStagingSource>();
+    source->children = {QStringLiteral("C:\\Dir\\keep.bin"), QStringLiteral("C:\\Dir\\Skip\\one.bin"), QStringLiteral("C:\\Dir\\Skip\\two.bin")};
+    source->inspectResult = [](const app::CommitNode& target, int) {
+      auto observed = target;
+      observed.kind = target.path.endsWith(QStringLiteral(".bin")) ? app::CommitTargetKind::File : app::CommitTargetKind::Folder;
+      return std::optional{observed};
+    };
+    source->targetResolver = [&](const QString& path) {
+      ++resolveCalls;
+      return memoryFileTarget(path, fixtureVolumeId);
+    };
+    app::FileStagingCommitter committer(app::uwfMaintenanceRepository(system), source);
+    auto plan = committer.plan({{app::FileStagingKind::Directory, QStringLiteral("C:\\Dir")}});
+    QCOMPARE(plan.fileCount(), std::size_t{1});
+    const int callsBeforeRevalidate = resolveCalls;
+    auto operation = committer.revalidate(plan);
+    // Only the single top-level directory C:\Dir is rebound; excluded children are not re-resolved.
+    QCOMPARE(resolveCalls - callsBeforeRevalidate, 1);
+    while (!operation.finished()) static_cast<void>(operation.advance());
+    QVERIFY(operation.result().succeeded());
+    QCOMPARE(operation.result().committedFiles, std::size_t{1});
+    QCOMPARE(operation.result().skippedFiles, std::size_t{2});
+  }
+
+  // 4. Unnormalized staged file path ("C:/Temp/fail.bin") that fails binding during revalidate()
+  //    must be dropped from m_files even when another file on the same volume succeeds.
+  {
+    const auto [backend, system] = makeTwoProtectedVolumes();
+    backend->seedFile(fixtureVolumeId, "\\Temp\\fail.bin", "base-fail");
+    backend->writeFile(fixtureVolumeId, "\\Temp\\fail.bin", "dirty-fail");
+    backend->seedFile(fixtureVolumeId, "\\Temp\\ok.bin", "base-ok");
+    backend->writeFile(fixtureVolumeId, "\\Temp\\ok.bin", "dirty-ok");
+    bool failSlashPath = false;
+    auto source = std::make_shared<MemoryStagingSource>();
+    source->targetResolver = [&](const QString& path) {
+      if (failSlashPath && path.contains(QStringLiteral("fail.bin"), Qt::CaseInsensitive)) throw std::runtime_error("Target mount unavailable");
+      return memoryFileTarget(path, fixtureVolumeId);
+    };
+    app::FileStagingCommitter committer(app::uwfMaintenanceRepository(system), source);
+    auto plan = committer.plan(
+        {{app::FileStagingKind::File, QStringLiteral("C:/Temp/fail.bin")}, {app::FileStagingKind::File, QStringLiteral("C:\\Temp\\ok.bin")}});
+    QCOMPARE(plan.fileCount(), std::size_t{2});
+    failSlashPath = true;
+    auto operation = committer.revalidate(plan);
+    QCOMPARE(operation.totalFiles(), std::size_t{1});
+    while (!operation.finished()) static_cast<void>(operation.advance());
+    const auto& result = operation.result();
+    QCOMPARE(result.committedFiles, std::size_t{1});
+    QCOMPARE(result.failures.size(), qsizetype{1});
+    QCOMPARE(result.failures.front().kind, app::FileStagingCommitFailureKind::VolumeResolutionFailed);
+    QCOMPARE(result.failures.front().path, QStringLiteral("C:/Temp/fail.bin"));
+    backend->simulateRestart();
+    QCOMPARE(backend->visibleFile(fixtureVolumeId, "\\Temp\\ok.bin"), std::optional<std::string>{"dirty-ok"});
+    QCOMPARE(backend->visibleFile(fixtureVolumeId, "\\Temp\\fail.bin"), std::optional<std::string>{"base-fail"});
+  }
+}
+
+void FileStagingCommitterTests::unsupportedOverlayFlagsDoesNotSkipExcludedStagedFiles() {
+  uwf::simulation::FakeUwfBackend::State initial;
+  initial.current.filterEnabled = true;
+  initial.runtime.host.fileMaintenancePrefixes[fixtureVolumeId] = "C:";
+  initial.current.volumes.emplace(
+      fixtureVolumeId, uwf::simulation::FakeUwfBackend::VolumeConfiguration{
+                           .volume = {fixtureVolumeId, "C:", true, false, false}, .fileExclusions = {"\\Excluded", "\\Dir\\Skip"}, .swapfileSize = 0});
+  initial.next = initial.current;
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  auto published = system->state();
+  published.current.overlayFlags = compat::ObservedBitFacts::unsupported();
+  published.runtime.horm = false;
+  published.runtime.romDisposition = compat::BitFacts::known(0);
+  published.runtime.fullCommit.reset();
+  system->updateState(std::move(published));
+
+  backend->seedFile(fixtureVolumeId, "\\Excluded\\top.bin", "base-top");
+  backend->writeFile(fixtureVolumeId, "\\Excluded\\top.bin", "dirty-top");
+  backend->seedFile(fixtureVolumeId, "\\Dir\\keep.bin", "base-keep");
+  backend->writeFile(fixtureVolumeId, "\\Dir\\keep.bin", "dirty-keep");
+  backend->seedFile(fixtureVolumeId, "\\Dir\\Skip\\nested.bin", "base-nested");
+  backend->writeFile(fixtureVolumeId, "\\Dir\\Skip\\nested.bin", "dirty-nested");
+
+  auto source = std::make_shared<MemoryStagingSource>();
+  source->children = {QStringLiteral("C:\\Dir\\keep.bin"), QStringLiteral("C:\\Dir\\Skip\\nested.bin")};
+  source->inspectResult = [](const app::CommitNode& target, int) {
+    auto observed = target;
+    observed.kind = target.path.endsWith(QStringLiteral(".bin")) ? app::CommitTargetKind::File : app::CommitTargetKind::Folder;
+    return std::optional{observed};
+  };
+  source->targetResolver = [](const QString& path) { return memoryFileTarget(path, fixtureVolumeId); };
+
+  app::FileStagingCommitter committer(app::uwfMaintenanceRepository(system), source);
+  auto plan = committer.plan(
+      {{app::FileStagingKind::File, QStringLiteral("C:\\Excluded\\top.bin")}, {app::FileStagingKind::Directory, QStringLiteral("C:\\Dir")}});
+  // Only the unexcluded file is planned; both excluded items (top-level and nested) fail
+  // instead of being silently skipped as persistent.
+  QCOMPARE(plan.fileCount(), std::size_t{1});
+  auto operation = committer.revalidate(plan);
+  while (!operation.finished()) static_cast<void>(operation.advance());
+  const auto& result = operation.result();
+  QVERIFY(!result.succeeded());
+  QCOMPARE(result.committedFiles, std::size_t{1});
+  QCOMPARE(result.skippedFiles, std::size_t{0});
+  QCOMPARE(result.failures.size(), qsizetype{2});
+  QCOMPARE(result.failures[0].path, QStringLiteral("C:\\Excluded\\top.bin"));
+  QCOMPARE(result.failures[0].kind, app::FileStagingCommitFailureKind::ProviderFailure);
+  QVERIFY(result.failures[0].operation.has_value());
+  QCOMPARE(result.failures[0].operation->kind, app::OperationFailureKind::Unavailable);
+  QCOMPARE(result.failures[1].path, QStringLiteral("C:\\Dir\\Skip\\nested.bin"));
+  QCOMPARE(result.failures[1].kind, app::FileStagingCommitFailureKind::ProviderFailure);
+  QVERIFY(result.failures[1].operation.has_value());
+  QCOMPARE(result.failures[1].operation->kind, app::OperationFailureKind::Unavailable);
+  backend->simulateRestart();
+  QCOMPARE(backend->visibleFile(fixtureVolumeId, "\\Dir\\keep.bin"), std::optional<std::string>{"dirty-keep"});
 }
 }  // namespace
 

@@ -31,6 +31,7 @@
 #include <memory>
 #include <utility>
 
+#include "application/configuration/contracts/ConfigurationPlan.h"
 #include "cases/presentation/views/widgets/WidgetUiFixture.h"
 #include "domain/uwf/model/UwfModel.h"
 #include "presentation/appearance/ThemeManager.h"
@@ -131,7 +132,7 @@ void WidgetPaginationTests::largeApplyPlansRecycleRowsAndKeepCommandsAccessible(
   class Actions final : public app::ConfigurationActions {
    public:
     int writes = 0;
-    ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override {
+    ApplyOperation prepareApply(const app::ConfigurationPlan&) override {
       ++writes;
       return [] { return app::ConfigurationApplyResult{}; };
     }
@@ -141,7 +142,7 @@ void WidgetPaginationTests::largeApplyPlansRecycleRowsAndKeepCommandsAccessible(
   snapshot.next.volumes.push_back({"Volume{11111111-2222-3333-4444-555555555555}", "C:", false, core::VolumeBinding::DriveLetter, std::string("C:")});
   core::PendingChanges pending;
   for (int row = 0; row < 1000; ++row) pending.addFileExclusions["C:"].push_back("C:\\Data\\entry-" + std::to_string(row));
-  auto model = std::make_shared<presentation::ApplyPlanViewModel>(pending, snapshot, actions);
+  auto model = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(pending, snapshot), actions);
   QAbstractItemModelTester contract(model.get(), QAbstractItemModelTester::FailureReportingMode::QtTest);
   uwf::simulation::FileDialogStub files;
   ui::ApplyPlanDialog dialog(model, files);
@@ -629,7 +630,7 @@ void WidgetPaginationTests::hiddenTabPagesDoNotPushReportsOutsideTheViewport() {
   dialog.setWindowTitle(QStringLiteral("Diagnostic report"));
   auto* frame = new DialogLayout(&dialog, DialogContent::Scrollable, QSize(560, 400), QSize(400, 240));
   auto* tabs = new TabView(&dialog);
-  tabs->setMeasureCurrentPage(true);
+  tabs->setPageHeightMode(TabView::PageHeightMode::CurrentPage);
   auto* overview = new QWidget(tabs);
   overview->setMinimumHeight(900);
   tabs->addTab(overview, QStringLiteral("Overview"));

@@ -34,6 +34,7 @@
 #include "presentation/controls/feedback/BusyIndicator.h"
 #include "presentation/controls/feedback/Notice.h"
 #include "presentation/controls/inputs/SwitchButton.h"
+#include "presentation/controls/navigation/CommandMenu.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
 #include "presentation/design/theme/DesignSystem.h"
@@ -61,21 +62,22 @@ class Actions final : public app::OverlayMaintenanceActions {
   bool confirmCommit = true;
   std::atomic_bool holdObservation = false;
   Actions() {
-    state.filterEnabled = true;
-    state.overlayCommit = false;
-    state.hormEnabled = false;
-    state.currentOverlayType = state.nextOverlayType = 0;
-    state.maximumOverlaySize = 4096;
-    state.currentFlags = state.nextFlags = app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia};
-    state.volumesReadable = true;
-    state.fullCommitCapability.support = state.swapCapability.support = state.hormCapability.support = app::OverlayMaintenanceSupport::Supported;
-    state.hibernationAvailable = state.allVolumesProtected = true;
-    state.romDisposition = 0;
-    state.systemDrive = QStringLiteral("C:");
-    state.systemVolumeId = QStringLiteral("volume-c");
-    state.currentStorage.origin = state.nextStorage.origin = app::OverlayStorageOrigin::NotUsed;
-    state.volumes = {{QStringLiteral("volume-c"), QStringLiteral("C:"), QStringLiteral("System"), 256ULL << 30, true, 0, 0},
-                     {QStringLiteral("volume-d"), QStringLiteral("D:"), QStringLiteral("Data"), 608ULL << 30, true, 0, 0}};
+    state.policy.current.filterEnabled.setValue(true);
+    state.runtime.fullCommit = false;
+    state.runtime.hormEnabled = false;
+    state.policy.next.overlayType.setValue(0);
+    state.policy.current.overlayType.setValue(0);
+    state.storage.maximumOverlaySize = 4096;
+    state.policy.next.flags.setValue(app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia});
+    state.policy.current.flags.setValue(app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia});
+    state.capabilities.fullCommit.support = state.capabilities.swap.support = state.capabilities.horm.support = app::OverlayMaintenanceSupport::Supported;
+    state.horm.hibernationAvailable = state.horm.allVolumesProtected = true;
+    state.runtime.romDisposition = 0;
+    state.storage.systemDrive = QStringLiteral("C:");
+    state.storage.systemVolumeId = QStringLiteral("volume-c");
+    state.storage.current.origin = state.storage.next.origin = app::OverlayStorageOrigin::NotUsed;
+    state.storage.volumes = {{QStringLiteral("volume-c"), QStringLiteral("C:"), QStringLiteral("System"), 256ULL << 30, true, 0, 0},
+                             {QStringLiteral("volume-d"), QStringLiteral("D:"), QStringLiteral("Data"), 608ULL << 30, true, 0, 0}};
   }
   app::OverlayMaintenanceSnapshot observe(const std::stop_token stop) override {
     while (holdObservation && !stop.stop_requested()) std::this_thread::sleep_for(std::chrono::milliseconds{1});
@@ -84,29 +86,21 @@ class Actions final : public app::OverlayMaintenanceActions {
   std::optional<app::OverlayMaintenanceSnapshot> snapshot() const override { return state; }
   app::OverlayMaintenanceResult fullCommit(std::stop_token) override {
     ++commits;
-    if (confirmCommit) state.overlayCommit = true;
-    app::OverlayMaintenanceResult result;
-    result.snapshot = state;
-    result.completionConfirmed = confirmCommit;
-    result.effect = app::WriteEffect::Confirmed;
-    return result;
+    if (confirmCommit) state.runtime.fullCommit = true;
+    return confirmCommit ? app::OverlayMaintenanceResult::confirmed(state, app::WriteEffect::Confirmed)
+                         : app::OverlayMaintenanceResult::unconfirmed(state, app::WriteEffect::Confirmed);
   }
   app::OverlayMaintenanceResult createSwap(const QString& id, std::stop_token) override {
     ++swaps;
-    for (auto& volume : state.volumes) volume.nextMarker = volume.id == id ? 1U : 0U;
-    state.nextOverlayType = 1;
-    app::OverlayMaintenanceResult result;
-    result.snapshot = state;
-    result.completionConfirmed = true;
-    return result;
+    if (state.storage.volumes)
+      for (auto& volume : *state.storage.volumes) volume.nextMarker = volume.id == id ? 1U : 0U;
+    state.policy.next.overlayType.setValue(1);
+    return app::OverlayMaintenanceResult::confirmed(state, app::WriteEffect::None);
   }
   app::OverlayMaintenanceResult setHorm(const bool enabled, std::stop_token) override {
     ++hormWrites;
-    state.hormEnabled = enabled;
-    app::OverlayMaintenanceResult result;
-    result.snapshot = state;
-    result.completionConfirmed = true;
-    return result;
+    state.runtime.hormEnabled = enabled;
+    return app::OverlayMaintenanceResult::confirmed(state, app::WriteEffect::None);
   }
 };
 struct Fixture {
@@ -120,7 +114,10 @@ bool expose(QDialog& dialog) {
   dialog.activateWindow();
   if (!QTest::qWaitForWindowExposed(&dialog) || !QTest::qWaitForWindowActive(&dialog)) return false;
   auto* activity = dialog.findChild<QWidget*>(QStringLiteral("maintenanceActivity"));
-  return !activity || QTest::qWaitFor([&] { return !activity->isVisibleTo(&dialog); });
+  auto* window = qobject_cast<ui::DialogWindow*>(&dialog);
+  return QTest::qWaitFor([&] {
+    return (!activity || !activity->isVisibleTo(&dialog)) && (!window || !window->closeButton() || window->closeButton()->isEnabled());
+  });
 }
 void checkLayout(QDialog& dialog) {
   dialog.resize(360, dialog.height());
@@ -279,7 +276,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
     QFETCH(quint32, flags);
     QFETCH(bool, ready);
     Fixture f;
-    f.actions->state.currentFlags = app::OverlayFlags{flags};
+    f.actions->state.policy.current.flags.setValue(app::OverlayFlags{flags});
     ui::HormDialog dialog(f.model);
     QVERIFY(expose(dialog));
     auto* submit = button(dialog, "hormConfirm");
@@ -291,20 +288,21 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void storageTypeAndFailuresUseTheSelectedLanguage() {
     Fixture f;
-    f.actions->state.currentOverlayType = f.actions->state.nextOverlayType = 1;
-    f.actions->state.filterEnabled = false;
-    f.actions->state.nextStorage.issue = app::OverlayStorageIssue::MultipleHosts;
-    f.actions->state.nextStorage.diagnostics = QStringLiteral("Provider 0x80041001");
+    f.actions->state.policy.next.overlayType.setValue(1);
+    f.actions->state.policy.current.overlayType.setValue(1);
+    f.actions->state.policy.current.filterEnabled.setValue(false);
+    f.actions->state.storage.next.issue = app::OverlayStorageIssue::MultipleHosts;
+    f.actions->state.storage.next.diagnostics = QStringLiteral("Provider 0x80041001");
     ui::I18n::instance().setLang(ui::I18n::Lang::Zh_CN);
     ui::SwapDialog dialog(f.model);
     QVERIFY(expose(dialog));
     QCOMPARE(f.model->currentOverlayTypeText(), QStringLiteral("磁盘"));
     QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("swapCurrentOverlayType"))->text(), QStringLiteral("磁盘"));
     QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("swapTargetOverlayType"))->text(), QStringLiteral("磁盘"));
-    QVERIFY(f.model->storageLocationError(f.model->snapshot().nextStorage).startsWith(QStringLiteral("多个")));
-    QVERIFY(f.model->storageLocationError(f.model->snapshot().nextStorage).endsWith(f.actions->state.nextStorage.diagnostics));
-    QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("swapPreviousHost"))->toolTip(), f.model->storageLocationError(f.model->snapshot().nextStorage));
-    f.actions->state.nextOverlayType = 0;
+    QVERIFY(f.model->storageLocationError(f.model->snapshot().storage.next).startsWith(QStringLiteral("多个")));
+    QVERIFY(f.model->storageLocationError(f.model->snapshot().storage.next).endsWith(f.actions->state.storage.next.diagnostics));
+    QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("swapPreviousHost"))->toolTip(), f.model->storageLocationError(f.model->snapshot().storage.next));
+    f.actions->state.policy.next.overlayType.setValue(0);
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     QCOMPARE(f.model->storageTargetTypeText(), QStringLiteral("RAM → 磁盘"));
@@ -327,9 +325,9 @@ class OverlayMaintenanceDialogTests final : public QObject {
     button(dialog, "fullCommitStart")->click();
     QCOMPARE(accepted.size(), 1);
     QVERIFY(f.model->draft().fullCommit);
-    QCOMPARE(f.model->snapshot().overlayCommit, std::optional<bool>{false});
+    QCOMPARE(f.model->snapshot().runtime.fullCommit, std::optional<bool>{false});
     QCOMPARE(f.actions->commits.load(), 0);
-    f.actions->state.overlayCommit = true;
+    f.actions->state.runtime.fullCommit = true;
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     ui::FullCommitDialog observed(f.model);
@@ -340,8 +338,9 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void storageDraftCanJoinOtherChangesWithoutWriting() {
     Fixture f;
-    f.actions->state.filterEnabled = false;
-    f.actions->state.currentFlags = f.actions->state.nextFlags = app::OverlayFlags{0};
+    f.actions->state.policy.current.filterEnabled.setValue(false);
+    f.actions->state.policy.next.flags.setValue(app::OverlayFlags{0});
+    f.actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     f.model->setInteractionContext(true, false);
@@ -357,30 +356,30 @@ class OverlayMaintenanceDialogTests final : public QObject {
     QCOMPARE(accepted.size(), 1);
     QCOMPARE(f.model->draft().storageVolume, std::optional<QString>{QStringLiteral("volume-d")});
     QCOMPARE(f.actions->swaps.load(), 0);
-    QCOMPARE(f.model->snapshot().volumes[1].nextMarker, std::optional<std::uint32_t>{0});
-    QCOMPARE(f.model->snapshot().nextOverlayType, std::optional<std::int64_t>{0});
+    QCOMPARE((*f.model->snapshot().storage.volumes)[1].nextMarker, std::optional<std::uint32_t>{0});
+    QCOMPARE(f.model->snapshot().policy.next.overlayType.observedValue(), std::optional<std::int64_t>{0});
     ui::SwapDialog reopened(f.model);
     QVERIFY(expose(reopened));
     QCOMPARE(reopened.findChild<QComboBox*>(QStringLiteral("swapVolume"))->currentData().toString(), QStringLiteral("volume-d"));
   }
   void storageDefaultsToSystemDriveAndDoesNotInventAnObservedHost() {
     Fixture f;
-    f.actions->state.filterEnabled = false;
-    f.actions->state.volumes.insert(f.actions->state.volumes.begin(),
-                                    {QStringLiteral("volume-f"), QStringLiteral("F:"), QStringLiteral("Other"), 100ULL << 30, true, 0, 0});
+    f.actions->state.policy.current.filterEnabled.setValue(false);
+    f.actions->state.storage.volumes->insert(f.actions->state.storage.volumes->begin(),
+                                             {QStringLiteral("volume-f"), QStringLiteral("F:"), QStringLiteral("Other"), 100ULL << 30, true, 0, 0});
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     ui::SwapDialog dialog(f.model);
     QVERIFY(expose(dialog));
     QCOMPARE(dialog.findChild<QComboBox*>(QStringLiteral("swapVolume"))->currentData().toString(), QStringLiteral("volume-c"));
     QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("swapTargetSummary"))->text(), QStringLiteral("C:"));
-    QCOMPARE(f.model->snapshot().nextStorage.origin, app::OverlayStorageOrigin::NotUsed);
+    QCOMPARE(f.model->snapshot().storage.next.origin, app::OverlayStorageOrigin::NotUsed);
     QVERIFY(!f.model->hasPendingChanges());
     QCOMPARE(f.actions->swaps.load(), 0);
   }
   void storageSelectionSurvivesRetranslationAndRefreshWithoutLeakingIntoAnotherDialog() {
     Fixture f;
-    f.actions->state.filterEnabled = false;
+    f.actions->state.policy.current.filterEnabled.setValue(false);
     ui::SwapDialog dialog(f.model);
     QVERIFY(expose(dialog));
     auto* volumes = dialog.findChild<QComboBox*>(QStringLiteral("swapVolume"));
@@ -389,7 +388,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
     ui::I18n::instance().setLang(ui::I18n::Lang::Zh_CN);
     QCOMPARE(volumes->currentData().toString(), QStringLiteral("volume-d"));
     QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("swapTargetSummary"))->text(), QStringLiteral("D:"));
-    f.actions->state.nextStorage.volumeId = QStringLiteral("volume-c");
+    f.actions->state.storage.next.volumeId = QStringLiteral("volume-c");
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     QCOMPARE(volumes->currentData().toString(), QStringLiteral("volume-d"));
@@ -435,23 +434,23 @@ class OverlayMaintenanceDialogTests final : public QObject {
     QCOMPARE(label->text(), ui::I18n::tr("Storage volume:"));
     QVERIFY(label->mapTo(&dialog, QPoint()).y() - feedback->mapTo(&dialog, QPoint(0, feedback->height())).y() >= 16);
     dialog.reject();
-    f.actions->state.filterEnabled = false;
+    f.actions->state.policy.current.filterEnabled.setValue(false);
     ui::SwapDialog ready(f.model);
     QVERIFY(expose(ready));
     QVERIFY(!ready.findChild<QWidget*>(QStringLiteral("swapFeedbackSpacing"))->isVisibleTo(&ready));
   }
   void hormChecksAreReadBeforeEnablingAndCanBeReadAgain() {
     Fixture f;
-    f.actions->state.hibernationAvailable.reset();
-    f.actions->state.hibernationError = QStringLiteral("Cannot read the hibernation file");
+    f.actions->state.horm.hibernationAvailable.reset();
+    f.actions->state.horm.hibernationError = QStringLiteral("Cannot read the hibernation file");
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     ui::HormDialog dialog(f.model);
     QVERIFY(expose(dialog));
     QVERIFY(!button(dialog, "hormConfirm")->isEnabled());
-    QVERIFY(dialog.findChild<QWidget*>(QStringLiteral("hormRequirementState2"))->toolTip().contains(f.actions->state.hibernationError));
-    f.actions->state.hibernationAvailable = true;
-    f.actions->state.hibernationError.clear();
+    QVERIFY(dialog.findChild<QWidget*>(QStringLiteral("hormRequirementState2"))->toolTip().contains(f.actions->state.horm.hibernationError));
+    f.actions->state.horm.hibernationAvailable = true;
+    f.actions->state.horm.hibernationError.clear();
     dialog.reject();
     ui::HormDialog reopened(f.model);
     QVERIFY(expose(reopened));
@@ -517,9 +516,9 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void hormFailuresUsePartitionRowsWithoutRepeatedWarnings() {
     Fixture f;
-    f.actions->state.currentFlags = app::OverlayFlags{0};
-    f.actions->state.allVolumesProtected = false;
-    f.actions->state.blockedVolumes = {{QStringLiteral("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), QStringLiteral("D:\\Mounted{cache}")},
+    f.actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
+    f.actions->state.horm.allVolumesProtected = false;
+    f.actions->state.horm.blockedVolumes = {{QStringLiteral("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), QStringLiteral("D:\\Mounted{cache}")},
                                        {QStringLiteral("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"), QStringLiteral("F:")},
                                        {QStringLiteral("11111111-1111-1111-1111-111111111111"), {}},
                                        {QStringLiteral("22222222-2222-2222-2222-222222222222"), {}}};
@@ -538,10 +537,11 @@ class OverlayMaintenanceDialogTests final : public QObject {
     QVERIFY(!entries.contains(ui::I18n::tr("Partition %1").arg(1)));
     QVERIFY(!entries.contains(ui::I18n::tr("Partition %1").arg(2)));
     const auto identifiers = table->findChildren<ui::TextLabel*>(QStringLiteral("hormPartitionGuid"));
-    QCOMPARE(identifiers.size(), 4);
-    QCOMPARE(identifiers.front()->text(), QStringLiteral("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
-    QCOMPARE(identifiers[2]->text(), QStringLiteral("11111111-1111-1111-1111-111111111111"));
+    QCOMPARE(identifiers.size(), 2);
+    QCOMPARE(identifiers.front()->text(), QStringLiteral("11111111-1111-1111-1111-111111111111"));
     QCOMPARE(identifiers.back()->text(), QStringLiteral("22222222-2222-2222-2222-222222222222"));
+    QVERIFY(!entries.contains(QStringLiteral("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")));
+    QVERIFY(!entries.contains(QStringLiteral("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")));
     MaintenanceFrame capture(dialog);
     const auto directory = qEnvironmentVariable("UWF_ALIGNMENT_AUDIT_DIR");
     if (!directory.isEmpty()) QVERIFY(QDir().mkpath(directory));
@@ -609,10 +609,10 @@ class OverlayMaintenanceDialogTests final : public QObject {
     }
     // An inactive filter has no active control-device prerequisites. Keep the
     // known corrective action visible instead of replacing it with Refresh.
-    f.actions->state.filterEnabled = false;
-    f.actions->state.romDisposition.reset();
-    f.actions->state.hibernationAvailable.reset();
-    f.actions->state.allVolumesProtected.reset();
+    f.actions->state.policy.current.filterEnabled.setValue(false);
+    f.actions->state.runtime.romDisposition.reset();
+    f.actions->state.horm.hibernationAvailable.reset();
+    f.actions->state.horm.allVolumesProtected.reset();
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     QTRY_VERIFY(restriction->isVisibleTo(&dialog));
@@ -622,12 +622,12 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void protectingAllFromHormStagesWithoutPretendingCurrentIsReady() {
     Fixture f;
-    f.actions->state.currentFlags = app::OverlayFlags{0};
+    f.actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
     f.actions->state.systemVolumeProtected = true;
-    f.actions->state.allVolumesProtected = false;
-    f.actions->state.allVolumesNextProtected = false;
-    f.actions->state.allVolumesNextUnprotected = false;
-    f.actions->state.blockedVolumes = {{QStringLiteral("11111111-1111-1111-1111-111111111111"), QStringLiteral("D:")}};
+    f.actions->state.horm.allVolumesProtected = false;
+    f.actions->state.bulkProtection.protectAll.satisfied = false;
+    f.actions->state.bulkProtection.unprotectAll.satisfied = false;
+    f.actions->state.horm.blockedVolumes = {{QStringLiteral("11111111-1111-1111-1111-111111111111"), QStringLiteral("D:")}};
     ui::HormDialog dialog(f.model);
     QVERIFY(expose(dialog));
     auto* protect = button(dialog, "hormProtectAll");
@@ -647,7 +647,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
     QVERIFY(confirm->isEnabled());
     QCOMPARE(confirm->text(), ui::I18n::tr("OK"));
     QVERIFY(!f.model->draft().allVolumesProtected.has_value());
-    QCOMPARE(f.model->snapshot().allVolumesProtected, std::optional<bool>{false});
+    QCOMPARE(f.model->snapshot().horm.allVolumesProtected, std::optional<bool>{false});
     QVERIFY(!f.model->canSetHorm(true));
     QCOMPARE(f.actions->hormWrites.load(), 0);
     confirm->click();
@@ -776,7 +776,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
       QVERIFY(test::waitForLayoutSettled(*dialog));
       QList<QWidget*> heroes;
       for (auto children = dialog->findChildren<QWidget*>(); auto* child : std::as_const(children))
-        if (child->property("dialogHero").toBool()) heroes.append(child);
+        if (child->objectName() == QLatin1String("dialogHero") || child->objectName() == QLatin1String("hormUsageHeading")) heroes.append(child);
       QCOMPARE(heroes.size(), 1);
       auto* row = qobject_cast<QHBoxLayout*>(heroes.front()->layout());
       QVERIFY(row);
@@ -882,18 +882,18 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void hormProtectionShortcutAppearsOnlyForAnUnmetDiskCheckAndCancelLeavesItsParentUnchanged() {
     Fixture f;
-    f.actions->state.currentFlags = app::OverlayFlags{0};
+    f.actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
     f.actions->state.systemVolumeProtected = true;
     ui::HormDialog ready(f.model);
     QVERIFY(expose(ready));
     QVERIFY(!button(ready, "hormProtectAll")->isVisibleTo(&ready));
     ready.reject();
-    f.actions->state.allVolumesProtected.reset();
+    f.actions->state.horm.allVolumesProtected.reset();
     ui::HormDialog unknown(f.model);
     QVERIFY(expose(unknown));
     QVERIFY(!button(unknown, "hormProtectAll")->isVisibleTo(&unknown));
     unknown.reject();
-    f.actions->state.allVolumesProtected = false;
+    f.actions->state.horm.allVolumesProtected = false;
     QVERIFY(f.model->stageAllVolumesProtection(false));
     ui::HormDialog unmet(f.model);
     QVERIFY(expose(unmet));
@@ -913,7 +913,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
   void bulkProtectionDirectionsShareTheParentsCancelAndSaveFlow() {
     QFETCH(bool, save);
     Fixture f;
-    f.actions->state.currentFlags = app::OverlayFlags{0};
+    f.actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
     f.actions->state.systemVolumeProtected = true;
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
@@ -926,6 +926,8 @@ class OverlayMaintenanceDialogTests final : public QObject {
     auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("overlayAdvancedTabs"));
     QVERIFY(tabs);
     tabs->setCurrentIndex(1);
+    auto* volumesManage = button(dialog, "overlayVolumesManage");
+    QVERIFY(volumesManage && qobject_cast<ui::CommandMenu*>(volumesManage->menu()));
     auto* protect = dialog.findChild<QAction*>(QStringLiteral("protectAllVolumes"));
     auto* unprotect = dialog.findChild<QAction*>(QStringLiteral("unprotectAllVolumes"));
     QVERIFY(protect && unprotect && protect->isEnabled() && unprotect->isEnabled());
@@ -934,7 +936,8 @@ class OverlayMaintenanceDialogTests final : public QObject {
     QVERIFY(!protect->isEnabled() && unprotect->isEnabled());
     unprotect->trigger();
     QVERIFY(!f.model->hasPendingChanges());
-    QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("overlayAdvancedPendingCount"))->text(), ui::I18n::tr("%1 changes").arg(1));
+    QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("overlayAdvancedPendingCount"))->text(),
+             ui::I18n::tr("%n change(s)", nullptr, 1));
     QVERIFY(protect->isEnabled() && !unprotect->isEnabled());
     if (save) {
       button(dialog, "overlayAdvancedConfirm")->click();
@@ -948,11 +951,11 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void hormDisableDoesNotDependOnReadingEnablePrerequisites() {
     Fixture f;
-    f.actions->state.hormEnabled = true;
-    f.actions->state.filterEnabled.reset();
-    f.actions->state.hibernationAvailable.reset();
-    f.actions->state.allVolumesProtected.reset();
-    f.actions->state.romDisposition.reset();
+    f.actions->state.runtime.hormEnabled = true;
+    f.actions->state.policy.current.filterEnabled.setValue({});
+    f.actions->state.horm.hibernationAvailable.reset();
+    f.actions->state.horm.allVolumesProtected.reset();
+    f.actions->state.runtime.romDisposition.reset();
     f.actions->state.readError = QStringLiteral("Current configuration is unavailable");
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
@@ -965,10 +968,10 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void longHormPartitionListsScrollWithActionsVisible() {
     Fixture f;
-    f.actions->state.allVolumesProtected = false;
+    f.actions->state.horm.allVolumesProtected = false;
     for (int index = 0; index < 24; ++index)
-      f.actions->state.blockedVolumes.push_back({QStringLiteral("11111111-1111-1111-1111-%1").arg(index, 12, 10, QLatin1Char('0')),
-                                                 index < 2 ? QStringLiteral("%1:").arg(QChar('D' + index)) : QString{}});
+      f.actions->state.horm.blockedVolumes.push_back({QStringLiteral("11111111-1111-1111-1111-%1").arg(index, 12, 10, QLatin1Char('0')),
+                                                      index < 2 ? QStringLiteral("%1:").arg(QChar('D' + index)) : QString{}});
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     ui::HormDialog dialog(f.model);
@@ -1076,8 +1079,10 @@ class OverlayMaintenanceDialogTests final : public QObject {
       QVERIFY(capturePair(*icon, *caption, QStringLiteral(":/icons/info.svg"), QStringLiteral("reading-icon-%1").arg(row)));
       QVERIFY(capturePair(*state, *caption, {}, QStringLiteral("reading-state-%1").arg(row)));
     }
+    const int heightBeforeFinish = dialog.height();
     f.actions->holdObservation = false;
     QTRY_VERIFY(!activity->isVisibleTo(&dialog));
+    QCOMPARE(dialog.height(), heightBeforeFinish);
     for (const int width : {520, 360}) {
       dialog.resize(width, dialog.height());
       capture.invalidate();
@@ -1116,7 +1121,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
     button(enabling, "hormConfirm")->click();
     QCOMPARE(enabled.size(), 1);
     QCOMPARE(f.model->draft().hormEnabled, std::optional<bool>{true});
-    QCOMPARE(f.model->snapshot().hormEnabled, std::optional<bool>{false});
+    QCOMPARE(f.model->snapshot().runtime.hormEnabled, std::optional<bool>{false});
     QVERIFY(!f.model->restartRequired());
     QCOMPARE(f.actions->hormWrites.load(), 0);
     ui::HormDialog undo(f.model);
@@ -1133,29 +1138,33 @@ class OverlayMaintenanceDialogTests final : public QObject {
   void storageCapacityShowsAndTracksTheGlobalDraft() {
     QFETCH(bool, saveChild);
     Fixture f;
-    f.actions->state.filterEnabled = false;
+    f.actions->state.policy.current.filterEnabled.setValue(false);
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     auto snapshot = uwf::simulation::application::editableSnapshot();
     snapshot.current.filter.enabled = false;
     snapshot.next.overlay = {core::OverlayType::Disk, 4096, 2048, 3072};
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled.value = false;
+    policy.current.filterEnabled.setValue(false);
     presentation::ConfigurationViewModel configuration{16384, {}, {}, {}, {}, nullptr, f.model->editor()};
-    configuration.resetSnapshot(snapshot, policy, false);
+    configuration.resetSnapshot(snapshot, policy);
     configuration.global()->editMaximumSize(8192);
     ui::OverlayAdvancedDialog dialog(configuration.overlayPolicy(), f.model);
     QVERIFY(expose(dialog));
     auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("overlayAdvancedTabs"));
     QVERIFY(tabs);
     tabs->setCurrentIndex(1);
+    const int parentHeightBeforeModal = dialog.height();
     bool inspected = false;
     QVERIFY(test::driveModalDialog(
         dialog, [&] { button(dialog, "overlaySwapManage")->click(); },
         [&](QDialog& modal) {
           auto* child = qobject_cast<ui::SwapDialog*>(&modal);
           QVERIFY(child);
+          const int childInitialHeight = child->height();
           QTRY_VERIFY(button(*child, "swapCancel")->isEnabled());
+          QCOMPARE(child->height(), childInitialHeight);
+          QCOMPARE(dialog.height(), parentHeightBeforeModal);
           auto* capacity = child->findChild<ui::TextLabel*>(QStringLiteral("swapCapacitySummary"));
           QVERIFY(capacity);
           QCOMPARE(capacity->text(), ui::I18n::tr("%1 MB").arg(8192));
@@ -1170,9 +1179,12 @@ class OverlayMaintenanceDialogTests final : public QObject {
           }
         }));
     QVERIFY(inspected);
+    QCOMPARE(dialog.height(), parentHeightBeforeModal);
     QCOMPARE(tabs->currentIndex(), 1);
     QVERIFY(f.model->draft().empty());
-    QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("overlayAdvancedPendingCount"))->text(), ui::I18n::tr("%1 changes").arg(saveChild ? 1 : 0));
+    const int expectedChanges = saveChild ? 1 : 0;
+    QCOMPARE(dialog.findChild<ui::TextLabel*>(QStringLiteral("overlayAdvancedPendingCount"))->text(),
+             ui::I18n::tr("%n change(s)", nullptr, expectedChanges));
     dialog.reject();
     QVERIFY(f.model->draft().empty());
     QCOMPARE(configuration.global()->pendingOverlay().maximumSizeMb, std::optional<std::uint32_t>{12288});
@@ -1180,13 +1192,13 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void advancedCancelDiscardsPrivateDraftsAndChildrenReturnToMaintenance() {
     Fixture f;
-    f.actions->state.filterEnabled = false;
+    f.actions->state.policy.current.filterEnabled.setValue(false);
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     auto snapshot = uwf::simulation::application::editableSnapshot();
     snapshot.current.filter.enabled = false;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled.value = false;
+    policy.current.filterEnabled.setValue(false);
     presentation::ConfigurationViewModel configuration{16384, {}, {}, {}, {}, nullptr, f.model->editor()};
     configuration.resetSnapshot(snapshot, policy);
     ui::OverlayAdvancedDialog dialog(configuration.overlayPolicy(), f.model);
@@ -1221,34 +1233,40 @@ class OverlayMaintenanceDialogTests final : public QObject {
   }
   void activeHormDisableDraftCanBeSavedFromTheParent() {
     Fixture f;
-    f.actions->state.hormEnabled = true;
+    f.actions->state.runtime.hormEnabled = true;
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     auto snapshot = uwf::simulation::application::editableSnapshot();
     snapshot.current.filter.enabled = true;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled.value = true;
-    policy.current.overlayType.value = 0;
-    policy.current.flags.value = app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia};
+    policy.current.filterEnabled.setValue(true);
+    policy.current.overlayType.setValue(0);
+    policy.current.flags.setValue(app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia});
     presentation::ConfigurationViewModel configuration{16384, {}, {}, {}, {}, nullptr, f.model->editor()};
-    configuration.resetSnapshot(snapshot, policy, true);
+    snapshot.runtime.hormEnabled = true;
+    configuration.resetSnapshot(snapshot, policy);
     QVERIFY(!configuration.overlayPolicy()->canCommit(configuration.overlayPolicy()->beginEdit()));
     ui::OverlayAdvancedDialog dialog(configuration.overlayPolicy(), f.model);
     QVERIFY(expose(dialog));
     auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("overlayAdvancedTabs"));
     QVERIFY(tabs);
     tabs->setCurrentIndex(1);
+    const int parentHeightBeforeHorm = dialog.height();
     bool inspected = false;
     QVERIFY(test::driveModalDialog(
         dialog, [&] { button(dialog, "overlayHormManage")->click(); },
         [&](QDialog& modal) {
           auto* child = qobject_cast<ui::HormDialog*>(&modal);
           QVERIFY(child);
+          const int childInitialHeight = child->height();
           QTRY_VERIFY(button(*child, "hormConfirm")->isEnabled());
+          QCOMPARE(child->height(), childInitialHeight);
+          QCOMPARE(dialog.height(), parentHeightBeforeHorm);
           inspected = true;
           button(*child, "hormConfirm")->click();
         }));
     QVERIFY(inspected);
+    QCOMPARE(dialog.height(), parentHeightBeforeHorm);
     QVERIFY(!f.model->draft().hormEnabled.has_value());
     QVERIFY(dialog.findChild<ui::TextLabel*>(QStringLiteral("overlayHormStatus"))
                 ->text()
@@ -1283,9 +1301,9 @@ class OverlayMaintenanceDialogTests final : public QObject {
     snapshot.current.overlay.type = core::OverlayType::RAM;
     snapshot.next.overlay.type = core::OverlayType::Disk;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled.value = false;
-    policy.current.overlayType.value = 0;
-    policy.current.flags.value = app::OverlayFlags{0};
+    policy.current.filterEnabled.setValue(false);
+    policy.current.overlayType.setValue(0);
+    policy.current.flags.setValue(app::OverlayFlags{0});
     presentation::ConfigurationViewModel configuration{16384, {}, {}, {}, {}, nullptr, f.model->editor()};
     configuration.resetSnapshot(snapshot, policy);
     ui::OverlayAdvancedDialog dialog(configuration.overlayPolicy(), f.model);
@@ -1320,10 +1338,10 @@ class OverlayMaintenanceDialogTests final : public QObject {
     snapshot.current.filter.enabled = true;
     snapshot.current.overlay.type = core::OverlayType::Disk;
     snapshot.next.overlay.type = core::OverlayType::RAM;
-    policy.current.filterEnabled.value = true;
-    policy.current.overlayType.value = 1;
-    policy.next.overlayType.value = 0;
-    policy.next.flags.value = app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia};
+    policy.current.filterEnabled.setValue(true);
+    policy.current.overlayType.setValue(1);
+    policy.next.overlayType.setValue(0);
+    policy.next.flags.setValue(app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia});
     configuration.resetSnapshot(snapshot, policy);
     QTRY_COMPARE(filter->text(), QStringLiteral("UWF Enabled"));
     QCOMPARE(current->text(), QStringLiteral("Disk"));
@@ -1341,7 +1359,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
   void advancedRevertIsPrivateUntilSavedAndCancelKeepsTheParentDraft() {
     QFETCH(bool, save);
     Fixture f;
-    f.actions->state.filterEnabled = false;
+    f.actions->state.policy.current.filterEnabled.setValue(false);
     f.model->refresh();
     QTRY_VERIFY(!f.model->busy());
     QVERIFY(f.model->stageStorageLocation(QStringLiteral("volume-c")));
@@ -1349,7 +1367,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
     auto snapshot = uwf::simulation::application::editableSnapshot();
     snapshot.current.filter.enabled = false;
     auto policy = uwf::simulation::application::diskPersistentPolicy();
-    policy.current.filterEnabled.value = false;
+    policy.current.filterEnabled.setValue(false);
     presentation::ConfigurationViewModel configuration{16384, {}, {}, {}, {}, nullptr, f.model->editor()};
     configuration.resetSnapshot(snapshot, policy);
     ui::OverlayAdvancedDialog dialog(configuration.overlayPolicy(), f.model);
@@ -1359,7 +1377,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
     auto* count = dialog.findChild<ui::TextLabel*>(QStringLiteral("overlayAdvancedPendingCount"));
     auto* revert = button(dialog, "overlayAdvancedRevert");
     QVERIFY(tabs && passthrough && count && revert);
-    QCOMPARE(count->text(), ui::I18n::tr("%1 changes").arg(1));
+    QCOMPARE(count->text(), ui::I18n::tr("%n change(s)", nullptr, 1));
     QVERIFY(count->isVisible() && revert->isVisible());
     QVERIFY(passthrough->isChecked());
     passthrough->click();
@@ -1382,7 +1400,7 @@ class OverlayMaintenanceDialogTests final : public QObject {
     QCOMPARE(f.model->draft(), openingDraft);
     for (int page : {0, 1}) {
       tabs->setCurrentIndex(page);
-      QCOMPARE(count->text(), ui::I18n::tr("%1 changes").arg(2));
+      QCOMPARE(count->text(), ui::I18n::tr("%n change(s)", nullptr, 2));
       QVERIFY(count->isVisible() && revert->isVisible());
     }
     revert->click();
@@ -1433,6 +1451,151 @@ class OverlayMaintenanceDialogTests final : public QObject {
     ui::HormDialog horm(f.model);
     QVERIFY(expose(horm));
     checkLayout(horm);
+  }
+  void openingMaintenanceChildDialogsPreservesParentLayoutAndOpensAtFullHeight_data() {
+    QTest::addColumn<int>("language");
+    QTest::newRow("english") << static_cast<int>(ui::I18n::Lang::En);
+    QTest::newRow("chinese") << static_cast<int>(ui::I18n::Lang::Zh_CN);
+  }
+  void openingMaintenanceChildDialogsPreservesParentLayoutAndOpensAtFullHeight() {
+    QFETCH(int, language);
+    ui::I18n::instance().setLang(static_cast<ui::I18n::Lang>(language));
+    Fixture f;
+    f.actions->state.policy.current.filterEnabled.setValue(true);
+    f.actions->state.policy.current.flags.setValue(app::OverlayFlags{0});
+    f.actions->state.policy.next.flags.setValue(app::OverlayFlags{0});
+    f.actions->state.systemVolumeProtected = true;
+    f.actions->state.horm.allVolumesProtected = false;
+    f.actions->state.bulkProtection.protectAll.satisfied = false;
+    f.actions->state.bulkProtection.unprotectAll.satisfied = false;
+    f.actions->state.horm.blockedVolumes = {{QStringLiteral("11111111-1111-1111-1111-111111111111"), QStringLiteral("D:")},
+                                            {QStringLiteral("22222222-2222-2222-2222-222222222222"), QStringLiteral("E:")}};
+    f.model->refresh();
+    QTRY_VERIFY(!f.model->busy());
+    auto snapshot = uwf::simulation::application::editableSnapshot();
+    snapshot.current.filter.enabled = true;
+    auto policy = uwf::simulation::application::diskPersistentPolicy();
+    policy.current.filterEnabled.setValue(true);
+    presentation::ConfigurationViewModel configuration{16384, {}, {}, {}, {}, nullptr, f.model->editor()};
+    configuration.resetSnapshot(snapshot, policy);
+    ui::OverlayAdvancedDialog dialog(configuration.overlayPolicy(), f.model);
+    QVERIFY(expose(dialog));
+    auto* tabs = dialog.findChild<QTabWidget*>(QStringLiteral("overlayAdvancedTabs"));
+    QVERIFY(tabs);
+    tabs->setCurrentIndex(1);
+    QVERIFY(test::waitForLayoutSettled(dialog));
+    auto* swapStatus = dialog.findChild<ui::TextLabel*>(QStringLiteral("overlaySwapStatus"));
+    auto* hormStatus = dialog.findChild<ui::TextLabel*>(QStringLiteral("overlayHormStatus"));
+    auto* volumesStatus = dialog.findChild<ui::TextLabel*>(QStringLiteral("overlayVolumesStatus"));
+    QVERIFY(swapStatus && hormStatus && volumesStatus);
+    const int parentHeight = dialog.height();
+    const QString initialSwapText = swapStatus->text();
+    const QString initialHormText = hormStatus->text();
+    const QString initialVolumesText = volumesStatus->text();
+    const int initialSwapY = swapStatus->mapTo(&dialog, QPoint()).y();
+    const int initialHormY = hormStatus->mapTo(&dialog, QPoint()).y();
+    const int initialVolumesY = volumesStatus->mapTo(&dialog, QPoint()).y();
+    const auto assertParentStable = [&] {
+      QCOMPARE(dialog.height(), parentHeight);
+      QCOMPARE(swapStatus->text(), initialSwapText);
+      QCOMPARE(hormStatus->text(), initialHormText);
+      QCOMPARE(volumesStatus->text(), initialVolumesText);
+      QCOMPARE(swapStatus->mapTo(&dialog, QPoint()).y(), initialSwapY);
+      QCOMPARE(hormStatus->mapTo(&dialog, QPoint()).y(), initialHormY);
+      QCOMPARE(volumesStatus->mapTo(&dialog, QPoint()).y(), initialVolumesY);
+    };
+    const auto release = qScopeGuard([&] { f.actions->holdObservation = false; });
+
+    f.actions->holdObservation = true;
+    bool inspectedSwap = false;
+    QVERIFY(test::driveModalDialog(
+        dialog, [&] { button(dialog, "overlaySwapManage")->click(); },
+        [&](QDialog& modal) {
+          auto* child = qobject_cast<ui::SwapDialog*>(&modal);
+          QVERIFY(child);
+          QVERIFY(test::waitForLayoutSettled(*child));
+          assertParentStable();
+          auto* feedback = child->findChild<QWidget*>(QStringLiteral("maintenanceFeedback"));
+          auto* activity = child->findChild<QWidget*>(QStringLiteral("maintenanceActivity"));
+          auto* scroll = child->findChild<QScrollArea*>();
+          QVERIFY(feedback && activity && scroll);
+          QVERIFY(feedback->isVisibleTo(child));
+          QVERIFY(!activity->isVisibleTo(child));
+          QVERIFY(button(*child, "swapCancel")->isEnabled());
+          QVERIFY(!button(*child, "swapCreate")->isEnabled());
+          const int childInitialHeight = child->height();
+          const int scrollMax = scroll->verticalScrollBar()->maximum();
+          const auto metrics = QStringLiteral("swap lang=%1 h=%2 maxH=%3 scrollMax=%4 viewportH=%5 contentH=%6 screenAvailH=%7")
+                                   .arg(language)
+                                   .arg(childInitialHeight)
+                                   .arg(child->maximumHeight())
+                                   .arg(scrollMax)
+                                   .arg(scroll->viewport()->height())
+                                   .arg(scroll->widget()->height())
+                                   .arg(child->screen() ? child->screen()->availableGeometry().height() : -1);
+          QVERIFY2(childInitialHeight >= std::min(child->maximumHeight(), 560), qUtf8Printable(metrics));
+          if (childInitialHeight < child->maximumHeight()) QVERIFY2(scrollMax == 0, qUtf8Printable(metrics));
+          f.actions->holdObservation = false;
+          QTRY_VERIFY(!f.model->busy());
+          QVERIFY(button(*child, "swapCancel")->isEnabled());
+          QVERIFY(test::waitForLayoutSettled(*child));
+          QCOMPARE(child->height(), childInitialHeight);
+          if (child->height() < child->maximumHeight()) QVERIFY2(scroll->verticalScrollBar()->maximum() == 0, qUtf8Printable(metrics));
+          assertParentStable();
+          inspectedSwap = true;
+          child->reject();
+        }));
+    QVERIFY(inspectedSwap);
+    assertParentStable();
+
+    f.actions->holdObservation = true;
+    bool inspectedHorm = false;
+    QVERIFY(test::driveModalDialog(
+        dialog, [&] { button(dialog, "overlayHormManage")->click(); },
+        [&](QDialog& modal) {
+          auto* child = qobject_cast<ui::HormDialog*>(&modal);
+          QVERIFY(child);
+          QVERIFY(test::waitForLayoutSettled(*child));
+          assertParentStable();
+          auto* feedback = child->findChild<QWidget*>(QStringLiteral("maintenanceFeedback"));
+          auto* blockers = child->findChild<QWidget*>(QStringLiteral("hormProtectionDetails"));
+          auto* protect = button(*child, "hormProtectAll");
+          auto* activity = child->findChild<QWidget*>(QStringLiteral("maintenanceActivity"));
+          auto* scroll = child->findChild<QScrollArea*>();
+          QVERIFY(feedback && blockers && protect && activity && scroll);
+          QVERIFY(feedback->isVisibleTo(child));
+          QVERIFY(blockers->isVisibleTo(child));
+          QVERIFY(protect->isVisibleTo(child) && !protect->isEnabled());
+          QVERIFY(!activity->isVisibleTo(child));
+          QVERIFY(button(*child, "hormCancel")->isEnabled());
+          const QPointer<QWidget> firstPartitionRow = blockers->findChild<QWidget*>(QStringLiteral("hormPartitionName"));
+          QVERIFY(firstPartitionRow);
+          const int childInitialHeight = child->height();
+          const int scrollMax = scroll->verticalScrollBar()->maximum();
+          const auto metrics = QStringLiteral("horm lang=%1 h=%2 maxH=%3 scrollMax=%4 viewportH=%5 contentH=%6 screenAvailH=%7")
+                                   .arg(language)
+                                   .arg(childInitialHeight)
+                                   .arg(child->maximumHeight())
+                                   .arg(scrollMax)
+                                   .arg(scroll->viewport()->height())
+                                   .arg(scroll->widget()->height())
+                                   .arg(child->screen() ? child->screen()->availableGeometry().height() : -1);
+          QVERIFY2(childInitialHeight >= std::min(child->maximumHeight(), 560), qUtf8Printable(metrics));
+          if (childInitialHeight < child->maximumHeight()) QVERIFY2(scrollMax == 0, qUtf8Printable(metrics));
+          f.actions->holdObservation = false;
+          QTRY_VERIFY(protect->isEnabled());
+          QVERIFY(button(*child, "hormCancel")->isEnabled());
+          QVERIFY(test::waitForLayoutSettled(*child));
+          QVERIFY2(!firstPartitionRow.isNull(), "Unchanged HORM partition rows must not be destroyed and recreated on refresh");
+          QCOMPARE(child->height(), childInitialHeight);
+          QVERIFY(protect->isEnabled());
+          if (child->height() < child->maximumHeight()) QVERIFY2(scroll->verticalScrollBar()->maximum() == 0, qUtf8Printable(metrics));
+          assertParentStable();
+          inspectedHorm = true;
+          child->reject();
+        }));
+    QVERIFY(inspectedHorm);
+    assertParentStable();
   }
 };
 }  // namespace

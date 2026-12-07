@@ -9,6 +9,7 @@
 #include <algorithm>
 
 #include "presentation/controls/feedback/ContentHintBox.h"
+#include "presentation/controls/inputs/LinkButton.h"
 #include "presentation/controls/text/TextLabel.h"
 #include "presentation/design/theme/DesignSystem.h"
 
@@ -69,17 +70,13 @@ void RecordInspector::setNote(const QString& text) {
   m_note->setToolTip(text);
   m_note->setVisible(!text.isEmpty());
 }
-void RecordInspector::setText(const QString& text) { m_text->setPlainText(text); }
+void RecordInspector::setText(const QString& text) {
+  if (m_text->toPlainText() != text) m_text->setPlainText(text);
+}
 QPushButton* RecordInspector::addAction(const QString& text, const QIcon& icon) {
-  auto* button = new QPushButton(icon, text, this);
-  button->setProperty("designRole", "link");
-  button->setProperty("designPaddingX", 0);
-  button->setIconSize(QSize(14, 14));
-  button->setFixedHeight(20);
-  auto type = button->font();
-  type.setPixelSize(12);
-  button->setFont(type);
+  auto* button = createLinkButton(text, icon, this, {.fixedHeight = 20});
   m_actions->addWidget(button);
   return button;
 }
 }  // namespace uwf::ui
+#include "moc_RecordInspector.cpp"

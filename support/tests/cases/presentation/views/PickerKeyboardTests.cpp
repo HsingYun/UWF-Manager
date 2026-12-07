@@ -6,6 +6,7 @@
 #include <QHeaderView>
 #include <QIntValidator>
 #include <QLineEdit>
+#include <QListView>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTableView>
@@ -32,7 +33,7 @@ class MemoryFileBrowser final : public app::FileBrowser {
     return {{path + QStringLiteral("/note.txt"), QStringLiteral("note.txt"), false}};
   }
   app::FileBrowserEntry inspect(const QString& path) const override { return {path, path, !path.endsWith(QStringLiteral(".txt"))}; }
-  QVector<app::FileBrowserPlace> places() const override { return {}; }
+  QVector<app::FileBrowserPlace> places() const override { return {{QStringLiteral("Place"), QStringLiteral("C:/Place")}}; }
   void createDirectory(const QString&) const override {}
 };
 
@@ -112,6 +113,27 @@ class PickerKeyboardTests final : public QObject {
     QCOMPARE(rejected.count(), 0);
   }
 
+  void filePickerPlacesEnterNavigatesWithoutClosing_data() { addEnterKeys(); }
+  void filePickerPlacesEnterNavigatesWithoutClosing() {
+    QFETCH(int, key);
+    using Model = presentation::FilePickerViewModel;
+    auto model = std::make_shared<Model>(Model::Mode::OpenFile, std::make_shared<MemoryFileBrowser>());
+    ui::FilePickerDialog dialog(model, QStringLiteral("Places keyboard"));
+    model->start(QStringLiteral("C:/Root"));
+    QVERIFY(expose(dialog));
+    QTRY_COMPARE(model->loadState(), presentation::ContentLoadState::Ready);
+    auto* places = dialog.findChild<QListView*>(QStringLiteral("filePickerPlaces"));
+    QVERIFY(places && places->model()->rowCount() > 0);
+    places->setCurrentIndex(places->model()->index(0, 0));
+    QSignalSpy accepted(&dialog, &QDialog::accepted);
+    QSignalSpy rejected(&dialog, &QDialog::rejected);
+    pressEnter(places, key);
+    QTRY_COMPARE(model->path(), QStringLiteral("C:/Place"));
+    QVERIFY(dialog.isVisible());
+    QCOMPARE(accepted.count(), 0);
+    QCOMPARE(rejected.count(), 0);
+  }
+
   void registryAddressEnterNavigatesWithoutAccepting_data() { addEnterKeys(); }
   void registryAddressEnterNavigatesWithoutAccepting() {
     QFETCH(int, key);
@@ -129,6 +151,22 @@ class PickerKeyboardTests final : public QObject {
     QTRY_COMPARE(tree->currentIndex().data(presentation::PathRole).toString(), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor"));
     QVERIFY(dialog.isVisible());
     QVERIFY(!dialog.selection());
+    QCOMPARE(accepted.count(), 0);
+    QCOMPARE(rejected.count(), 0);
+    // Manual navigation to a missing descendant clears selection instead of
+    // leaving the existing parent key active and submittable.
+    auto* buttons = dialog.findChild<QDialogButtonBox*>();
+    QVERIFY(buttons);
+    QAbstractButton* acceptButton = nullptr;
+    const auto allButtons = buttons->buttons();
+    for (auto* button : allButtons)
+      if (buttons->buttonRole(button) == QDialogButtonBox::AcceptRole) acceptButton = button;
+    QVERIFY(acceptButton && acceptButton->isEnabled());
+    address->setText(QStringLiteral("HKLM\\SOFTWARE\\Vendor\\Missing"));
+    pressEnter(address, key);
+    QTRY_VERIFY(tree->selectionModel()->selectedRows().isEmpty());
+    QVERIFY(!acceptButton->isEnabled());
+    QCOMPARE(address->text(), QStringLiteral("HKLM\\SOFTWARE\\Vendor\\Missing"));
     QCOMPARE(accepted.count(), 0);
     QCOMPARE(rejected.count(), 0);
   }

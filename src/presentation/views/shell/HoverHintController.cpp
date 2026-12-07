@@ -18,9 +18,15 @@
 namespace uwf::ui {
 namespace {
 QPoint eventPosition(QWidget* widget, QEvent* event) {
-  if (const auto* mouse = dynamic_cast<QMouseEvent*>(event)) return mouse->position().toPoint();
-  if (const auto* hover = dynamic_cast<QHoverEvent*>(event)) return hover->position().toPoint();
-  return widget->mapFromGlobal(QCursor::pos());
+  switch (event->type()) {
+    case QEvent::MouseMove:
+      return static_cast<const QMouseEvent*>(event)->position().toPoint();
+    case QEvent::HoverEnter:
+    case QEvent::HoverMove:
+      return static_cast<const QHoverEvent*>(event)->position().toPoint();
+    default:
+      return widget->mapFromGlobal(QCursor::pos());
+  }
 }
 }  // namespace
 HoverHintController::HoverHintController(QWidget* rootWindow, QObject* parent) : QObject(parent), m_rootWindow(rootWindow) {
@@ -39,6 +45,7 @@ void HoverHintController::setTarget(TransientLabel* target) {
 void HoverHintController::clearHint() {
   m_delay.stop();
   m_source.clear();
+  m_lastItemIndex = QPersistentModelIndex{};
   m_hint.clear();
   if (m_target) m_target->showHover({});
 }
@@ -52,21 +59,34 @@ void HoverHintController::queueHint(QWidget* source, const QString& text) {
 }
 bool HoverHintController::eventFilter(QObject* object, QEvent* event) {
   if (!m_target || !m_rootWindow) return false;
+  const auto type = event->type();
+  if (type != QEvent::Show && type != QEvent::ToolTip && type != QEvent::MouseButtonPress && type != QEvent::Leave && type != QEvent::HoverLeave &&
+      type != QEvent::Hide && type != QEvent::Enter && type != QEvent::HoverEnter && type != QEvent::MouseMove && type != QEvent::HoverMove)
+    return false;
   auto* widget = qobject_cast<QWidget*>(object);
   if (!widget) return false;
-  const auto type = event->type();
   // Dialogs retain their own tooltips and never publish a pending main hint.
-  bool owned = false;
-  for (QObject* ancestor = object; ancestor; ancestor = ancestor->parent()) {
-    if (ancestor == m_rootWindow) owned = true;
-    if (qobject_cast<QDialog*>(ancestor)) {
+  QWidget* const topWindow = widget->window();
+  QMenu* menu = nullptr;
+  if (topWindow != m_rootWindow) {
+    if (qobject_cast<QDialog*>(topWindow)) {
       if (type == QEvent::Show) clearHint();
       return false;
     }
-  }
-  auto* menu = qobject_cast<QMenu*>(widget);
-  if (widget->window() != m_rootWindow) {
-    if (!menu || !owned) return false;
+    menu = qobject_cast<QMenu*>(widget);
+    if (!menu) return false;
+    bool owned = false;
+    for (QObject* ancestor = menu->parent(); ancestor; ancestor = ancestor->parent()) {
+      if (qobject_cast<QDialog*>(ancestor)) {
+        if (type == QEvent::Show) clearHint();
+        return false;
+      }
+      if (ancestor == m_rootWindow) {
+        owned = true;
+        break;
+      }
+    }
+    if (!owned) return false;
   }
   if (type == QEvent::ToolTip) return true;
   if (type == QEvent::MouseButtonPress) {
@@ -77,6 +97,7 @@ bool HoverHintController::eventFilter(QObject* object, QEvent* event) {
     if (m_source && (widget == m_source || widget->isAncestorOf(m_source))) {
       m_delay.stop();
       m_source.clear();
+      m_lastItemIndex = QPersistentModelIndex{};
       m_hint.clear();
       m_delay.start();
     }
@@ -86,12 +107,21 @@ bool HoverHintController::eventFilter(QObject* object, QEvent* event) {
   const auto position = eventPosition(widget, event);
   QString hint;
   if (menu) {
-    const auto* action = menu->actionAt(position);
+    m_lastItemIndex = QPersistentModelIndex{};
+    auto* action = menu->actionAt(position);
     if (action && action->toolTip() != action->text()) hint = action->toolTip();
   } else {
-    if (auto* bar = qobject_cast<QTabBar*>(widget)) hint = bar->tabToolTip(bar->tabAt(position));
-    if (auto* view = qobject_cast<QAbstractItemView*>(widget->parentWidget()); view && view->viewport() == widget)
-      hint = view->indexAt(position).data(Qt::ToolTipRole).toString();
+    if (auto* bar = qobject_cast<QTabBar*>(widget)) {
+      m_lastItemIndex = QPersistentModelIndex{};
+      hint = bar->tabToolTip(bar->tabAt(position));
+    } else if (auto* view = qobject_cast<QAbstractItemView*>(widget->parentWidget()); view && view->viewport() == widget) {
+      const auto index = view->indexAt(position);
+      if (widget == m_source && index.isValid() && index == m_lastItemIndex) return false;
+      m_lastItemIndex = index;
+      hint = index.data(Qt::ToolTipRole).toString();
+    } else {
+      m_lastItemIndex = QPersistentModelIndex{};
+    }
     if (hint.isEmpty()) {
       auto* ancestor = widget;
       while (ancestor && ancestor->toolTip().isEmpty() && ancestor != m_rootWindow) ancestor = ancestor->parentWidget();

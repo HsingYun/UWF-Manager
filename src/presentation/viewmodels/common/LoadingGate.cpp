@@ -56,6 +56,13 @@ void LoadingGate::cancel() {
 }
 void LoadingGate::finish() {
   if (!m_active) return;
+  if (m_progressVisible && m_elapsed.isValid()) {
+    const auto remaining = timing::kMinimumProgressDisplayDuration - std::chrono::milliseconds{m_elapsed.elapsed()};
+    if (remaining > std::chrono::milliseconds::zero()) {
+      m_timer.start(remaining);
+      return;
+    }
+  }
   auto completion = std::move(m_completion);
   m_active = false;
   m_elapsed.invalidate();

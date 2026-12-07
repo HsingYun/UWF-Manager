@@ -10,8 +10,8 @@
 
 #include "application/identity/contracts/ObjectIdentity.h"
 #include "application/paths/PathPolicy.h"
-#include "domain/uwf/policies/RegistryCommitPolicy.h"
-#include "domain/uwf/policies/RegistryExclusionPolicy.h"
+#include "domain/uwf/policies/CommitPolicy.h"
+#include "domain/uwf/policies/ExclusionPolicy.h"
 #include "foundation/text/Utf8.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/common/PresentationText.h"
@@ -19,33 +19,13 @@
 namespace uwf::presentation {
 namespace {
 bool validRegistryText(const QString& text) { return !text.contains(QChar::Null) && isValidUtf16(QStringView(text)); }
-struct ChildDescription {
-  std::string name;
-  RegistryPickerViewModel::SubkeyState subkeys;
-};
-QString observationError(const std::exception_ptr& failure) {
-  try {
-    std::rethrow_exception(failure);
-  } catch (const std::exception& error) {
-    return QString::fromUtf8(error.what());
-  } catch (...) {
-    return PresentationText::tr("The operation failed with an unknown error.");
-  }
-}
-std::vector<ChildDescription> readChildren(const app::RegistryBrowser& browser, const QString& path, std::stop_token stop) {
-  using Subkeys = RegistryPickerViewModel::SubkeyState;
+std::vector<std::string> readChildren(const app::RegistryBrowser& browser, const QString& path, std::stop_token stop) {
   const bool machineRoot = path == QLatin1String("HKEY_LOCAL_MACHINE");
-  std::vector<ChildDescription> children;
+  std::vector<std::string> children;
   for (const auto& name : browser.subkeyNames(path.toStdString(), stop)) {
     if (stop.stop_requested()) return {};
     if (machineRoot && name.starts_with("PERSISTENT_")) continue;
-    Subkeys subkeys = Subkeys::Unknown;
-    try {
-      subkeys = browser.hasSubkeys((path + '\\' + QString::fromStdString(name)).toStdString(), stop) ? Subkeys::Present : Subkeys::Absent;
-    } catch (const std::system_error&) {
-      // The parent enumeration established existence, not child readability.
-    }
-    children.push_back({name, subkeys});
+    children.push_back(name);
   }
   return children;
 }
@@ -99,57 +79,94 @@ bool RegistryPickerViewModel::hasChildren(const QModelIndex& parent) const {
   const auto* owner = node(parent);
   if (!owner || (parent.isValid() && parent.column() != 0)) return false;
   if (!parent.isValid()) return !m_root.children.empty();
-  return owner->availability != KeyAvailability::Pruned && (!owner->children.empty() || (!owner->loaded && owner->subkeys != SubkeyState::Absent));
+  return owner->availability != KeyAvailability::Pruned && (!owner->children.empty() || !owner->loaded);
 }
 bool RegistryPickerViewModel::canFetchMore(const QModelIndex& parent) const {
   const auto* item = node(parent);
-  return parent.isValid() && parent.column() == 0 && item && !item->loaded && !item->loading && !item->failed &&
-         item->availability != KeyAvailability::Pruned && item->subkeys != SubkeyState::Absent;
+  return parent.isValid() && parent.column() == 0 && item && !item->loaded && !item->loading && !item->failed && item->availability != KeyAvailability::Pruned;
 }
 void RegistryPickerViewModel::fetchMore(const QModelIndex& parent) { loadChildren(parent); }
-void RegistryPickerViewModel::navigateTo(const QString& path) {
+void RegistryPickerViewModel::navigateTo(const QString& path, const NavigationMode mode) {
   m_result.reset();
+  const bool wasNavigating = m_navigating;
+  const bool wasExact = exactNavigationPending();
+  m_navigationMode = mode;
   if (!validRegistryText(path)) {
     m_navigationPath.clear();
     m_navigating = false;
-    emit navigationFinished({});
+    const QPointer self(this);
+    emit navigationFinished({NavigationResult::Status::NotFound, {}, {}, {}});
+    if (self && wasNavigating) emit navigationStateChanged();
     return;
   }
   m_navigationPath = app::paths::expandRegistryHive(path);
   m_navigating = true;
-  continueNavigation();
+  const QPointer self(this);
+  if (!wasNavigating || wasExact != exactNavigationPending()) emit navigationStateChanged();
+  if (self && m_navigating) continueNavigation();
+}
+void RegistryPickerViewModel::cancelNavigation() {
+  m_navigationPath.clear();
+  if (std::exchange(m_navigating, false)) emit navigationStateChanged();
 }
 void RegistryPickerViewModel::continueNavigation() {
   if (!m_navigating || !m_rootsReady || m_advancingNavigation) return;
-  QModelIndex selected;
+  NavigationResult outcome;
   {
     const QScopedValueRollback guard(m_advancingNavigation, true);
     const auto parts = m_navigationPath.split('\\', Qt::SkipEmptyParts);
     QModelIndex current;
-    for (qsizetype part = 0; part < parts.size(); ++part) {
-      if (current.isValid()) {
-        const auto* item = node(current);
-        if (!item->loaded && !item->failed && item->availability != KeyAvailability::Pruned) {
-          loadChildren(current);
-          return;
-        }
-        if (item->failed) break;
+    bool exactMatch = !parts.isEmpty();
+    std::optional<std::pair<QString, QString>> accessFailure;
+    if (m_root.children.empty()) {
+      if (const auto rootError = m_keyErrors.find(QString{}); rootError != m_keyErrors.cend()) {
+        exactMatch = false;
+        accessFailure.emplace(QString{}, rootError->second);
+      } else {
+        exactMatch = false;
       }
-      QModelIndex found;
-      for (int row = 0; row < rowCount(current); ++row) {
-        const auto candidate = index(row, 0, current);
-        if (app::equalObjectNames(candidate.data().toString(), parts[part])) {
-          found = candidate;
+    } else {
+      for (qsizetype part = 0; part < parts.size(); ++part) {
+        if (current.isValid()) {
+          const auto* item = node(current);
+          if (!item->loaded && !item->failed && item->availability != KeyAvailability::Pruned) {
+            loadChildren(current);
+            return;
+          }
+          if (item->failed) {
+            exactMatch = false;
+            const auto foundError = m_keyErrors.find(item->path);
+            accessFailure.emplace(item->path, foundError != m_keyErrors.cend() ? foundError->second : QString{});
+            break;
+          }
+        }
+        QModelIndex found;
+        for (int row = 0; row < rowCount(current); ++row) {
+          const auto candidate = index(row, 0, current);
+          if (app::equalObjectNames(candidate.data().toString(), parts[part])) {
+            found = candidate;
+            break;
+          }
+        }
+        if (!found.isValid()) {
+          exactMatch = false;
           break;
         }
+        current = found;
       }
-      if (!found.isValid()) break;
-      current = found;
     }
     m_navigating = false;
-    selected = current;
+    const auto selected = (m_navigationMode == NavigationMode::Exact && !exactMatch) ? QModelIndex{} : current;
+    if (accessFailure)
+      outcome = {NavigationResult::Status::AccessFailed, selected, std::move(accessFailure->first), std::move(accessFailure->second)};
+    else if (exactMatch)
+      outcome = {NavigationResult::Status::Resolved, selected, {}, {}};
+    else
+      outcome = {NavigationResult::Status::NotFound, selected, {}, {}};
   }
-  emit navigationFinished(selected);
+  const QPointer self(this);
+  emit navigationFinished(outcome);
+  if (self) emit navigationStateChanged();
 }
 bool RegistryPickerViewModel::childrenLoading(const QModelIndex& parent) const {
   const auto* item = node(parent);
@@ -161,18 +178,18 @@ void RegistryPickerViewModel::loadChildren(const QModelIndex& parent) {
   if (owner->loaded || owner->loading || owner->availability == KeyAvailability::Pruned) return;
   owner->loading = true;
   owner->failed = false;
-  if (!owner->loader) owner->loader = std::make_unique<AsyncTask>(this);
+  if (!owner->loader) owner->loader = std::make_unique<AsyncTask>();
   const QPersistentModelIndex target(parent);
   const auto generation = m_treeGeneration;
   const auto path = owner->path;
   owner->loader->start(
       [browser = m_browser, path](std::stop_token stop) { return readChildren(*browser, path, stop); },
-      [this, target, generation, path](AsyncResult<std::vector<ChildDescription>> outcome) {
+      [this, target, generation, path](AsyncResult<std::vector<std::string>> outcome) {
         if (generation != m_treeGeneration || !target.isValid()) return;
         auto* item = node(target);
         item->loading = false;
         if (const auto* failure = std::get_if<std::exception_ptr>(&outcome)) {
-          const auto message = observationError(*failure);
+          const auto message = PresentationText::exceptionMessage(*failure);
           item->failed = true;
           m_keyErrors.insert_or_assign(path, message);
           const QPointer self(this);
@@ -187,33 +204,35 @@ void RegistryPickerViewModel::loadChildren(const QModelIndex& parent) {
           if (self && generation == m_treeGeneration) continueNavigation();
           return;
         }
-        const auto descriptions = std::get<std::vector<ChildDescription>>(std::move(outcome));
+        const auto names = std::get<std::vector<std::string>>(std::move(outcome));
         std::vector<std::unique_ptr<Node>> items;
-        for (const auto& description : descriptions) {
+        items.reserve(names.size());
+        for (const auto& name : names) {
           auto child = std::make_unique<Node>();
-          child->name = QString::fromStdString(description.name);
+          child->name = QString::fromStdString(name);
           child->path = path + '\\' + child->name;
           child->parent = item;
           child->row = static_cast<int>(items.size());
           child->availability = availabilityOf(child->path);
-          child->subkeys = description.subkeys;
           items.push_back(std::move(child));
         }
         const bool recovered = m_keyErrors.erase(path) != 0;
         item->failed = false;
-        item->loaded = true;
         const QPointer self(this);
         if (!items.empty()) {
           m_treePublishing = true;
           beginInsertRows(target, 0, static_cast<int>(items.size()) - 1);
           if (!self) return;
           // A reentrant reset is deferred until this promised insertion closes.
+          item->loaded = true;
           item->children = std::move(items);
           endInsertRows();
           if (!self) return;
           finishTreePublication();
-        } else
+        } else {
+          item->loaded = true;
           emit dataChanged(target, target);
+        }
         if (!self || generation != m_treeGeneration || !target.isValid()) return;
         if (recovered && m_accessError && m_accessError->operation == AccessError::Operation::Keys && app::equalObjectNames(m_accessError->key, path))
           loadValues(m_detailKey);
@@ -258,7 +277,7 @@ void RegistryPickerViewModel::resetTree() {
   m_valuesTask.cancel();
   cancelChildren(m_root);
   m_rootsReady = false;
-  m_navigating = false;
+  const bool wasNavigating = std::exchange(m_navigating, false);
   if (m_treePublishing || m_valuesPublishing) {
     m_resetPending = true;
     return;
@@ -287,16 +306,17 @@ void RegistryPickerViewModel::resetTree() {
       [this, generation](AsyncResult<std::vector<std::string>> outcome) {
         if (generation != m_treeGeneration) return;
         std::vector<std::unique_ptr<Node>> roots;
-        if (const auto* failure = std::get_if<std::exception_ptr>(&outcome))
-          m_accessError = AccessError{AccessError::Operation::Keys, {}, observationError(*failure)};
-        else
+        if (const auto* failure = std::get_if<std::exception_ptr>(&outcome)) {
+          const auto message = PresentationText::exceptionMessage(*failure);
+          m_keyErrors.insert_or_assign(QString{}, message);
+          m_accessError = AccessError{AccessError::Operation::Keys, {}, message};
+        } else
           for (const auto& hive : std::get<std::vector<std::string>>(outcome)) {
             auto item = std::make_unique<Node>();
             item->name = item->path = QString::fromStdString(hive);
             item->parent = &m_root;
             item->row = static_cast<int>(roots.size());
             item->availability = availabilityOf(item->path);
-            item->subkeys = SubkeyState::Present;
             roots.push_back(std::move(item));
           }
         const QPointer self(this);
@@ -315,6 +335,7 @@ void RegistryPickerViewModel::resetTree() {
         if (self && generation == m_treeGeneration) continueNavigation();
       });
   emit accessStateChanged();
+  if (self && wasNavigating && generation == m_treeGeneration) emit navigationStateChanged();
 }
 void RegistryPickerViewModel::loadValues(const QString& key) {
   const auto ticket = ++m_valueGeneration;
@@ -354,7 +375,7 @@ void RegistryPickerViewModel::beginValueRequest(const std::uint64_t ticket) {
           if (generation != m_treeGeneration || ticket != m_valueGeneration) return;
           const QPointer self(this);
           if (const auto* failure = std::get_if<std::exception_ptr>(&outcome))
-            m_accessError = AccessError{AccessError::Operation::Values, key, observationError(*failure)};
+            m_accessError = AccessError{AccessError::Operation::Values, key, PresentationText::exceptionMessage(*failure)};
           else {
             m_valuesKey = app::paths::expandRegistryHive(key);
             m_valuesPublishing = true;
@@ -406,6 +427,7 @@ RegistryPickerViewModel::KeyAvailability RegistryPickerViewModel::standardAvaila
   return KeyAvailability::Pruned;
 }
 bool RegistryPickerViewModel::canAccept(const QString& key, const std::optional<QString>& valueName) const {
+  if (exactNavigationPending()) return false;
   if (!validRegistryText(key) || (valueName && !validRegistryText(*valueName))) return false;
   if (key.isEmpty() || availabilityOf(key) != KeyAvailability::Selectable) return false;
   if (m_mode == Mode::Exclusion) return true;

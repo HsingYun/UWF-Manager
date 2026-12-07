@@ -9,10 +9,10 @@
 #include <QSet>
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
-
-#include "foundation/text/ObjectNameComparison.h"
 
 namespace uwf::test::tools {
 namespace {
@@ -69,7 +69,16 @@ QJsonObject compareImageDirectories(const QString& reference, const QString& act
   const QDir referenceDirectory(reference);
   const QDir actualDirectory(actual);
   if (!referenceDirectory.exists() || !actualDirectory.exists()) throw std::runtime_error("Both capture directories must exist.");
-  if (compareObjectNames(QFileInfo(reference).canonicalFilePath().toStdU16String(), QFileInfo(actual).canonicalFilePath().toStdU16String()) == 0)
+  const auto toFilesystemPath = [](const QString& value) {
+#if defined(_WIN32)
+    return std::filesystem::path(value.toStdWString());
+#else
+    return std::filesystem::path(value.toStdString());
+#endif
+  };
+  std::error_code equivalenceError;
+  if (std::filesystem::equivalent(toFilesystemPath(referenceDirectory.absolutePath()), toFilesystemPath(actualDirectory.absolutePath()), equivalenceError) &&
+      !equivalenceError)
     throw std::runtime_error("Reference and actual directories must differ.");
   if (expectedCount < 0) throw std::runtime_error("Expected image count cannot be negative.");
   const auto referenceNames = imageNames(referenceDirectory);

@@ -13,6 +13,7 @@
 #include "application/registry/contracts/RegistryCommitTypes.h"
 #include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
 #include "application/uwf/adapters/UwfReadState.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 
 namespace uwf::test::application {
@@ -34,6 +35,7 @@ class UwfMaintenanceFixture final {
     bool configuredVolume = true;
     bool protectedVolume = true;
     bool filterEnabled = true;
+    app::UwfCapability uwfCapability = app::UwfCapability::Available;
     // This fixture explicitly models its selected volume as the system volume.
     // Tests for independent C:/D: protection arrange a different identity here.
     std::optional<std::string> systemVolumeId = std::string(volumeId);
@@ -59,6 +61,8 @@ class UwfMaintenanceFixture final {
   };
   const std::shared_ptr<State> state = std::make_shared<State>();
   const std::shared_ptr<uwf::simulation::FakeUwfBackend> backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+
+  const std::shared_ptr<compat::Uwf> system = uwf::simulation::makeSimulatedUwf(backend);
 
   // Resolve real temporary paths before arranging the simulated UWF row/data.
   // Never replace failed physical resolution with the fixed memory-fixture ID.
@@ -97,10 +101,15 @@ class UwfMaintenanceFixture final {
     for (const auto& target : targets) stageRegistryValue(target.key, target.valueName);
   }
 
+  void seed(simulation::FakeUwfBackend::State machine) const {
+    backend->seed(std::move(machine));
+    if (auto refresh = system->refreshState(); refresh.failure) throw compat::Error(*refresh.failure);
+  }
+
   [[nodiscard]] std::shared_ptr<app::UwfMaintenanceRepository> repository() const {
     auto seeded = backend->snapshot();
-    seeded.runtime.systemVolumeId = state->systemVolumeId;
-    seeded.runtime.fileMaintenancePrefixes[state->volumeId] = state->drive.toStdString();
+    seeded.runtime.host.systemVolumeId = state->systemVolumeId;
+    seeded.runtime.host.fileMaintenancePrefixes[state->volumeId] = state->drive.toStdString();
     seeded.current.filterEnabled = state->filterEnabled;
     seeded.current.volumes.clear();
     if (state->configuredVolume) {
@@ -120,8 +129,8 @@ class UwfMaintenanceFixture final {
       seeded.current.volumes.emplace(state->volumeId, std::move(volume));
     }
     seeded.next = seeded.current;
-    backend->seed(std::move(seeded));
-    return std::make_shared<Repository>(app::uwfMaintenanceRepository(backend), state);
+    seed(std::move(seeded));
+    return std::make_shared<Repository>(app::uwfMaintenanceRepository(system), state);
   }
 
  private:
@@ -165,6 +174,11 @@ class UwfMaintenanceFixture final {
       check(m_state->beforeRegistryCommit, m_state->registryCommitFailure);
       return m_target->commitDeletion(key, valueName);
     }
+    app::WriteEffect commitHistoricalDeletion(const std::string& key, const std::optional<std::string>& valueName) const override {
+      m_state->registryDeletions.push_back({key, valueName});
+      check(m_state->beforeRegistryCommit, m_state->registryCommitFailure);
+      return m_target->commitHistoricalDeletion(key, valueName);
+    }
 
    private:
     std::shared_ptr<app::UwfRegistryMaintenanceTarget> m_target;
@@ -174,20 +188,26 @@ class UwfMaintenanceFixture final {
    public:
     Repository(std::shared_ptr<app::UwfMaintenanceRepository> repository, std::shared_ptr<State> state)
         : m_repository(std::move(repository)), m_state(std::move(state)) {}
-    app::CommitRequirement fileCommitRequirement(const std::string& volumeId) const override {
+    app::UwfCapability uwfCapability() const override { return m_state->uwfCapability; }
+    app::CommitRequirement fileCommitRequirement(const std::string& targetVolumeId) const override {
       ++m_state->filterReads;
       check(m_state->beforeFilter, m_state->filterFailure);
-      return m_repository->fileCommitRequirement(volumeId);
+      return m_repository->fileCommitRequirement(targetVolumeId);
     }
     app::CommitRequirement registryCommitRequirement() const override {
       ++m_state->filterReads;
       check(m_state->beforeFilter, m_state->filterFailure);
       return m_repository->registryCommitRequirement();
     }
-    app::AutomaticCommitDisposition automaticFileCommitDisposition(const std::string& volumeId) const override {
-      return m_repository->automaticFileCommitDisposition(volumeId);
+    app::CommitRequirement registryDeletionCommitRequirement() const override {
+      ++m_state->filterReads;
+      check(m_state->beforeFilter, m_state->filterFailure);
+      return m_repository->registryDeletionCommitRequirement();
     }
-    void refreshAutomaticCommitState() const override { m_repository->refreshAutomaticCommitState(); }
+    app::AutomaticCommitDisposition automaticFileCommitDisposition(const std::string& targetVolumeId) const override {
+      return m_repository->automaticFileCommitDisposition(targetVolumeId);
+    }
+    void refreshAutomaticCommitState(const std::stop_token stop = {}) const override { m_repository->refreshAutomaticCommitState(stop); }
     app::CommitRequirement registryWriteRequirement() const override {
       ++m_state->filterReads;
       check(m_state->beforeFilter, m_state->filterFailure);
@@ -206,7 +226,8 @@ class UwfMaintenanceFixture final {
       auto target = m_repository->prepareRegistryMaintenance();
       return target ? std::make_shared<RegistryTarget>(std::move(target), m_state) : nullptr;
     }
-    std::shared_ptr<app::UwfRegistryExclusionConfiguration> prepareRegistryExclusions() const override { return m_repository->prepareRegistryExclusions(); }
+    std::vector<std::string> nextRegistryExclusions() const override { return m_repository->nextRegistryExclusions(); }
+    void addNextRegistryExclusion(const std::string& key) const override { m_repository->addNextRegistryExclusion(key); }
     std::function<void()> preparePowerAction(const app::PowerAction action) const override { return m_repository->preparePowerAction(action); }
 
    private:

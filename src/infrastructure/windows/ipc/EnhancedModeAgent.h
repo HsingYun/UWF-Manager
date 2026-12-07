@@ -6,16 +6,11 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <thread>
 
 #include "application/enhanced/contracts/EnhancedModeAgentConnection.h"
-
-namespace uwf::windows {
-enum class EnhancedAgentControl : std::uint8_t;
-}
 
 namespace uwf::windows {
 
@@ -28,20 +23,18 @@ class EnhancedModeAgent final : public app::EnhancedModeAgentConnection {
   void start() override;
   void stop() override;
   [[nodiscard]] bool running() const override;
-  [[nodiscard]] bool markPreshutdownCommitHandled() override;
-  [[nodiscard]] bool requirePreshutdownCommit() override;
+  [[nodiscard]] app::PreshutdownCommitControl preparePreshutdownControl() const override;
 
  private:
   struct ControlChannel;
   void run(std::stop_token stopToken);
-  [[nodiscard]] bool sendControl(EnhancedAgentControl control);
   [[nodiscard]] bool waitBeforeReconnect(std::stop_token stopToken, std::chrono::milliseconds delay);
 
   std::mutex m_waitMutex;
   std::condition_variable m_waitChanged;
   std::atomic_bool m_workerActive{false};
   std::jthread m_thread;
-  std::unique_ptr<ControlChannel> m_control;
+  std::shared_ptr<ControlChannel> m_control;
 };
 
 [[nodiscard]] std::unique_ptr<app::EnhancedModeAgentConnection> createEnhancedModeAgent();

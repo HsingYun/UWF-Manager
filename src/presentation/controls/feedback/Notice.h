@@ -27,6 +27,7 @@ class Notice final : public QWidget {
  private:
   Tone m_tone = Tone::Neutral;
   bool m_flat = false;
+  bool m_customIcon = false;
   IconView* m_icon;
   AlignedGraphic* m_iconHost;
   TextLabel* m_heading;

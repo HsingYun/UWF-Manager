@@ -8,7 +8,7 @@
 #include <string_view>
 #include <utility>
 
-#include "application/staging/editing/FileStagingPath.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 
 namespace uwf::windows {
 using app::FileStagingEntry;

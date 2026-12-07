@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,7 +18,33 @@
 #include "application/operations/contracts/OperationError.h"
 #include "application/staging/contracts/AutomaticCommitDisposition.h"
 
+namespace uwf::core {
+struct UwfSnapshot;
+}
+
 namespace uwf::app {
+struct OverlayPolicySnapshot;
+
+inline constexpr std::string_view kFileStagingRegistryRoot = R"(HKEY_LOCAL_MACHINE\SOFTWARE\HsingYun\UWF Manager)";
+inline constexpr std::string_view kFileStagingRegistryKey = R"(HKEY_LOCAL_MACHINE\SOFTWARE\HsingYun\UWF Manager\FileStaging)";
+inline constexpr std::string_view kFileStagingEntriesValue = "Entries";
+inline constexpr const char* kStagingListChangedError = "The saved file staging list changed after this plan was opened. Refresh and review the changes.";
+inline constexpr const char* kStagingListMismatchError = "The saved file staging list does not match the accepted plan.";
+inline constexpr const char* kStagingExclusionConflictError =
+    "UWF exclusion settings prevent a reliable commit of the file staging list. Remove the conflicting exclusion and restart before applying this change.";
+
+[[nodiscard]] bool isFileStagingRegistryRoot(const QString& key);
+// Ownership recognition strips trailing separators so malformed variants still
+// match this application-owned metadata key without treating them as valid
+// driver exclusion coverage for descendants.
+[[nodiscard]] bool isOwnedFileStagingRegistryRoot(const QString& key);
+// Whether current UWF registry exclusions prevent a reliable durable commit of
+// the file staging list when registry writes require explicit UWF commit.
+[[nodiscard]] bool hasStagingRegistryExclusionConflict(const core::UwfSnapshot& snapshot, const OverlayPolicySnapshot& policy);
+// Staging paths must preserve their exact Unicode identity through UTF-8
+// persistence and management commands; malformed UTF-16 is never repaired.
+// This is syntax admission, independent of mounts, existence and binding.
+[[nodiscard]] bool isAbsoluteLocalFileStagingPath(const QString& path);
 
 enum class FileStagingKind {
   File,
@@ -33,13 +60,14 @@ struct FileStagingEntry {
 
   bool operator==(const FileStagingEntry& other) const { return kind == other.kind && path == other.path; }
 };
-using FileStagingVolumeIdentities = std::map<QString, std::string, ObjectNameLess>;
+using FileStagingVolumeIdentities = VolumeIdentities;
 
 // Prepared host observations. Publishing a receipt must not resolve paths again.
 struct FileStagingProjection {
   QList<FileStagingEntry> entries;
   FileStagingVolumeIdentities volumes;
   std::map<QString, QString, ObjectNameLess> drives;
+  QList<FileStagingEntry> covered{};
 };
 
 struct FileStagingChanges {
@@ -112,35 +140,6 @@ struct FileStagingCommitResult {
     for (const auto& failure : failures)
       if (failure.operation) combined = combineWriteEffects(combined, failure.operation->effect);
     return combined;
-  }
-};
-
-// A staging task can fail before producing a commit result (for example while
-// reading the saved list). Power flows retain this summary across preparation
-// and commit polling to distinguish target failures from infrastructure errors.
-enum class FileStagingCommandOutcome { Succeeded, CompletedWithFailures, Failed };
-
-struct FileStagingCommandResult {
-  FileStagingCommandOutcome outcome = FileStagingCommandOutcome::Succeeded;
-  std::size_t discoveredFiles = 0;
-  std::size_t committedFiles = 0;
-  std::size_t skippedFiles = 0;
-  std::size_t skippedEntries = 0;
-  std::size_t failedTargets = 0;
-  QString detail;
-
-  std::size_t pausedEntries = 0;
-  std::size_t pausedFiles = 0;
-
-  [[nodiscard]] static FileStagingCommandResult infrastructureFailure(QString detail) {
-    FileStagingCommandResult result;
-    result.outcome = FileStagingCommandOutcome::Failed;
-    result.detail = std::move(detail);
-    return result;
-  }
-
-  [[nodiscard]] bool completed() const {
-    return outcome == FileStagingCommandOutcome::Succeeded || outcome == FileStagingCommandOutcome::CompletedWithFailures;
   }
 };
 

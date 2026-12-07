@@ -17,12 +17,12 @@ QString overlayUsageToolTip(const app::OverlayUsageState& state) {
   const auto freshness = overlayUsageFreshnessText(state);
   const auto appendFreshness = [&freshness](QString text) { return freshness.isEmpty() ? text : text + u'\n' + freshness; };
   if (const auto* enabled = std::get_if<OverlayUsageEnabled>(&state)) {
-    const QLocale numbers(QLocale::English, QLocale::UnitedStates);
     const auto used = enabled->runtime.currentConsumptionMb;
-    const auto total = static_cast<qulonglong>(core::overlayTotalMb(enabled->runtime));
-    const auto percentage = total == 0 ? 0.0 : static_cast<double>(used) * 100.0 / static_cast<double>(total);
-    return appendFreshness(
-        QStringLiteral("UWF Manager\n%1% (%2/%3 MB)").arg(QString::number(percentage, 'f', 0), numbers.toString(used), numbers.toString(total)));
+    const auto total = core::overlayTotalMb(enabled->runtime);
+    if (total == 0) return appendFreshness(QStringLiteral("UWF Manager\n—"));
+    const QLocale numbers;
+    return appendFreshness(QStringLiteral("UWF Manager\n%1 (%2/%3 MB)")
+                               .arg(formatOverlayUsagePercent(used, total), numbers.toString(used), numbers.toString(static_cast<qulonglong>(total))));
   }
   return appendFreshness(QStringLiteral("UWF Manager\n") + (std::holds_alternative<OverlayUsageDisabled>(state)
                                                                 ? PresentationText::tr("UWF: Disabled")
@@ -32,47 +32,41 @@ OverlayViewModel::OverlayViewModel(std::shared_ptr<OverlayUsageReader> reader, c
   m_usageTimer.setInterval(refreshInterval);
   connect(&m_usageTimer, &QTimer::timeout, this, &OverlayViewModel::refreshUsage);
 }
-void OverlayViewModel::applySnapshot(const core::UwfSnapshot& snapshot, const bool usageSampled) {
-  if (usageSampled || !snapshot.uwfAvailable || !snapshot.current.filter.enabled) m_read.cancel();
-  const QPointer guard(this);
-  if (usageSampled) m_usageRefreshFailed = false;
-  m_currentConfig = snapshot.current.overlay;
-  const auto observation = overlayUsageObservation(m_usage);
-  const auto retainObservation = [&](auto value) -> OverlayUsageState {
-    static_cast<OverlayUsageObservation&>(value) = observation;
-    return value;
-  };
-  if (snapshot.uwfAvailable) {
-    m_hasCommittedSnapshot = true;
-    if (!observationPaused() && (usageSampled || !m_usageTimer.isActive())) m_usageTimer.start();
-    if (snapshot.current.filter.enabled) {
-      if (usageSampled) {
-        publishUsageState(OverlayUsageEnabled{snapshot.runtime, m_currentConfig});
-      } else if (const auto* previous = std::get_if<OverlayUsageEnabled>(&m_usage)) {
-        auto projected = *previous;
-        projected.config = m_currentConfig;
-        publishUsageState(projected, false);
-      } else {
-        // Configuration can establish that UWF is active, but cannot create a
-        // complete usage sample. The independent poll will supply that sample.
-        publishUsageState(retainObservation(OverlayUsageUnavailable{}), false);
-      }
-    } else {
-      publishUsageState(usageSampled ? OverlayUsageState{OverlayUsageDisabled{}} : retainObservation(OverlayUsageDisabled{}), usageSampled);
-    }
-  } else {
-    m_hasCommittedSnapshot = false;
-    m_usageTimer.stop();
-    publishUsageState(usageSampled ? OverlayUsageState{OverlayUsageUnavailable{}} : retainObservation(OverlayUsageUnavailable{}), usageSampled);
+void OverlayViewModel::applySnapshot(const core::UwfSnapshot& snapshot, const bool usageSampled, const std::optional<std::string>& usageError) {
+  if (usageSampled || !snapshot.uwfAvailable || !snapshot.current.filter.enabled) {
+    m_refreshQueued = false;
+    m_read.cancel();
   }
+  const QPointer guard(this);
+  if (usageSampled)
+    m_usageRefreshFailed = false;
+  else if (usageError && snapshot.uwfAvailable && snapshot.current.filter.enabled)
+    m_usageRefreshFailed = true;
+  m_currentConfig = snapshot.current.overlay;
+  m_hasCommittedSnapshot = snapshot.uwfAvailable;
+  if (!snapshot.uwfAvailable || !snapshot.current.filter.enabled)
+    m_usageTimer.stop();
+  else if (usageSampled || !m_usageTimer.isActive())
+    m_usageTimer.start();
+  publishUsageState(projectOverlayUsage(snapshot, m_usage, usageSampled, usageError), usageSampled);
   if (guard) emit availabilityChanged();
+}
+
+void OverlayViewModel::requestFreshUsage() {
+  if (!m_hasCommittedSnapshot) return;
+  if (refreshing()) {
+    m_refreshQueued = true;
+    return;
+  }
+  refreshUsage();
 }
 
 void OverlayViewModel::refreshUsage() {
   // Usage polling requires a committed application snapshot as its baseline.
-  if (!m_hasCommittedSnapshot || observationPaused() || refreshing()) return;
+  if (!m_hasCommittedSnapshot || refreshing()) return;
   m_read.start([reader = m_reader](std::stop_token) { return reader->read(); },
                [this](AsyncResult<OverlayUsageState> result) {
+                 const bool followUp = std::exchange(m_refreshQueued, false);
                  if (const auto* failure = std::get_if<std::exception_ptr>(&result)) {
                    std::string detail;
                    try {
@@ -93,6 +87,7 @@ void OverlayViewModel::refreshUsage() {
                    const QPointer guard(this);
                    publishUsageState(retained);
                    if (guard) emit availabilityChanged();
+                   if (guard && followUp && m_hasCommittedSnapshot) refreshUsage();
                    return;
                  }
 
@@ -106,20 +101,9 @@ void OverlayViewModel::refreshUsage() {
                  observeOverlayUsageSuccess(observed, std::chrono::system_clock::now());
                  publishUsageState(observed);
                  if (guard) emit availabilityChanged();
+                 if (guard && followUp && m_hasCommittedSnapshot) refreshUsage();
                });
-}
-ObservationPause OverlayViewModel::pauseObservation() {
-  if (++m_observationPauses == 1) {
-    m_usageTimer.stop();
-    m_read.cancel();
-  }
-  return ObservationPause{[owner = QPointer(this)] {
-    if (owner) owner->resumeObservation();
-  }};
-}
-void OverlayViewModel::resumeObservation() {
-  if (m_observationPauses == 0) return;
-  if (--m_observationPauses == 0 && m_hasCommittedSnapshot) m_usageTimer.start();
+  emit availabilityChanged();
 }
 void OverlayViewModel::publishUsageState(const OverlayUsageState& state, const bool usageSampled) {
   m_usage = state;

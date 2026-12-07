@@ -14,11 +14,10 @@
 
 class QPushButton;
 class QTableView;
-class QLabel;
-class QTabWidget;
 
 namespace uwf::ui {
 class CodeEditor;
+class TabView;
 class TextLabel;
 
 namespace dialogs {
@@ -48,8 +47,9 @@ class ImportDialog : public PanelDialog {
   std::array<TextLabel*, 4> m_summaryLabels{};
   QPushButton* m_importBtn = nullptr;
   QPushButton* m_closeBtn = nullptr;
-  QTabWidget* m_tabs = nullptr;
+  TabView* m_tabs = nullptr;
   bool m_reviewRequested = false;
+  bool m_showingResult = false;
 };
 
 }  // namespace uwf::ui

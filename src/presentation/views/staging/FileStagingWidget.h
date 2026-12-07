@@ -31,6 +31,9 @@ class FileStagingWidget : public QWidget {
   [[nodiscard]] bool enhancedModeAvailable() const { return m_viewModel->enhancedModeAvailable(); }
 
  signals:
+  void commitFileRequested(const QString& path, const std::optional<uwf::app::FileCommitTarget>& fileTarget = {},
+                           const std::optional<uwf::app::CommitTargetKind>& expectedKind = {});
+  void revealFileRequested(const QString& path);
   void selectionDetailChanged(const QString& detail);
   void copiedToClipboard();
   void enhancedModeAvailabilityChanged();
@@ -45,7 +48,6 @@ class FileStagingWidget : public QWidget {
  private:
   void rebuild();
   void renderState();
-  void refreshThemedIcons();
 
   std::shared_ptr<presentation::FileStagingViewModel> m_viewModel;
   dialogs::FileDialogProvider& m_fileDialogs;

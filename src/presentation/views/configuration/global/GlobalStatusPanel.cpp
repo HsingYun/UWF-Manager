@@ -7,9 +7,8 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QLabel>
+#include <QIcon>
 #include <QLocale>
-#include <QPainter>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSizePolicy>
@@ -18,11 +17,11 @@
 #include <utility>
 
 #include "application/localization/OverlayTypeText.h"
-#include "foundation/text/ByteFormat.h"
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/Notice.h"
+#include "presentation/controls/feedback/SegmentedBar.h"
 #include "presentation/controls/inputs/ComboBoxSelection.h"
+#include "presentation/controls/inputs/IconActionButton.h"
 #include "presentation/controls/inputs/NumberBox.h"
 #include "presentation/controls/inputs/SelectBox.h"
 #include "presentation/controls/inputs/SwitchButton.h"
@@ -30,40 +29,12 @@
 #include "presentation/controls/layout/Surface.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/design/theme/DesignSystem.h"
-#include "presentation/dialogs/DialogAppearance.h"
-#include "presentation/views/overlay/usage/OverlayUsageBar.h"
+#include "presentation/design/theme/DesignProperties.h"
+#include "presentation/viewmodels/common/ByteFormat.h"
 
 namespace uwf::ui {
 
 using core::OverlayType;
-
-class OverlaySettingsButton final : public QPushButton {
- public:
-  using QPushButton::QPushButton;
-  void setPending(const bool pending) {
-    m_pending = pending;
-    refreshTheme();
-  }
-  void refreshTheme() {
-    setProperty("designIconColor", DesignSystem::instance().color(m_pending ? design::Color::Accent : design::Color::Muted));
-    update();
-  }
-
- protected:
-  void paintEvent(QPaintEvent* event) override {
-    QPushButton::paintEvent(event);
-    if (!m_pending) return;
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(DesignSystem::instance().color(design::Color::Accent));
-    painter.drawEllipse(QRectF(width() - 7, 2, 5, 5));
-  }
-
- private:
-  bool m_pending = false;
-};
 
 namespace {
 
@@ -119,9 +90,9 @@ QComboBox* makeOverlayTypeCombo() {
   return c;
 }
 
-QLabel* makeKey(const char* source) {
+TextLabel* makeKey(const char* source) {
   auto* l = I18n::text(new TextLabel({}, TextStyle::Caption), [source] { return I18n::tr(source); });
-  l->setProperty("designTone", "muted");
+  l->setColorRole(design::Color::Muted);
   l->setWordWrap(false);
   l->setObjectName("statusKey");
   return l;
@@ -176,9 +147,6 @@ QWidget* GlobalStatusPanel::makeSection(const char* title, QGridLayout* inner, Q
   return card;
 }
 
-GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigurationViewModel> model, QWidget* parent)
-    : GlobalStatusPanel(std::move(model), {}, parent) {}
-
 GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigurationViewModel> model,
                                      std::shared_ptr<presentation::OverlayAdvancedViewModel> overlay, QWidget* parent)
     : QWidget(parent), m_viewModel(std::move(model)), m_overlayPolicy(std::move(overlay)) {
@@ -221,7 +189,7 @@ GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigu
   nextRow->setContentsMargins(0, 0, 0, 0);
   nextRow->setSpacing(10);
   m_filterNextText = new TextLabel({}, TextStyle::Eyebrow, this);
-  m_filterNextText->setProperty("designTone", "muted");
+  m_filterNextText->setColorRole(design::Color::Muted);
   nextRow->addWidget(m_filterNextText);
   nextRow->addWidget(m_filterNext);
   filterGrid->addWidget(makeKey(QT_TRANSLATE_NOOP("uwf", "Current session")), 0, 0);
@@ -229,9 +197,9 @@ GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigu
   auto* currentStateLayout = new QHBoxLayout(currentState);
   currentStateLayout->setContentsMargins(0, 0, 0, 0);
   currentStateLayout->setSpacing(5);
-  m_filterCurrentIcon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/status_warning.svg")), 13, design::Color::Muted, currentState);
+  m_filterCurrentIcon = new IconView(QIcon(QStringLiteral(":/icons/status_warning.svg")), 13, design::Color::Muted, currentState);
   m_filterCurrentIcon->setObjectName(QStringLiteral("currentSessionStateIcon"));
-  currentStateLayout->addWidget(new AlignedGraphic(m_filterCurrentIcon, static_cast<TextLabel*>(m_filterCur), currentState));
+  currentStateLayout->addWidget(new AlignedGraphic(m_filterCurrentIcon, m_filterCur, currentState));
   currentStateLayout->addWidget(m_filterCur);
   filterGrid->addWidget(currentState, 0, 1, Qt::AlignTrailing | Qt::AlignVCenter);
   filterGrid->addWidget(makeKey(QT_TRANSLATE_NOOP("uwf", "Next session")), 1, 0);
@@ -275,26 +243,19 @@ GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigu
   overlayGrid->addWidget(makeKey(QT_TRANSLATE_NOOP("uwf", "Critical threshold")), 3, 0);
   overlayGrid->addWidget(m_critNext, 3, 1, Qt::AlignRight);
   for (int row = 0; row < 4; ++row) overlayGrid->setRowMinimumHeight(row, design::settingsRowHeight);
-  m_totalRamMb = m_viewModel->totalRamMb();
-  I18n::bind(m_warnNext, [target = m_warnNext] {
-    target->setToolTip(I18n::tr(
-        "Triggers a warning-level event-log notification when overlay usage reaches this value. When both events are enabled, this value must be lower "
-        "than the critical threshold. Set to 0 to disable only the warning event."));
-  });
-  I18n::bind(m_critNext, [target = m_critNext] {
-    target->setToolTip(
-        I18n::tr("Triggers a critical-level event-log notification when overlay usage reaches this value. When both events are enabled, this value must be "
-                 "higher than the warning threshold. Set to 0 to disable only the critical event."));
-  });
-  m_advancedSettings = new OverlaySettingsButton(this);
+  auto* romHint = new TextLabel({}, TextStyle::Eyebrow, this);
+  romHint->setObjectName(QStringLiteral("overlayRomDiskHint"));
+  romHint->setWordWrap(true);
+  romHint->setColorRole(design::Color::Warning);
+  romHint->hide();
+  m_overlayRomHint = romHint;
+  overlayGrid->addWidget(romHint, 4, 0, 1, 2);
+  m_advancedSettings = new IconActionButton(IconActionButton::Tone::Quiet, this);
   m_advancedSettings->setObjectName(QStringLiteral("overlayAdvancedSettings"));
-  m_advancedSettings->setProperty("designRole", "quiet");
-  m_advancedSettings->setFixedSize(26, 26);
-  m_advancedSettings->setIconSize(QSize(15, 15));
-  m_advancedSettings->setCursor(Qt::PointingHandCursor);
+  m_advancedSettings->setIcon(QIcon(QStringLiteral(":/icons/settings.svg")));
   I18n::bind(m_advancedSettings, [target = m_advancedSettings] {
     target->setToolTip(I18n::tr("Overlay advanced settings"));
-    target->setProperty("accessibleName", I18n::tr("Overlay advanced settings"));
+    setAccessibleLabel(target, I18n::tr("Overlay advanced settings"));
   });
   connect(m_advancedSettings, &QPushButton::clicked, this, &GlobalStatusPanel::advancedSettingsRequested);
   if (m_overlayPolicy) connect(m_overlayPolicy.get(), &presentation::OverlayAdvancedViewModel::stateChanged, this, &GlobalStatusPanel::renderState);
@@ -307,7 +268,7 @@ GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigu
   usageLayout->setSpacing(0);
   auto* caption = new TextLabel(QString{}, TextStyle::Eyebrow, usage);
   I18n::bind(caption, [target = caption] { target->setText(I18n::tr("Current usage")); });
-  caption->setProperty("designTone", "muted");
+  caption->setColorRole(design::Color::Muted);
   usageLayout->addWidget(caption);
   m_usageCaptionGap = new QSpacerItem(0, 5, QSizePolicy::Minimum, QSizePolicy::Fixed);
   usageLayout->addSpacerItem(m_usageCaptionGap);
@@ -323,12 +284,12 @@ GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigu
   usedLabel->setVerticalReference(TextVerticalReference::FontMetrics);
   m_usedLabel = usedLabel;
   m_usedLabel->setObjectName(QStringLiteral("statusCurrent"));
-  m_usedLabel->setProperty("designTone", "muted");
+  m_usedLabel->setColorRole(design::Color::Muted);
   values->addWidget(m_usagePercent);
   values->addStretch();
   values->addWidget(m_usedLabel, 0, Qt::AlignBottom);
   usageLayout->addLayout(values);
-  m_usageBar = new OverlayUsageBar(usage);
+  m_usageBar = new SegmentedBar(usage);
   m_usageBarGap = new QSpacerItem(0, 8, QSizePolicy::Minimum, QSizePolicy::Fixed);
   usageLayout->addSpacerItem(m_usageBarGap);
   usageLayout->addWidget(m_usageBar);
@@ -339,6 +300,12 @@ GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigu
   m_overlayLegend->setObjectName(QStringLiteral("usageLegend"));
   m_overlayLegend->setWordWrap(true);
   m_criticalLegend = new TextLabel({}, TextStyle::Eyebrow, usage);
+  for (auto* legendLabel : {m_overlayLegend, m_criticalLegend}) {
+    auto type = legendLabel->font();
+    type.setPixelSize(10);
+    legendLabel->setFont(type);
+    legendLabel->setColorRole(design::Color::Faint);
+  }
   auto* legend = new QHBoxLayout();
   legend->setContentsMargins(0, 0, 0, 0);
   legend->setSpacing(5);
@@ -358,44 +325,29 @@ GlobalStatusPanel::GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigu
   connect(m_critNext, &QDoubleSpinBox::valueChanged, m_viewModel.get(),
           [model = m_viewModel.get()](double value) { model->editCriticalThreshold(static_cast<int64_t>(value)); });
   connect(m_viewModel.get(), &presentation::GlobalConfigurationViewModel::availabilityChanged, this, &GlobalStatusPanel::renderState);
-  connect(m_viewModel.get(), &presentation::GlobalConfigurationViewModel::usageChanged, this, &GlobalStatusPanel::renderState);
+  connect(m_viewModel.get(), &presentation::GlobalConfigurationViewModel::usageChanged, this, &GlobalStatusPanel::renderUsage);
   connect(m_viewModel.get(), &presentation::GlobalConfigurationViewModel::stateChanged, this, [this] {
     renderEditor();
     renderState();
   });
 
-  connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this](app::Theme) { applyTheme(); });
   renderEditor();
-  applyTheme();
-  I18n::bind(this, [this] { renderState(); });
+  I18n::bind(this, [this] {
+    renderState();
+    renderUsage();
+  });
 }
 
 void GlobalStatusPanel::renderState() {
   renderAvailability();
   refreshTypeDependentUi();
-  renderUsage();
-}
-
-void GlobalStatusPanel::applyTheme() {
-  const auto& theme = ThemeManager::instance();
-  m_advancedSettings->setIcon(theme.icon(QStringLiteral(":/icons/settings.svg")));
-  m_advancedSettings->refreshTheme();
-  for (auto* label : {m_overlayLegend, m_criticalLegend}) {
-    if (!label) continue;
-    auto type = label->font();
-    type.setPixelSize(10);
-    label->setFont(type);
-  }
-  static_cast<TextLabel*>(m_overlayLegend)->setColorRole(design::Color::Faint);
-  static_cast<TextLabel*>(m_criticalLegend)->setColorRole(design::Color::Faint);
-  renderState();
 }
 
 void GlobalStatusPanel::setLayoutSize(const QSize& size) {
   const auto metrics = settingsLayoutMetrics(size);
   for (const auto& section : m_sections) {
     section.rows->setVerticalSpacing(metrics.rowGap);
-    for (int row = 0; row < section.rows->rowCount(); ++row) section.rows->setRowMinimumHeight(row, metrics.rowHeight);
+    for (int row = 0; row < std::min(section.rows->rowCount(), 4); ++row) section.rows->setRowMinimumHeight(row, metrics.rowHeight);
     section.heading->setContentsMargins(metrics.side, metrics.headingTop, metrics.side, metrics.headingBottom);
     section.rows->setContentsMargins(metrics.side, 0, metrics.side, metrics.formBottom.value_or(section.bottomMargin));
   }
@@ -418,25 +370,25 @@ void GlobalStatusPanel::renderEditor() const {
   const QSignalBlocker warningSignals(m_warnNext);
   const QSignalBlocker criticalSignals(m_critNext);
   const auto& draft = m_viewModel->draft();
-  m_filterNext->setChecked(draft.filterEnabled);
+  if (m_filterNext->isChecked() != draft.filterEnabled) m_filterNext->setChecked(draft.filterEnabled);
   setComboValue(m_overlayTypeNext, static_cast<int>(draft.overlay.type));
-  const auto maximum = m_viewModel->maximumRange();
-  const auto critical = m_viewModel->criticalRange();
-  const auto warning = m_viewModel->warningRange();
-  m_maxNext->setRange(maximum.minimum, maximum.maximum);
-  m_maxNext->setValue(draft.overlay.maximumSizeMb);
-  m_critNext->setRange(critical.minimum, critical.maximum);
-  m_critNext->setValue(draft.overlay.criticalThresholdMb);
-  m_warnNext->setRange(warning.minimum, warning.maximum);
-  m_warnNext->setValue(draft.overlay.warningThresholdMb);
-  for (auto* spin : {m_maxNext, m_warnNext, m_critNext}) spin->setFixedWidth(std::max(kNumberFieldWidth, spin->minimumSizeHint().width()));
+  const auto syncSpin = [](QDoubleSpinBox* spin, const auto& range, const double value) {
+    if (spin->minimum() != range.minimum || spin->maximum() != range.maximum) spin->setRange(range.minimum, range.maximum);
+    if (spin->value() != value) spin->setValue(value);
+    const int width = std::max(kNumberFieldWidth, spin->minimumSizeHint().width());
+    if (spin->width() != width) spin->setFixedWidth(width);
+  };
+  syncSpin(m_maxNext, m_viewModel->maximumRange(), draft.overlay.maximumSizeMb);
+  syncSpin(m_critNext, m_viewModel->criticalRange(), draft.overlay.criticalThresholdMb);
+  syncSpin(m_warnNext, m_viewModel->warningRange(), draft.overlay.warningThresholdMb);
 }
 
 void GlobalStatusPanel::refreshTypeDependentUi() {
   const bool isRam = static_cast<OverlayType>(m_overlayTypeNext->currentData().toInt()) == OverlayType::RAM;
+  const uint32_t totalRamMb = m_viewModel->totalRamMb();
 
-  if (isRam && m_totalRamMb > 0)
-    m_maxLabel->setToolTip(I18n::tr("Maximum capacity · RAM %1").arg(QString::fromStdString(formatMb(m_totalRamMb))));
+  if (isRam && totalRamMb > 0)
+    m_maxLabel->setToolTip(I18n::tr("Maximum capacity · RAM %1").arg(presentation::formatMb(totalRamMb)));
   else
     m_maxLabel->setToolTip(QString());
 }
@@ -448,16 +400,27 @@ void GlobalStatusPanel::renderAvailability() const {
   const auto icon = !available ? QStringLiteral(":/icons/status_warning.svg")
                     : enabled  ? QStringLiteral(":/icons/check.svg")
                                : QStringLiteral(":/icons/remove.svg");
-  m_filterCurrentIcon->setIcon(ThemeManager::instance().icon(icon));
+  m_filterCurrentIcon->setIcon(QIcon(icon));
   m_filterCurrentIcon->setColorRole(enabled ? design::Color::Success : design::Color::Muted);
-  static_cast<TextLabel*>(m_filterCur)->setColorRole(enabled ? design::Color::Success : design::Color::Muted);
-  m_filterNextText->setText(m_viewModel->draft().filterEnabled ? I18n::tr("On") : I18n::tr("Off"));
+  m_filterCur->setColorRole(enabled ? design::Color::Success : design::Color::Muted);
+  m_filterNextText->setText(!available ? QStringLiteral("—") : m_viewModel->draft().filterEnabled ? I18n::tr("On") : I18n::tr("Off"));
   const bool editable = m_viewModel->controlsEnabled();
   m_filterNext->setEnabled(editable);
-  m_warnNext->setEnabled(m_viewModel->thresholdEditingAllowed());
-  m_critNext->setEnabled(m_viewModel->thresholdEditingAllowed());
-  m_warnNext->setToolTip(m_viewModel->thresholdRestriction());
-  m_critNext->setToolTip(m_viewModel->thresholdRestriction());
+  const bool thresholdsEditable = m_viewModel->thresholdEditingAllowed();
+  m_warnNext->setEnabled(thresholdsEditable);
+  m_critNext->setEnabled(thresholdsEditable);
+  const auto thresholdReason = m_viewModel->thresholdRestriction();
+  m_warnNext->setToolTip(
+      thresholdsEditable
+          ? I18n::tr(
+                "Triggers a warning-level event-log notification when overlay usage reaches this value. When both events are enabled, this value must be lower "
+                "than the critical threshold. Set to 0 to disable only the warning event.")
+          : thresholdReason);
+  m_critNext->setToolTip(
+      thresholdsEditable
+          ? I18n::tr("Triggers a critical-level event-log notification when overlay usage reaches this value. When both events are enabled, this value must be "
+                     "higher than the warning threshold. Set to 0 to disable only the critical event.")
+          : thresholdReason);
   const bool locked = !m_viewModel->overlayStorageEditingAllowed();
   const auto lockedReason = m_viewModel->overlayStorageRestriction();
   m_overlayTypeNext->setToolTip(locked ? lockedReason
@@ -473,7 +436,13 @@ void GlobalStatusPanel::renderAvailability() const {
   m_overlayTypeNext->setCursor(locked ? Qt::ForbiddenCursor : Qt::ArrowCursor);
   m_maxNext->setCursor(locked ? Qt::ForbiddenCursor : Qt::IBeamCursor);
   m_advancedSettings->setVisible(m_overlayPolicy && m_overlayPolicy->available());
-  m_advancedSettings->setPending(m_overlayPolicy && m_overlayPolicy->hasPendingChanges());
+  m_advancedSettings->setIndicatorVisible(m_overlayPolicy && m_overlayPolicy->hasPendingChanges());
+  if (m_overlayRomHint) {
+    const bool romConflictsDisk = available && m_overlayPolicy && m_overlayPolicy->romConflictsWithDisk(m_viewModel->draft().overlay.type);
+    m_overlayRomHint->setText(romConflictsDisk ? I18n::tr("Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.")
+                                               : QString{});
+    m_overlayRomHint->setVisible(romConflictsDisk);
+  }
 }
 
 void GlobalStatusPanel::renderUsage() {
@@ -485,16 +454,18 @@ void GlobalStatusPanel::renderUsage() {
   m_usagePercent->setToolTip(usage.freshnessText);
   m_usageBar->setToolTip(usage.freshnessText);
   using Level = core::OverlayUsageSeverity;
-  static_cast<TextLabel*>(m_usagePercent)
-      ->setColorRole(usage.stale                         ? design::Color::Warning
-                     : !usage.enabled                    ? design::Color::Faint
-                     : usage.severity == Level::Critical ? design::Color::Danger
-                     : usage.severity == Level::Warning  ? design::Color::Warning
-                                                         : design::Color::Text);
+  m_usagePercent->setColorRole(usage.stale                         ? design::Color::Warning
+                               : !usage.enabled                    ? design::Color::Faint
+                               : usage.severity == Level::Critical ? design::Color::Danger
+                               : usage.severity == Level::Warning  ? design::Color::Warning
+                                                                   : design::Color::Text);
   m_overlayLegend->setText(usage.warningLegend);
   m_criticalLegend->setText(usage.criticalLegend);
   m_criticalLegend->setVisible(usage.enabled);
-  m_usageBar->setData(usage.currentMb, usage.warningMb, usage.criticalMb, usage.totalMb);
+  const auto barFill = usage.severity == Level::Critical  ? design::Color::Danger
+                       : usage.severity == Level::Warning ? design::Color::Warning
+                                                          : design::Color::Accent;
+  m_usageBar->setData(usage.currentMb, usage.warningMb, usage.criticalMb, usage.totalMb, barFill);
   if (m_usageWarning != usage.warningText) {
     m_usageWarning = usage.warningText;
     emit usageWarningChanged(m_usageWarning);

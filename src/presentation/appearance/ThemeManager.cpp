@@ -3,158 +3,206 @@
 #include "presentation/appearance/ThemeManager.h"
 
 #include <QAbstractEventDispatcher>
+#if !defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#include <QAccessibilityHints>
+#endif
 #include <QApplication>
+#include <QApplicationStatic>
 #include <QElapsedTimer>
 #include <QEvent>
-#include <QFile>
-#include <QHash>
+#include <QIcon>
 #include <QPalette>
+#include <QPointer>
+#include <QScopeGuard>
 #include <QStyleHints>
+#include <QToolTip>
 #include <utility>
 
 #include "foundation/logging/Log.h"
 #include "presentation/appearance/AppearanceTransition.h"
+#include "presentation/appearance/I18n.h"
+#include "presentation/controls/navigation/CommandMenu.h"
 #include "presentation/controls/navigation/ContextMenus.h"
+#include "presentation/controls/pagination/PagedWindowLayout.h"
 #include "presentation/design/painting/IconPainting.h"
 #include "presentation/design/theme/DesignStyle.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/platform/DesktopPlatform.h"
+#include "presentation/platform/WindowAppearance.h"
 
 namespace uwf::ui {
 
-ThemeManager& ThemeManager::instance() {
-  static ThemeManager mgr;
-  return mgr;
+namespace detail {
+struct ThemeManagerHolder {
+  ThemeManager manager;
+};
+}  // namespace detail
+
+Q_APPLICATION_STATIC(detail::ThemeManagerHolder, themeManagerHolder)
+
+ThemeManager& ThemeManager::instance() { return themeManagerHolder->manager; }
+
+ThemeManager::~ThemeManager() {
+  if (m_appFilterInstalled && qApp) qApp->removeEventFilter(this);
+  if (m_nativeFilterInstalled) {
+    if (auto* dispatcher = QAbstractEventDispatcher::instance()) dispatcher->removeNativeEventFilter(this);
+  }
 }
 
-ThemeManager::ThemeManager() : m_systemTheme(detectSystemShellTheme()) {
-  // Structural QSS must not freeze inherited widget palettes. Let Qt propagate
-  // the application palette while retaining explicit dialog stylesheet colors.
-  QCoreApplication::setAttribute(Qt::AA_UseStyleSheetPropagationInWidgetStyles);
+void ThemeManager::initialize() { ensureInitialized(); }
+
+void ThemeManager::ensureInitialized() {
+  if (m_initialized) return;
+  m_initialized = true;
+  DesignSystem::instance().setAnimationsEnabled(platform::animationsEnabled());
+#if !defined(Q_OS_WIN) && QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+  if (auto* hints = QGuiApplication::styleHints(); hints && hints->accessibility()) {
+    connect(hints->accessibility(), &QAccessibilityHints::motionPreferenceChanged, this,
+            [] { DesignSystem::instance().setAnimationsEnabled(platform::animationsEnabled()); });
+  }
+#endif
   QApplication::setStyle(new DesignStyle());
   installContextMenuPresentation();
   QApplication::setFont(DesignSystem::defaultFont());
-  if (auto* dispatcher = QAbstractEventDispatcher::instance()) dispatcher->installNativeEventFilter(this);
+  // QGuiApplication::setFont() posts ApplicationFontChange to qApp, and
+  // QApplication::event() re-posts it to top-level widgets without a QWindow.
+  // Flush both hops so any widget already constructed inherits the design font
+  // synchronously before child widgets capture font() and lock WA_SetFont.
+  QCoreApplication::sendPostedEvents(qApp, QEvent::ApplicationFontChange);
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::ApplicationFontChange);
+  setWindowResizeConstraintProvider([](QWidget* window) -> WindowResizeConstraint {
+    auto* layout = PagedWindowLayout::findForWindow(window);
+    if (!layout) return {};
+    const QPointer<PagedWindowLayout> guard(layout);
+    return {
+        [guard] { return guard && guard->hasPageHeightConstraint(); },
+        [guard](const QSize requested, const bool anchorBottom) { return guard ? guard->constrainNativeResize(requested, anchorBottom) : requested; },
+        [guard] {
+          if (guard) guard->endNativeResize();
+        },
+    };
+  });
+  setWindowMenuPresenter([](QWidget* window, const QPoint& position, const WindowMenuState& state, std::function<void(WindowSystemCommand)> invoke) {
+    const QPointer<CommandMenu> menu(new CommandMenu(window));
+    const auto cleanup = qScopeGuard([menu] { delete menu.data(); });
+    const auto add = [&](const QString& text, const QString& iconPath, const WindowSystemCommand command, const bool enabled) {
+      auto* action = menu->addAction(QIcon(iconPath), text, menu.data(), [invoke, command] { invoke(command); });
+      action->setEnabled(enabled);
+    };
+    add(I18n::tr("Restore"), QStringLiteral(":/icons/restore.svg"), WindowSystemCommand::Restore, state.canRestore);
+    add(I18n::tr("Move"), QStringLiteral(":/icons/move.svg"), WindowSystemCommand::Move, state.canMove);
+    add(I18n::tr("Size"), QStringLiteral(":/icons/resize.svg"), WindowSystemCommand::Size, state.canSize);
+    add(I18n::tr("Minimize"), QStringLiteral(":/icons/minimize.svg"), WindowSystemCommand::Minimize, state.canMinimize);
+    add(I18n::tr("Maximize"), QStringLiteral(":/icons/maximize.svg"), WindowSystemCommand::Maximize, state.canMaximize);
+    menu->addSeparator();
+    add(I18n::tr("Close"), QStringLiteral(":/icons/close.svg"), WindowSystemCommand::Close, state.canClose);
+    menu->exec(position);
+  });
+  if (qApp) {
+    qApp->installEventFilter(this);
+    m_appFilterInstalled = true;
+  }
+  if (auto* dispatcher = QAbstractEventDispatcher::instance()) {
+    dispatcher->installNativeEventFilter(this);
+    m_nativeFilterInstalled = true;
+  }
 }
 
-void ThemeManager::apply(app::Theme t) {
-  if (m_applied && m_theme == t) return;
+void ThemeManager::apply(const app::Theme t) {
+  ensureInitialized();
+  m_override = t;
+  applyTheme(t);
+}
+
+void ThemeManager::applyTheme(const app::Theme t) {
+  ensureInitialized();
+  if (m_theme == t) return;
   AppearanceTransition::run(
       [&] {
         m_theme = t;
-        m_applied = true;
         QElapsedTimer elapsed;
         elapsed.start();
 
-        // Native controls use the application color scheme.
-        QGuiApplication::styleHints()->setColorScheme(t == app::Theme::Light ? Qt::ColorScheme::Light : Qt::ColorScheme::Dark);
-        const auto schemeMs = elapsed.elapsed();
-
+        const bool light = t == app::Theme::Light;
         auto& designSystem = DesignSystem::instance();
-        designSystem.setLight(t == app::Theme::Light);
-        qApp->setPalette(designSystem.palette());
-        const auto paletteMs = elapsed.elapsed();
-        const auto style = styleSheet(QStringLiteral(":/styles/surfaces.qss"));
-        if (qApp->styleSheet() != style) qApp->setStyleSheet(style);
-        const auto styleMs = elapsed.elapsed();
-        // Qt queues palette changes to QWindow and resets frameless HWNDs to light.
-        // Deliver them before consumers restore the application's native appearance.
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::ApplicationPaletteChange);
-        const auto deliveryMs = elapsed.elapsed();
+        qint64 paletteMs = 0;
+        qint64 schemeMs = 0;
+        qint64 deliveryMs = 0;
+        designSystem.updateLight(light, [&] {
+          const QPalette nextPalette = designSystem.palette();
+          qApp->setPalette(nextPalette);
+          paletteMs = elapsed.elapsed();
+
+          // Native controls use the application color scheme. Updating the
+          // palette first lets Qt's internal theme refresh see identical resolved
+          // roles and avoid a duplicate ApplicationPaletteChange.
+          QGuiApplication::styleHints()->setColorScheme(light ? Qt::ColorScheme::Light : Qt::ColorScheme::Dark);
+          QToolTip::setPalette(nextPalette);
+          schemeMs = elapsed.elapsed();
+
+          // Qt queues palette changes to qApp and then to QWindow / top-level QWidgets,
+          // resetting frameless HWNDs to light. Flush both hops before consumers restore
+          // the application's native appearance.
+          QCoreApplication::sendPostedEvents(qApp, QEvent::ApplicationPaletteChange);
+          QCoreApplication::sendPostedEvents(nullptr, QEvent::ApplicationPaletteChange);
+          deliveryMs = elapsed.elapsed();
+        });
         emit themeChanged(t);
-        UWF_LOG_D("appearance") << "theme updated: schemeMs=" << schemeMs << " paletteMs=" << paletteMs - schemeMs << " styleMs=" << styleMs - paletteMs
-                                << " deliveryMs=" << deliveryMs - styleMs << " consumersMs=" << elapsed.elapsed() - deliveryMs;
+        UWF_LOG_D("appearance") << "theme updated: paletteMs=" << paletteMs << " schemeMs=" << schemeMs - paletteMs << " deliveryMs=" << deliveryMs - schemeMs
+                                << " consumersMs=" << elapsed.elapsed() - deliveryMs;
       },
       false);
 }
 
-void ThemeManager::applyStartupTheme(const std::optional<app::Theme> overrideTheme) { apply(overrideTheme ? *overrideTheme : detectSystemTheme()); }
+void ThemeManager::applyStartupTheme(const std::optional<app::Theme> overrideTheme, SystemThemePreferences preferences) {
+  ensureInitialized();
+  m_readShellTheme = std::move(preferences.shell);
+  refreshSystemTheme();
+  m_override = overrideTheme;
+  applyTheme(overrideTheme ? *overrideTheme : preferences.application());
+}
 
-void ThemeManager::toggle() { apply(m_theme == app::Theme::Dark ? app::Theme::Light : app::Theme::Dark); }
+void ThemeManager::toggle() { apply(current() == app::Theme::Dark ? app::Theme::Light : app::Theme::Dark); }
 
 void ThemeManager::requestToggle() {
-  m_requestedTheme = m_requestedTheme.value_or(m_theme) == app::Theme::Dark ? app::Theme::Light : app::Theme::Dark;
+  m_requestedTheme = m_requestedTheme.value_or(current()) == app::Theme::Dark ? app::Theme::Light : app::Theme::Dark;
   AppearanceTransition::request(
       this,
       [this] {
         const auto theme = std::exchange(m_requestedTheme, std::nullopt);
         if (theme) apply(*theme);
       },
-      [this] { return m_requestedTheme && *m_requestedTheme != m_theme; });
+      [this] { return m_requestedTheme && *m_requestedTheme != current(); });
 }
 
-app::Theme ThemeManager::detectSystemTheme() {
-  // A missing AppsUseLightTheme value uses the dark fallback.
-  return platform::systemTheme(false);
+bool ThemeManager::eventFilter(QObject* object, QEvent* event) {
+  if (object == qApp && event->type() == QEvent::ThemeChange && m_theme) {
+    QToolTip::setPalette(DesignSystem::instance().palette());
+  }
+  return QObject::eventFilter(object, event);
 }
-
-app::Theme ThemeManager::detectSystemShellTheme() { return platform::systemTheme(true); }
 
 bool ThemeManager::nativeEventFilter(const QByteArray& eventType, void* message, qintptr*) {
-  if (platform::isThemeChangeEvent(eventType, message)) refreshSystemTheme();
+  if (platform::isThemeChangeEvent(eventType, message)) {
+    DesignSystem::instance().setAnimationsEnabled(platform::animationsEnabled());
+    refreshSystemTheme();
+  }
   return false;
 }
 
 void ThemeManager::refreshSystemTheme() {
-  const app::Theme next = detectSystemShellTheme();
+  if (!m_readShellTheme) return;
+  const app::Theme next = m_readShellTheme();
   if (next == m_systemTheme) return;
   m_systemTheme = next;
   emit systemThemeChanged(next);
 }
 
-QColor ThemeManager::color(Sem s) const {
-  using enum design::Color;
-  design::Color role = Text;
-  switch (s) {
-    case Sem::Fg:
-      role = Text;
-      break;
-    case Sem::FgMuted:
-      role = Muted;
-      break;
-    case Sem::Accent:
-      role = Accent;
-      break;
-    case Sem::Warn:
-      role = Warning;
-      break;
-    case Sem::Danger:
-      role = Danger;
-      break;
-    case Sem::AddOk:
-      role = Success;
-      break;
-    case Sem::Surface:
-      role = Surface;
-      break;
-    case Sem::Bg:
-      role = Window;
-      break;
-    case Sem::Border:
-      role = Line;
-      break;
-    case Sem::BarBg:
-      role = Line;
-      break;
-  }
-  return DesignSystem::instance().color(role);
-}
+QColor ThemeManager::color(design::Color role) const { return DesignSystem::instance().color(role); }
 
 QIcon ThemeManager::icon(const QString& resourcePath, Qt::Alignment align) const {
-  const QColor fg = color(Sem::Fg);
+  const QColor fg = color(design::Color::Text);
   return iconWithColor(resourcePath, fg, align);
-}
-
-QString ThemeManager::styleSheet(const QString& resourcePath) const {
-  static QHash<QString, QString> styles;
-  const auto& design = DesignSystem::instance();
-  const auto key = resourcePath + u'|' + QString::number(design.isLight());
-  if (const auto cached = styles.constFind(key); cached != styles.cend()) return *cached;
-  QFile file(resourcePath);
-  if (!file.open(QIODevice::ReadOnly)) return {};
-  const auto resolved = design.resolveStyle(QString::fromUtf8(file.readAll()));
-  styles.insert(key, resolved);
-  return resolved;
 }
 
 QIcon ThemeManager::iconWithColor(const QString& resourcePath, const QColor& fg, Qt::Alignment align) { return coloredSvgIcon(resourcePath, fg, align); }

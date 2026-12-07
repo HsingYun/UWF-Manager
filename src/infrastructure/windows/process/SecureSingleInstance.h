@@ -8,8 +8,6 @@
 
 #include "application/startup/ApplicationCommand.h"
 
-class QLocalSocket;
-
 namespace uwf::windows {
 
 // Coordinates primary-instance ownership and activation through authenticated IPC.
@@ -25,6 +23,7 @@ class SecureSingleInstance final : public QObject {
   enum class AcquireResult {
     Primary,
     ForwardedExisting,
+    ExistingUnacknowledged,
     Unprotected,
   };
 
@@ -36,13 +35,15 @@ class SecureSingleInstance final : public QObject {
   SecureSingleInstance& operator=(const SecureSingleInstance&) = delete;
 
   // Forwards Activate/EnsureRunning to a trusted peer with a correlated reply,
-  // or registers this process. Unprotected means forwarding and listening both
-  // failed; the caller may continue without a single-instance guarantee.
+  // or registers this process. An existing listener retains its scope even if
+  // the exchange fails. Unprotected permits startup when ownership and
+  // forwarding are both unavailable.
   [[nodiscard]] AcquireResult acquire(app::ApplicationCommandKind command = app::ApplicationCommandKind::Activate);
   [[nodiscard]] QString errorString() const;
 
   // Call after connecting activationRequested; earlier requests are coalesced.
   void enableCommandNotifications();
+  void stop();
 
  signals:
   void activationRequested();
@@ -51,8 +52,6 @@ class SecureSingleInstance final : public QObject {
   class Impl;
   std::unique_ptr<Impl> m_impl;
 
-  void processPendingConnections();
-  void processSocket(QLocalSocket* socket);
   void deliverPendingActivation();
 };
 

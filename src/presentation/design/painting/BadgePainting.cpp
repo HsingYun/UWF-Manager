@@ -5,9 +5,9 @@
 #include <QPainter>
 
 #include "presentation/design/controls/ControlShape.h"
-#include "presentation/design/theme/DesignSystem.h"
 #include "presentation/design/painting/IconPainting.h"
 #include "presentation/design/painting/TextPainting.h"
+#include "presentation/design/theme/DesignSystem.h"
 
 namespace uwf::ui {
 QSize countBadgeSize(const QString& text, const QFont& font) { return {std::max(20, qCeil(textLineSize(text, font).width()) + 14), 20}; }
@@ -35,8 +35,7 @@ void paintStatusBadge(QPainter& painter, const QRectF& bounds, const QString& te
   const auto textInk = paintTextLine(painter, copy, text, font, Qt::AlignCenter);
   if (!icon.isNull()) {
     const qreal center = textInk.isEmpty() ? bounds.center().y() : textInk.center().y();
-    paintIcon(painter, icon, QRectF(rtl ? bounds.right() - padding - 13 : bounds.left() + padding, center - 6.5, 13, 13),
-              colors.color(foreground));
+    paintIcon(painter, icon, QRectF(rtl ? bounds.right() - padding - 13 : bounds.left() + padding, center - 6.5, 13, 13), colors.color(foreground));
   }
   painter.restore();
 }

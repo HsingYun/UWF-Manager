@@ -15,6 +15,7 @@
 #include "presentation/controls/text/TextLabel.h"
 #include "presentation/design/painting/IconPainting.h"
 #include "presentation/design/painting/TextPainting.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/models/PageProxyModel.h"
@@ -31,15 +32,16 @@ class PathEntryDelegate final : public QStyledItemDelegate {
     using presentation::ItemStatus;
     const auto& system = DesignSystem::instance();
     const auto status = static_cast<ItemStatus>(index.data(presentation::StatusRole).toInt());
+    const bool enabled = option.state.testFlag(QStyle::State_Enabled);
     const bool selected = option.state.testFlag(QStyle::State_Selected);
     const bool removed = status == ItemStatus::Removed;
     const bool added = status == ItemStatus::Added;
     const QRect row = option.rect;
     painter->save();
-    painter->setClipRect(row);
+    painter->setClipRect(row, Qt::IntersectClip);
     QColor fill = system.color(Color::Surface);
     if (removed) fill = DesignSystem::mix(fill, system.color(Color::DangerBg), .55);
-    if (option.state.testFlag(QStyle::State_MouseOver)) fill = system.color(Color::Hover);
+    if (enabled && option.state.testFlag(QStyle::State_MouseOver)) fill = system.color(Color::Hover);
     if (selected) fill = system.color(Color::Selected);
     painter->fillRect(row, fill);
     const auto* view = qobject_cast<const QAbstractItemView*>(option.widget);
@@ -47,11 +49,12 @@ class PathEntryDelegate final : public QStyledItemDelegate {
       painter->setPen(system.color(Color::LineSoft));
       painter->drawLine(row.bottomLeft(), row.bottomRight());
     }
+    if (!enabled) painter->setOpacity(painter->opacity() * .5);
     if (selected) painter->fillRect(QStyle::visualRect(option.direction, row, QRect(row.left(), row.top(), 3, row.height())), system.color(Color::Accent));
-    QRectF glyph(row.left() + 14, QRectF(row).center().y() - 16 / 2.0, 16, 16);
+    QRectF glyph(row.left() + design::tableCellPaddingX, QRectF(row).center().y() - 16 / 2.0, 16, 16);
     if (option.direction == Qt::RightToLeft) glyph.moveLeft(row.left() + row.right() + 1 - glyph.right());
     const auto resource = index.data(presentation::IconResourceRole).toString();
-    paintIcon(*painter, QIcon(resource), glyph, system.color(removed ? Color::Danger : Color::Muted));
+    paintIcon(*painter, cachedResourceIcon(resource), glyph, system.color(removed ? Color::Danger : Color::Muted));
     auto type = option.font;
     type.setFamilies(DesignSystem::monospaceFamilies());
     type.setPixelSize(13);
@@ -74,7 +77,7 @@ class PathEntryDelegate final : public QStyledItemDelegate {
     type.setStrikeOut(false);
     painter->setFont(type);
     const int width = std::min(statusWidth - 10, QFontMetrics(type).horizontalAdvance(caption) + 16);
-    QRectF badge(row.right() - statusWidth + (statusWidth - width) / 2.0, QRectF(row).center().y() - 11.5, width, 23);
+    QRectF badge(QRectF(row).right() - statusWidth + (statusWidth - width) / 2.0, QRectF(row).center().y() - 11.5, width, 23);
     if (option.direction == Qt::RightToLeft) badge.moveLeft(row.left() + row.right() + 1 - badge.right());
     painter->setRenderHint(QPainter::Antialiasing);
     if (removed || added || required) {
@@ -108,11 +111,11 @@ PathEntryListView::PathEntryListView(const QString& heading, const QString& stat
   row->setSpacing(0);
   m_heading = new TextLabel(heading, TextStyle::Caption, m_header);
   m_heading->setObjectName(QStringLiteral("entryHeading"));
-  m_heading->setProperty("designTone", "muted");
+  setTextTone(m_heading, TextTone::Muted);
   row->addWidget(m_heading, 1);
   m_statusHeading = new TextLabel(statusHeading, TextStyle::Caption, m_header);
   m_statusHeading->setObjectName(QStringLiteral("entryStatusHeading"));
-  m_statusHeading->setProperty("designTone", "muted");
+  setTextTone(m_statusHeading, TextTone::Muted);
   m_statusHeading->setAlignment(Qt::AlignCenter);
   m_statusHeading->setFixedWidth(statusWidth);
   row->addWidget(m_statusHeading);
@@ -123,8 +126,14 @@ PathEntryListView::PathEntryListView(const QString& heading, const QString& stat
   connect(verticalScrollBar(), &QAbstractSlider::valueChanged, m_cornerOverlay, qOverload<>(&QWidget::update));
   connect(&DesignSystem::instance(), &DesignSystem::changed, m_cornerOverlay, qOverload<>(&QWidget::update));
 }
+PathEntryListView::~PathEntryListView() { delete m_scrolling.data(); }
 void PathEntryListView::setHeading(const QString& text) { m_heading->setText(text); }
 void PathEntryListView::setStatusHeading(const QString& text) { m_statusHeading->setText(text); }
+QSize PathEntryListView::minimumSizeHint() const {
+  auto minimum = SelectionListView::minimumSizeHint();
+  minimum.setHeight(design::tableHeaderHeight + design::tableRowHeight);
+  return minimum;
+}
 void PathEntryListView::changeEvent(QEvent* event) {
   SelectionListView::changeEvent(event);
   if (event->type() == QEvent::LayoutDirectionChange) {
@@ -135,7 +144,6 @@ void PathEntryListView::changeEvent(QEvent* event) {
 void PathEntryListView::resizeEvent(QResizeEvent* event) {
   SelectionListView::resizeEvent(event);
   m_header->setGeometry(0, 0, viewport()->width(), design::tableHeaderHeight);
-  m_scrolling->updateGeometry();
 }
 void PathEntryListView::setModel(QAbstractItemModel* model) {
   m_filter->setSourceModel(model);
@@ -146,3 +154,4 @@ void PathEntryListView::setFilterText(const QString& text) {
   m_pages->goFirst();
 }
 }  // namespace uwf::ui
+#include "moc_PathEntryListView.cpp"

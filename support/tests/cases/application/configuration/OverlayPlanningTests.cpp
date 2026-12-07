@@ -11,7 +11,7 @@
 #include "application/configuration/planning/ConfigurationScript.h"
 #include "domain/uwf/contracts/Types.h"
 #include "domain/uwf/model/UwfModel.h"
-#include "domain/uwf/policies/OverlayWritePlan.h"
+#include "domain/uwf/policies/OverlayPolicy.h"
 #include "domain/uwf/policies/UwfConstraints.h"
 
 namespace {
@@ -30,6 +30,7 @@ class OverlayPlanningTests final : public QObject {
   void observedInvalidStorageIsOmittedUntilExplicitlyRepaired();
   void bulkProtectionExportUsesAllOnlyForProtectAndCompleteGuidSnapshotForUnprotect();
   void unprotectExportRequiresAnAuthoritativeCompleteSnapshot();
+  void disablingCriticalFromZeroWarningDoesNotDependOnWarningWrite();
 };
 
 void OverlayPlanningTests::bulkProtectionExportUsesAllOnlyForProtectAndCompleteGuidSnapshotForUnprotect() {
@@ -48,8 +49,7 @@ void OverlayPlanningTests::bulkProtectionExportUsesAllOnlyForProtectAndCompleteG
   }
   plan.maintenance.allVolumesProtected = false;
   plan.maintenanceSnapshot.emplace();
-  plan.maintenanceSnapshot->unprotectScopeConfirmed = true;
-  plan.maintenanceSnapshot->unprotectTargetVolumes = {
+  plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes = std::vector<QString>{
       QStringLiteral("Volume{11111111-1111-1111-1111-111111111111}"), QStringLiteral("Volume{22222222-2222-2222-2222-222222222222}"),
       QStringLiteral("Volume{33333333-3333-3333-3333-333333333333}"), QStringLiteral("Volume{44444444-4444-4444-4444-444444444444}")};
   for (const auto& script : {app::configurationChangeScript(plan), app::configurationTargetScript(plan)}) {
@@ -84,21 +84,19 @@ void OverlayPlanningTests::unprotectExportRequiresAnAuthoritativeCompleteSnapsho
   QVERIFY(!script.exportSupported);  // Availability does not certify the scope.
   QVERIFY(script.commands.empty());
   plan.maintenanceSnapshot.emplace();
-  plan.maintenanceSnapshot->unprotectTargetVolumes = {QStringLiteral("Volume{11111111-1111-1111-1111-111111111111}")};
   script = app::configurationChangeScript(plan);
-  QVERIFY(!script.exportSupported);  // An unconfirmed list is not authoritative.
+  QVERIFY(!script.exportSupported);  // Unobserved target scope is not authoritative.
   QVERIFY(script.commands.empty());
-  plan.maintenanceSnapshot->unprotectScopeConfirmed = true;
-  plan.maintenanceSnapshot->unprotectTargetVolumes.push_back(QStringLiteral("Malformed configured identity"));
+  plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes =
+      std::vector<QString>{QStringLiteral("Volume{11111111-1111-1111-1111-111111111111}"), QStringLiteral("Malformed configured identity")};
   script = app::configurationChangeScript(plan);
   QVERIFY(!script.exportSupported);
   QVERIFY(script.commands.empty());
-  plan.maintenanceSnapshot->unprotectTargetVolumes.clear();
-  plan.maintenanceSnapshot->unprotectScopeConfirmed = false;
+  plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes.reset();
   script = app::configurationChangeScript(plan);
   QVERIFY(!script.exportSupported);  // Empty and unreadable remain distinct.
   QVERIFY(script.commands.empty());
-  plan.maintenanceSnapshot->unprotectScopeConfirmed = true;
+  plan.maintenanceSnapshot->bulkProtection.unprotectAll.targetVolumes = std::vector<QString>{};
   script = app::configurationChangeScript(plan);
   QVERIFY(script.exportSupported);
   QVERIFY(script.commands.empty());  // Explicitly known no registered Next targets.
@@ -240,6 +238,30 @@ void OverlayPlanningTests::observedInvalidStorageIsOmittedUntilExplicitlyRepaire
                                [](const auto& omission) { return omission.kind == app::ConfigurationScriptOmissionKind::InvalidObservedOverlayStorage; }));
   QVERIFY(std::ranges::any_of(repaired.commands,
                               [](const auto& command) { return command.kind == app::UwfmgrKind::OverlaySetSize && command.args.front() == "1"; }));
+}
+
+void OverlayPlanningTests::disablingCriticalFromZeroWarningDoesNotDependOnWarningWrite() {
+  using namespace uwf::core;
+  const auto fromZeroWarning = planOverlayWrites({OverlayType::RAM, 2048, 0, 768}, {.warningThresholdMb = 256, .criticalThresholdMb = 0});
+  QCOMPARE(fromZeroWarning.size(), std::size_t{2});
+  QCOMPARE(fromZeroWarning[0].field, OverlayField::WarningThreshold);
+  QVERIFY(!fromZeroWarning[0].requiresPrevious);
+  QCOMPARE(fromZeroWarning[1].field, OverlayField::CriticalThreshold);
+  QVERIFY(!fromZeroWarning[1].requiresPrevious);
+
+  const auto disablingBoth = planOverlayWrites({OverlayType::RAM, 2048, 512, 768}, {.warningThresholdMb = 0, .criticalThresholdMb = 0});
+  QCOMPARE(disablingBoth.size(), std::size_t{2});
+  QCOMPARE(disablingBoth[0].field, OverlayField::WarningThreshold);
+  QVERIFY(!disablingBoth[0].requiresPrevious);
+  QCOMPARE(disablingBoth[1].field, OverlayField::CriticalThreshold);
+  QVERIFY(!disablingBoth[1].requiresPrevious);
+
+  const auto loweringBoth = planOverlayWrites({OverlayType::RAM, 2048, 512, 768}, {.warningThresholdMb = 200, .criticalThresholdMb = 400});
+  QCOMPARE(loweringBoth.size(), std::size_t{2});
+  QCOMPARE(loweringBoth[0].field, OverlayField::WarningThreshold);
+  QVERIFY(!loweringBoth[0].requiresPrevious);
+  QCOMPARE(loweringBoth[1].field, OverlayField::CriticalThreshold);
+  QVERIFY(!loweringBoth[1].requiresPrevious);
 }
 
 }  // namespace

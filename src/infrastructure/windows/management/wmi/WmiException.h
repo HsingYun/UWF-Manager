@@ -25,11 +25,13 @@ std::error_code makeWmiErrorCode(int32_t value) noexcept;
 class WmiException : public std::system_error {
  public:
   [[nodiscard]] const std::string& operation() const noexcept { return m_operation; }
+  // Error detail without repeating the leading operation prefix already stored in operation().
+  [[nodiscard]] std::string detail() const;
   [[nodiscard]] bool hasCode(WmiErrorCode status) const noexcept;
   [[nodiscard]] WriteEffect writeEffect() const noexcept { return m_writeEffect; }
   [[nodiscard]] ReadCompletion readCompletion() const noexcept { return m_readCompletion; }
-  // The single-dispatch boundary records progress without slicing the native
-  // failure type or losing provider diagnostics.
+  // Record dispatch evidence while retaining the native failure and its diagnostics.
+  void markWriteUncertain() noexcept { m_writeEffect = WriteEffect::Uncertain; }
   void setReadCompletion(ReadCompletion completion) noexcept { m_readCompletion = completion; }
   [[nodiscard]] virtual WmiDiagnostic diagnostic() const noexcept;
 
@@ -56,7 +58,7 @@ class WmiInfrastructureError final : public WmiException {
 
 class WmiProviderError final : public WmiException {
  public:
-  WmiProviderError(uint32_t returnValue, std::string operation, std::string detail = {}, WriteEffect effect = WriteEffect::None);
+  WmiProviderError(uint32_t returnValue, std::string operation, std::string detail = {});
   [[nodiscard]] uint32_t returnValue() const noexcept { return m_returnValue; }
   [[nodiscard]] WmiDiagnostic diagnostic() const noexcept override { return {0, m_returnValue}; }
 

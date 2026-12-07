@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>模擬模式 · UWF 變更僅保存在記憶體中</translation></message>
     <message><source>Access denied</source><translation>拒絕存取</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>文字與指令碼 (*.txt *.bat *.ps1 *.cmd);;文字檔案 (*.txt);;所有檔案 (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>無法完成操作</translation></message>
     <message><source>Select files</source><translation>選取檔案</translation></message>
     <message><source>Open configuration file</source><translation>開啟設定檔</translation></message>
     <message><source>Committed to disk</source><translation>已提交至磁碟</translation></message>
@@ -153,9 +152,6 @@
     <message><source>Export finished</source><translation>匯出完成</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>無法開啟檔案寫入：%1</translation></message>
     <message><source>Could not write file: %1</source><translation>無法寫入檔案：%1</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>已將 %1 個項目儲存至：
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>不允許把整個磁碟區 %1 加入排除清單。</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>分頁檔案、交換檔案及休眠檔案不能加入排除項目。</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>不允許把整個 \Windows 資料夾加入排除。</translation></message>
@@ -169,8 +165,6 @@
     <message><source>A registry key component is too long.</source><translation>登錄機碼名稱過長。</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>登錄路徑超過 UWF 的巢狀層數限制。</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>將檔案或資料夾加入排除清單。</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>選取一個檔案加入排除清單。</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>選取一個資料夾（包含其中所有內容）加入排除清單。</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>手動輸入一個登錄機碼路徑加入排除清單。</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>把一個登錄機碼加入排除清單，或開啟一個持久化開關。</translation></message>
     <message><source>Registry key…</source><translation>登錄機碼…</translation></message>
@@ -187,8 +181,6 @@
     <message><source>Commit folder changes to disk…</source><translation>提交資料夾變更到磁碟…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>提交檔案變更到磁碟…</translation></message>
     <message><source>Copied to clipboard</source><translation>已複製到剪貼簿</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>選取要加入排除的檔案（可多選）</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>選取要加入排除的資料夾</translation></message>
     <message><source>Add registry exclusion</source><translation>新增登錄檔排除</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>所選路徑 %1 不在 %2 磁碟區上，無法作為此磁碟區的排除項。</translation></message>
     <message><source>Path is not on this volume</source><translation>路徑不在目前磁碟區</translation></message>
@@ -256,7 +248,6 @@ Next session: %2</source><translation>目前工作階段：%1
     <message><source>✓ Filter: %1</source><translation>✓ 篩選器：%1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ 覆蓋層 警告臨界值設為 %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ 覆蓋層 嚴重臨界值設為 %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ 未套用類型／最大容量：UWF 已啟用。請先停用 UWF 並重新啟動。</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ 覆蓋層 類型設為 %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ 覆蓋層最大容量已設為 %1 MB</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ 磁碟區 %1 保護：%2</translation></message>
@@ -319,9 +310,14 @@ Exclusion: %1</source><translation>此機碼在登錄排除清單中。
     <message><source>No current-session registry filter record found.</source><translation>找不到目前工作階段的登錄檔篩選記錄。</translation></message>
 
     <message><source>Export commands to file</source><translation>匯出命令到檔案</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>已將 %1 個命令匯出至：
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>已將 %n 個命令匯出至：
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>匯入</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>將 uwfmgr 命令匯入草稿。只有在「檢閱並套用」中確認後，才會寫入變更。</translation></message>
     <message><source>Load from file…</source><translation>從檔案載入…</translation></message>
@@ -374,6 +370,7 @@ Exclusion: %1</source><translation>此機碼在登錄排除清單中。
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>文字檔案 (*.txt *.cmd);;所有檔案 (*)</translation></message>
     <message><source>Status</source><translation>狀態</translation></message>
     <message><source>Import failed</source><translation>匯入失敗</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>設定已變更。請確認最新值後再試一次。</translation></message>
     <message><source>Command import is not ready.</source><translation>命令匯入尚未就緒。</translation></message>
     <message><source>Nothing to import</source><translation>沒有可匯入的內容</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>輸入中未找到任何 uwfmgr 命令。</translation></message>
@@ -386,19 +383,20 @@ Exclusion: %1</source><translation>此機碼在登錄排除清單中。
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>檔案 %1 超過 5 MB，未被解析；請先手動篩選後再載入。</translation></message>
     <message><source>Cannot read file</source><translation>無法讀取檔案</translation></message>
     <message><source>Could not open file %1: %2</source><translation>無法開啟檔案 %1：%2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>檔案 %1 不是有效的 UTF-8 文字，無法匯入。</translation></message>
     <message><source>Discard pending changes?</source><translation>放棄待套用變更？</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>有 %1 項變更尚未套用。
+Discard them and continue?</source><translation><numerusform>有 %n 項變更尚未套用。
 
-要捨棄這些變更並繼續嗎？</translation></message>
+要捨棄這些變更並繼續嗎？</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>uwfmgr 命令不完整</translation></message>
     <message><source>Missing size argument (MB)</source><translation>缺少大小引數（MB）</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>容量必須為非負整數（MB）</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>請輸入 0 到 %1 之間的整數，單位為 MB。覆疊層最大容量至少為 1 MB。</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>缺少覆蓋層類型引數（RAM 或 Disk）</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>未知的覆蓋層類型 %1（應為 RAM 或 Disk）</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>缺少磁碟區引數（如 C:）</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>磁碟區必須是磁碟機代號形式（如 C:）</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>請使用磁碟機代號（%1）、磁碟區 GUID 路徑（%2）或裝置路徑（%3）。</translation></message>
     <message><source>Missing path argument</source><translation>缺少路徑引數</translation></message>
     <message><source>Missing registry key argument</source><translation>缺少登錄機碼引數</translation></message>
     <message><source>Unclosed double quote in command</source><translation>命令中存在未閉合的雙引號</translation></message>
@@ -418,7 +416,6 @@ Discard them and continue?</source><translation>有 %1 項變更尚未套用。
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>沒有磁碟機代號 %1 對應的 UWF 可保護磁碟</translation></message>
     <message><source>file exclusion</source><translation>檔案排除</translation></message>
     <message><source>registry exclusion</source><translation>登錄檔排除</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>登錄檔排除只能在登錄檔分頁中設定，但目前沒有該分頁</translation></message>
     <message><source>Unsupported command</source><translation>不支援的命令</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>顯示或隱藏覆蓋層小工具。</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF：已啟用</translation></message>
@@ -567,7 +564,7 @@ Discard them and continue?</source><translation>有 %1 項變更尚未套用。
     <message><source>Item details</source><translation>項目詳細資訊</translation></message>
     <message><source>Done</source><translation>完成</translation></message>
     <message><source>Review these changes before writing them to the system.</source><translation>核對本次變更，確認後寫入系統。</translation></message>
-    <message><source>%1 changes</source><translation>%1 項變更</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n 項變更</numerusform></translation></message>
     <message><source>Takes effect after restart</source><translation>下次啟動生效</translation></message>
     <message><source>Takes effect when applied</source><translation>套用時生效</translation></message>
     <message><source>Used when UWF starts</source><translation>UWF 啟動時使用</translation></message>
@@ -590,7 +587,7 @@ Discard them and continue?</source><translation>有 %1 項變更尚未套用。
     <message><source>Registry key or persistence setting</source><translation>登錄機碼或保留設定</translation></message>
     <message><source>%1 selected</source><translation>已選取 %1 項</translation></message>
     <message><source>Undo removal</source><translation>復原移除</translation></message>
-    <message><source>%1 items</source><translation>%1 項</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n 項</numerusform></translation></message>
     <message><source>Filter is disabled</source><translation>篩選器未啟用</translation></message>
     <message><source>Usage unavailable</source><translation>無法取得使用量</translation></message>
     <message><source>Overlay critical threshold reached. Save changes and safely restart.</source><translation>覆蓋層已達到嚴重臨界值。請儲存變更，並盡快安全重新啟動。</translation></message>
@@ -614,7 +611,7 @@ Discard them and continue?</source><translation>有 %1 項變更尚未套用。
     <message><source>Edit commands</source><translation>編輯命令</translation></message>
     <message><source>Import results</source><translation>匯入結果</translation></message>
     <message><source>Not written to the system</source><translation>尚未寫入系統</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1 行</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n 行</numerusform></translation></message>
     <message><source>Continue editing</source><translation>繼續編輯</translation></message>
     <message><source>Imported: %1</source><translation>已匯入 %1</translation></message>
     <message><source>Binding</source><translation>繫結</translation></message>
@@ -653,7 +650,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Reading logs</source><translation>正在讀取記錄</translation></message>
     <message><source>Unable to read logs</source><translation>無法讀取記錄</translation></message>
     <message><source>Records from the current run will appear here when reading is complete.</source><translation>讀取完成後將在此顯示本次執行記錄。</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>記錄讀取失敗。請重試，或檢查記錄檔案的存取權限。</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>記錄讀取失敗。請嘗試重新讀取，或檢視下方的錯誤詳細資訊。</translation></message>
     <message><source>Cancel reading</source><translation>取消讀取</translation></message>
     <message><source>Read again</source><translation>重新讀取</translation></message>
     <message><source>No matching logs</source><translation>沒有符合的記錄</translation></message>
@@ -661,8 +658,8 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Try another keyword or log level.</source><translation>嘗試調整關鍵字或記錄等級。</translation></message>
     <message><source>New records will appear after refreshing.</source><translation>新的執行記錄將在重新整理後顯示。</translation></message>
     <message><source>Clear filters</source><translation>清除篩選</translation></message>
-    <message><source>%1 records</source><translation>%1 條記錄</translation></message>
-    <message><source>%1 records · %2 total</source><translation>%1 條記錄 · 共 %2 條</translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n 條記錄</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n 條記錄 · 共 %1 條</numerusform></translation></message>
     <message><source>A diagnostic snapshot of the system, privileges, and UWF.</source><translation>系統、權限與 UWF 的診斷快照。</translation></message>
     <message><source>This report may contain account names, device identifiers, and file paths. Review it before sharing.</source><translation>報告可能包含帳戶名、裝置標識和檔案路徑，分享前請先檢查。</translation></message>
     <message><source>Some hardware information could not be read. Other diagnostic information remains available to view and copy.</source><translation>部分硬體資訊未能讀取，其餘診斷資訊仍可查看和複製。</translation></message>
@@ -746,7 +743,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>The UWF provider could not complete enumeration. This can occur with a large overlay or insufficient system resources.</source><translation>UWF 提供程式未能完成列舉。覆蓋層較大或系統資源不足時可能發生此問題。</translation></message>
     <message><source>Read again to retrieve a diagnostic snapshot.</source><translation>重新讀取以獲取診斷快照。</translation></message>
     <message><source>An empty diagnostic snapshot does not mean that the overlay contains no changes.</source><translation>該診斷快照未返回檔案，不代表覆蓋層中沒有變更。</translation></message>
-    <message><source>%1 items · %2</source><translation>%1 項 · %2</translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n 項 · %1</numerusform></translation></message>
     <message><source>Selected folder</source><translation>所選資料夾</translation></message>
     <message><source>Selected file</source><translation>所選檔案</translation></message>
     <message><source>Direct shutdown?</source><translation>直接關機？</translation></message>
@@ -762,7 +759,12 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Committing many staged files may take longer.</source><translation>提交大量暫存檔案可能需要較長時間。</translation></message>
     <message><source>UWF safe shutdown will run directly.</source><translation>將直接執行 UWF 安全關機。</translation></message>
     <message><source>UWF safe restart will run directly.</source><translation>將直接執行 UWF 安全重新啟動。</translation></message>
-    <message><source>/ %1 files</source><translation>/ %1 個檔案</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln 個檔案</numerusform>
+        </translation>
+    </message>
 
     <message><source>Shutdown will continue after committing. Keep the application open.</source><translation>提交後將繼續關機。請保持程式開啟。</translation></message>
     <message><source>Restart will continue after committing. Keep the application open.</source><translation>提交後將繼續重新啟動。請保持程式開啟。</translation></message>
@@ -857,7 +859,7 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
     <message><source>More</source><translation>更多</translation></message>
     <message><source>Compatibility mode</source><translation>相容模式</translation></message>
     <message><source>Discard changes</source><translation>放棄變更</translation></message>
-    <message><source>%1 pending change(s)</source><translation>%1 項待套用</translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n 項待套用</numerusform></translation></message>
     <message><source>Administrator</source><translation>系統管理員</translation></message>
     <message><source>Read-only</source><translation>唯讀</translation></message>
     <message><source>Restore</source><translation>還原</translation></message>
@@ -894,10 +896,7 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
 
     <message><source>Command processing result</source><translation>命令處理結果</translation></message>
     <message><source>Copy command</source><translation>複製命令</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · %1 個分支讀取失敗</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>%1 個分支無法讀取。可繼續處理已發現內容，或僅重試失敗項目。</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>%1 個檔案 · %2 個資料夾</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>%1 個值 · %2 個機碼</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · %n 個分支讀取失敗</numerusform></translation></message>
     <message><source>Attempts</source><translation>嘗試次數</translation></message>
     <message><source>Cancel remaining tasks</source><translation>取消剩餘工作</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>僅提交已成功走訪的內容；讀取失敗的分支維持原樣。</translation></message>
@@ -946,8 +945,7 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
     <message><source>No operations succeeded</source><translation>沒有操作成功</translation></message>
     <message><source>No targets to process</source><translation>沒有需要處理的目標</translation></message>
     <message><source>Commit interrupted</source><translation>提交已中斷</translation></message>
-    <message><source>%1 items were not processed.</source><translation>%1 項未處理。</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>%1 項登錄操作失敗。</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>%n 項未處理。</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>資料夾不存在。</translation></message>
     <message><source>Access denied.</source><translation>拒絕存取。</translation></message>
     <message><source>An item with this name already exists.</source><translation>已存在同名項目。</translation></message>
@@ -1102,6 +1100,10 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>套用後將於下次啟動時生效。</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>使用已儲存的模式</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1325,8 +1327,6 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>排除路徑包含 UWF 不支援的字元。</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>排除路徑超過 UWF 的長度限制。</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>HORM 生效時，無法提交檔案和登錄變更。</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>HORM 生效時，無法寫入登錄。</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>唯讀媒體模式生效時，無法永久儲存登錄寫入。</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>唯讀媒體模式生效時，無法提交檔案和登錄變更。</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>攔截實體媒體寫入，包括中繼資料。排除項不會繞過保護。無法逐項提交檔案和登錄變更；Full Commit 是獨立的全域操作。</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>HORM 生效時，無法變更 UWF 設定。</translation></message>
@@ -1355,16 +1355,16 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
 
 
     <message><source>An operation is in progress. Please wait.</source><translation>正在處理，請稍候。</translation></message>
-    <message><source>Attempts to save all additions, changes and deletions made on every protected volume since this startup. This includes files and system settings; you cannot select only some changes.</source><translation>會嘗試將本次啟動以來，所有受保護卷上的新增、修改和刪除保存到磁碟。范圍包括檔案、系統設置等全部更改，不能只選其中一部分。</translation></message>
+    <message><source>Attempts to save all additions, changes and deletions made on every protected volume since this startup. This includes files and system settings; you cannot select only some changes.</source><translation>會嘗試將本次啟動以來，所有受保護卷上的新增、修改和刪除保存到磁碟。範圍包括檔案、系統設定等全部變更，不能只選其中一部分。</translation></message>
 
     <message><source>Automatic saving is unavailable in the current mode</source><translation>當前模式下無法自動保存</translation></message>
-    <message><source>Cannot be undone once started</source><translation>開始后不能撤銷</translation></message>
+    <message><source>Cannot be undone once started</source><translation>開始後不能撤銷</translation></message>
     <message><source>Choose where to store the disk overlay</source><translation>為磁碟覆蓋層選擇存儲位置</translation></message>
     <message><source>Choose where to store the disk overlay.</source><translation>選擇磁碟覆蓋層的存放位置。</translation></message>
     <message><source>Configuration changes are temporarily unavailable.</source><translation>暫時無法修改配置。</translation></message>
     <message><source>Configured, inactive this session</source><translation>已配置 · 本次不生效</translation></message>
-    <message><source>Configured; takes effect after restarting</source><translation>已配置，重新啟動后生效</translation></message>
-    <message><source>Configured; takes effect after restarting. The overlay from this startup will not be moved to the new location.</source><translation>Swap 存放位置已配置，重新啟動后生效。當前啟動的覆蓋層不會遷移到新位置。</translation></message>
+    <message><source>Configured; takes effect after restarting</source><translation>已配置，重新啟動後生效</translation></message>
+    <message><source>Configured; takes effect after restarting. The overlay from this startup will not be moved to the new location.</source><translation>Swap 存放位置已配置，重新啟動後生效。當前啟動的覆蓋層不會遷移到新位置。</translation></message>
     <message><source>Configure…</source><translation>配置…</translation></message>
     <message><source>Current UWF</source><translation>當前 UWF</translation></message>
     <message><source>Currently configured storage volume</source><translation>系統已設定的存放位置</translation></message>
@@ -1422,7 +1422,6 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>成功保存的更改無法再通過重新啟動還原。</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>成功保存的更改會保留</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>無法確認 HORM 狀態，請先重新讀取。</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>無法確認 HORM 狀態，請先重新讀取。</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>無法確認提交或 HORM 狀態，請先重新讀取。</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>無法讀取當前 UWF 狀態，請重新讀取后再繼續。</translation></message>
@@ -1536,7 +1535,6 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>設定儲存位置與完整磁碟區提交對目前 UWF 模式的要求不同。</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>套用前請選擇儲存磁碟區。</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>設定磁碟儲存位置與要求的 RAM 覆蓋層衝突。</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>要求完整磁碟區提交前，請先套用篩選器變更並重新啟動。</translation></message>
     <message><source>Canceled</source><translation>已取消</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>已檢閱的儲存磁碟區已無法使用。請返回編輯並選擇其他磁碟區。</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>此磁碟區的儲存匯流排不受支援，無法向 UWF 註冊。</translation></message>
@@ -1548,7 +1546,9 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>暫停的項目：%1 · 暫停的檔案：%2</translation></message>
     <message><source>Read-only ROM</source><translation>唯讀 ROM</translation></message>
 
-    <message><source>%1 changes · %2 commands</source><translation>%1 項變更 · %2 條命令</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n 條命令</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>無法辨識檔案系統，檔案排除與單一檔案提交暫時無法使用。</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>仍可提交登錄變更。由於無法辨識檔案系統，暫時無法提交單一檔案的變更。</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>%1 檔案系統不支援檔案排除與單一檔案提交。</translation></message>
     <message><source>Applying changes</source><translation>正在套用變更</translation></message>
     <message><source>Automatic commits paused</source><translation>自動提交已暫停</translation></message>
@@ -1567,8 +1567,208 @@ Saving will replace its contents.</source><translation>此位置已存在檔案�
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>正在等候 Windows 完成操作，請稍候。</translation></message>
 
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM 已停用，重新啟動前暫停自動提交暫存檔案。手動操作依目前 UWF 能力開放。</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>此設定快照包含要求目前工作階段停用 UWF 的設定。請先停用 UWF 並重新啟動，再執行此快照。</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>目前工作階段操作（HORM、FullCommit 和持久化覆蓋層重設；請從「待套用變更」匯出）</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>批次取消保護需要確認完整的下次工作階段磁碟區範圍。</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>無法在此主機上驗證唯讀媒體模式，一般 UWF 設定可能無法在受保護的系統磁碟區上持續儲存。請停用 UWF 並重新啟動後修改。</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>下次工作階段的磁碟區清單不完整，可能遺漏離線或未列舉的磁碟區。</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>無法確認該磁碟區的下次工作階段設定。請重新整理後再移除排除項目。</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>無法確認該磁碟區的目前保護狀態。請重新整理後再檢視覆蓋層。</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>無法確認該磁碟區的目前保護狀態。請重新整理後再提交修改。</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>目前重疊旗標不受支援時，無法確認排除項的寫入會持續儲存。</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>系統已接受刪除要求，但無法驗證目標狀態：%1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>已要求刪除增強模式服務，但無法驗證最終服務狀態。</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>已要求刪除增強模式服務，但服務或設定殘留仍然存在。</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>上次觀測使用量</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>使用量重新整理錯誤</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>無法與增強模式服務確認跳過自動提交檔案，已取消直接電源操作。</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>此目錄中存在僅大小寫不同的多個項目（%1 與 %2），UWF 無法無歧義地提交。</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · 已保留 %n 個父資料夾或父機碼</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>%n 個分支無法讀取。可繼續處理已發現內容，或僅重試失敗項目。</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n 個檔案</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n 個資料夾</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>所選 %n 個項目已在排除清單中。</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n 個機碼</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>%n 項登錄操作失敗。</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n 個值</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>已將 %n 個項目儲存至：
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>無法刪除磁碟區根目錄。</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>已在排除清單中：%1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>僅刪除並認可可處理的目標。略過的項目及其父資料夾或父機碼將被保留。</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>從使用中的登錄區刪除並認可登錄變更。此操作無法復原。</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Disk 重疊儲存位置</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>已達到重疊嚴重閾值。重新啟動會保留持久重疊資料；請清除持久重疊或調整重疊設定。</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>已達到重疊警告閾值。重新啟動會保留持久重疊資料；請清除持久重疊或調整重疊設定。</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>找不到登錄機碼：%1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>請選取子資料夾，而非磁碟區根目錄。</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>部分變更可能已寫入。系統狀態會自動重新整理；請重新開啟「檢閱並套用」以重試剩餘變更。</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>部分父資料夾或父機碼將被保留</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>先前選取的登錄機碼已無法使用。</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>先前選取的登錄值已無法使用。</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>此模式無法選取此登錄機碼：%1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1（已設定）</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>已設定的警告或嚴重閾值大於或等於覆蓋層最大容量，在覆蓋層寫滿前可能不會觸發。</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>磁碟區根目錄僅供診斷檢視，無法提交。</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>取消下次啟動時清除持久化資料</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>取消已排程的清除要求。由於下次啟動已停用 UWF，將不會載入持久化覆蓋層。</translation></message>
+    <message><source>Critical Off</source><translation>嚴重 關閉</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>在下次啟動時停用 UWF，並立即解除目前的唯讀媒體模式限制。</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>停用 UWF 將在本次啟動剩餘時間內立即解除唯讀媒體模式的提交限制，並在重新啟動前封鎖完整卷提交與 HORM。</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>啟用 HORM 與變更 UWF 保護狀態無法同時套用。</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>完整卷提交與變更 UWF 保護狀態無法同時套用。請先套用完整卷提交，再變更 UWF 保護狀態。</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>完整卷提交仍在草稿中待處理，尚未開始執行。確認後將從草稿中移除。</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>完整卷提交模式目前作用中，無法執行個別檔案與登錄提交。</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>完整卷提交模式目前作用中，新變更會直接儲存，僅登錄刪除仍可使用。</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>HORM 尚未啟用。確認後將從草稿中移除待啟用變更，不會變更系統。</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>HORM 在目前工作階段仍作用中。確認後將從草稿中移除待停用變更，不會變更系統。</translation></message>
+    <message><source>Last refresh error</source><translation>上次重新整理錯誤</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>下次工作階段：仍受 %1 涵蓋</translation></message>
+    <message><source>Not processed</source><translation>未處理</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>操作已取消，未處理。</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>操作已中斷，未處理。</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>唯讀媒體模式需要使用 RAM 覆蓋層。請先在覆蓋層進階設定中停用該模式後再套用。</translation></message>
+    <message><source>Remove from draft</source><translation>從草稿中移除</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>要從草稿中移除待處理的 HORM 停用嗎？</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>要從草稿中移除待處理的 HORM 啟用嗎？</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>要從草稿中移除待處理的完整卷提交嗎？</translation></message>
+    <message><source>Restore for next session</source><translation>在下次工作階段中還原</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>明確保留（覆寫磁碟覆蓋層的預設行為）。套用後將於下次啟動生效。</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>目前正以相容模式執行。此 Windows 版本可能不支援統一寫入篩選器，請確認可用性或重新讀取。</translation></message>
+    <message><source>Suppressed until restart</source><translation>在重新啟動前已抑制</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>UWF 篩選器狀態在本次啟動期間已變更。使用完整卷提交前請先重新啟動。</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>此設定快照包含要求目前工作階段停用 UWF 的設定。請先停用 UWF 並重新啟動，再執行此快照。此指令碼中的檔案與登錄排除項目為累加套用，不會移除現有排除項目。</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>此資料夾位於受 UWF 保護的磁碟區上，因此 UWF.ini 已寫入覆蓋層。若要在重新啟動後保留 UWF.ini，請將其提交至磁碟（加入檔案排除項目僅在重新啟動後生效）。</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>此路徑已受目前工作階段的檔案排除規則涵蓋，無法提交。
+排除規則：%1</translation></message>
+    <message><source>Warning Off</source><translation>警告 關閉</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>此設定快照包含要求目前工作階段停用 UWF 的設定。請先停用 UWF 並重新啟動，再執行此快照。此指令碼包含來自待套用變更的明確排除項目移除操作；其他現有檔案與登錄排除項目將保留。</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>此資料夾位於受 UWF 保護的磁碟區上，因此 UWF.ini 已寫入覆蓋層，重新啟動後將會遺失。此位置無法執行單一檔案提交；請在重新啟動前將 UWF.ini 複製到未受保護的磁碟區。</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>無法存取登錄機碼 %1：%2</translation></message>
+    <message><source>Files or folders…</source><translation>檔案或資料夾…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>瀏覽並選取檔案或資料夾加入排除清單。</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>瀏覽並選取一個登錄機碼加入排除清單。</translation></message>
+    <message><source>Enter path…</source><translation>手動輸入路徑…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>手動輸入檔案或資料夾路徑加入排除清單。</translation></message>
+    <message><source>Add file exclusion</source><translation>新增檔案排除項目</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>輸入此磁碟區上的檔案或資料夾路徑。允許新增尚未存在的路徑。</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>輸入 HKEY_LOCAL_MACHINE 下的登錄機碼路徑。允許新增尚未存在的登錄機碼。</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>支援 %1 上的完整路徑，或以 \ 開頭的磁碟區相對路徑。</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>請輸入以 \ 開頭的磁碟區相對路徑。</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>請輸入此磁碟區上的路徑。</translation></message>
+    <message><source>Example: %1</source><translation>範例：%1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>以反斜線結尾的路徑不會排除資料夾內的檔案。若要排除該資料夾及其內容，請移除結尾的反斜線。</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>以反斜線結尾的機碼不會排除其中的子機碼或值。若要排除該機碼及其子機碼，請移除結尾的反斜線。</translation></message>
+    <message><source>Will be added as</source><translation>將新增為</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>瀏覽檔案需要磁碟機代號，請改為輸入磁碟區相對路徑。</translation></message>
 </context>
 </TS>

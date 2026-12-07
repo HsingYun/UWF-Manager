@@ -2,8 +2,8 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
-#include <QVBoxLayout>
 #include <QPointer>
+#include <QVBoxLayout>
 #include <QWidget>
 #include <algorithm>
 
@@ -16,6 +16,7 @@ namespace uwf::ui {
 // heightForWidth as a lower bound; returning QBoxLayout's preferred height
 // there would reserve a table's sizeHint even when its rows can paginate.
 class FlexibleColumnLayout final : public QVBoxLayout {
+  Q_OBJECT
  public:
   explicit FlexibleColumnLayout(QWidget* parent) : QVBoxLayout(parent) {}
   // The records surface wraps a single item view; its spare row remainder
@@ -38,11 +39,12 @@ class FlexibleColumnLayout final : public QVBoxLayout {
       const bool flexible = stretch(index) > 0 || item->expandingDirections().testFlag(Qt::Vertical);
       // A centered QWidgetItem can report unlimited width even when its widget has a fixed or maximum width.
       const int maximumWidth = item->widget() ? std::min(item->maximumSize().width(), item->widget()->maximumWidth()) : item->maximumSize().width();
+      const int maximumHeight = item->widget() ? std::min(item->maximumSize().height(), item->widget()->maximumHeight()) : item->maximumSize().height();
       const int itemWidth = std::clamp(available, std::min(item->minimumSize().width(), maximumWidth), maximumWidth);
       const int preferred = item->hasHeightForWidth() ? (flexible ? item->minimumHeightForWidth(itemWidth) : item->heightForWidth(itemWidth))
                                                       : (flexible ? item->minimumSize().height() : item->sizeHint().height());
       const int minimum = item->widget() == m_records ? pagedRecordsMinimumHeight() : item->minimumSize().height();
-      height += std::max(preferred, minimum);
+      height += std::min(maximumHeight, std::max(preferred, minimum));
     }
     return height;
   }

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <stop_token>
 
 #include "infrastructure/windows/management/wmi/WmiException.h"
@@ -21,10 +22,13 @@ class WmiOperations {
     return [this]() -> WmiOperations& { return *this; };
   }
   virtual void ensureConnected() const = 0;
-  [[nodiscard]] virtual std::vector<WmiRow> query(const std::string& wql) const = 0;
-  [[nodiscard]] virtual std::vector<WmiRow> queryInstances(const std::string& wql) const = 0;
+  [[nodiscard]] virtual std::vector<WmiRow> query(const std::string& wql, std::stop_token stop = {}) const = 0;
+  [[nodiscard]] virtual std::vector<WmiRow> queryInstances(const std::string& wql, std::stop_token stop = {}) const = 0;
   [[nodiscard]] virtual WmiClassStatus classStatus(const std::string& className) const = 0;
   [[nodiscard]] virtual WmiRow getObject(const std::string& objectPath) const = 0;
+  // Returns std::nullopt when GetObject succeeds without posting an instance
+  // (such as UWF_Volume lookups for unconfigured Current volumes).
+  [[nodiscard]] virtual std::optional<WmiRow> findObject(const std::string& objectPath) const = 0;
   virtual WmiMethodOutput invokeMethod(const std::string& objectPath, const std::string& methodName, const WmiRow& inputs = {}) const = 0;
   [[nodiscard]] virtual WmiMethodOutput callMethodRead(const std::string& objectPath, const std::string& methodName, const WmiRow& inputs = {}) const = 0;
   // Expensive reads dispatch at most once. Failure carries completion evidence;

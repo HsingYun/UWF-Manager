@@ -58,16 +58,16 @@
 #include "application/uwf/contracts/UwfCapability.h"
 #include "cases/presentation/views/application/ApplicationUiFixture.h"
 #include "cases/presentation/views/application/ApplicationUiTest.h"
-#include "composition/desktop/MainWindowComposition.h"
-#include "composition/desktop/ViewModelComposition.h"
+#include "composition/desktop/DesktopComposition.h"
 #include "domain/uwf/model/UwfModel.h"
 #include "foundation/logging/Log.h"
 #include "infrastructure/windows/diagnostics/SystemHardwareInfo.h"
-#include "infrastructure/windows/filesystem/text/BoundedTextFileReader.h"
+#include "infrastructure/windows/filesystem/WindowsTextFileIo.h"
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/feedback/Notice.h"
+#include "presentation/controls/feedback/SegmentedBar.h"
 #include "presentation/controls/inputs/ComboBoxSelection.h"
 #include "presentation/controls/inputs/SwitchButton.h"
 #include "presentation/controls/navigation/Disclosure.h"
@@ -91,7 +91,6 @@
 #include "presentation/views/overlay/coordination/OverlayContextMenu.h"
 #include "presentation/views/overlay/files/OverlayFilesDialog.h"
 #include "presentation/views/overlay/hud/OverlayHudPalette.h"
-#include "presentation/views/overlay/usage/OverlayUsageBar.h"
 #include "presentation/views/power/PowerActionDialog.h"
 #include "presentation/views/registry/RegistryPickerDialog.h"
 #include "presentation/views/shell/MainWindow.h"
@@ -99,6 +98,7 @@
 #include "simulation/app/EnhancedMode.h"
 #include "simulation/app/MemoryFileStagingStore.h"
 #include "simulation/ui/FileDialogStub.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/ConfigurationFixture.h"
 #include "support/ui/DesktopPlatformFixture.h"
@@ -116,6 +116,7 @@ class ApplicationAppearanceTests final : public ApplicationUiTest {
   Q_OBJECT
  private slots:
   void languageAndThemeChangesReachProductionWidgets();
+  void languageChangesPublishConfiguredOverrideBeforeChangedSignal();
   void themeRoundTripPreservesMainWindowDraftAndWidgets();
   void qtStandardWidgetsUseSupplementalTranslations_data();
   void qtStandardWidgetsUseSupplementalTranslations();
@@ -136,14 +137,17 @@ using namespace uwf::test::application;
 
 void ApplicationAppearanceTests::themeRoundTripPreservesMainWindowDraftAndWidgets() {
   ui::ThemeManager::instance().apply(ui::ThemeManager::instance().current());
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto& staging = *stagingOwner;
   MutableApplicationStateSource source;
   source.snapshot = uwf::simulation::application::editableSnapshot();
   source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported}};
-  ui::MainWindow window(uwf::composition::mainWindowServices(system, source, stagingOwner, uwf::test::localDesktopPorts()),
-                        {.uwfCapability = app::UwfCapability::Available, .compatibilityMode = false, .hubVisible = false});
+  ui::MainWindow window(
+      uwf::composition::mainWindowServices(
+          {.system = system, .state = &source, .staging = stagingOwner, .ports = uwf::test::localDesktopPorts()}),
+      {.compatibilityMode = false, .hubVisible = false});
   window.show();
   QVERIFY(QTest::qWaitForWindowExposed(&window));
   window.raise();
@@ -154,7 +158,7 @@ void ApplicationAppearanceTests::themeRoundTripPreservesMainWindowDraftAndWidget
   QTRY_VERIFY(refreshCompleted(window));
   const QPointer<ui::GlobalStatusPanel> global = window.findChild<ui::GlobalStatusPanel*>();
   QVERIFY(global);
-  QCOMPARE((global->viewModel().importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((global->viewModel().editor()->importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
   auto* theme = actionWithText(&window, ui::I18n::tr("Theme"));
   QVERIFY(theme);
   const auto originalLanguage = ui::I18n::instance().lang();
@@ -213,7 +217,7 @@ void ApplicationAppearanceTests::themeRoundTripPreservesMainWindowDraftAndWidget
   QCOMPARE(languages.count(), 0);
   QCOMPARE(global->viewModel().pendingFilterEnabled(), std::optional<bool>(false));
   QCOMPARE(source.reads, 1);
-  QVERIFY(uwf::test::writeRequests(*system).empty());
+  QVERIFY(uwf::test::writeRequests(*backend).empty());
   QCOMPARE(staging.writes, 0);
 }
 
@@ -223,11 +227,7 @@ void ApplicationAppearanceTests::languageAndThemeChangesReachProductionWidgets()
   QCOMPARE(ui::I18n::instance().lang(), ui::I18n::Lang::Zh_CN);
   QVERIFY(!ui::I18n::applicationTitle().isEmpty());
   QVERIFY(ui::I18n::applicationTitle() != QStringLiteral("Unified Write Filter (UWF) Manager"));
-  ui::AboutDialog localizedDialog([] {
-    return uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())
-        ->systemInformation()
-        ->diagnosticDocument({});
-  });
+  ui::AboutDialog localizedDialog;
   QCOMPARE(localizedDialog.closeButton()->accessibleName(), QStringLiteral("关闭"));
   QVERIFY(!localizedDialog.closeButton()->icon().isNull());
   ui::I18n::instance().setLang(ui::I18n::Lang::En);
@@ -237,7 +237,7 @@ void ApplicationAppearanceTests::languageAndThemeChangesReachProductionWidgets()
   QSignalSpy changed(&theme, &ui::ThemeManager::themeChanged);
   theme.apply(app::Theme::Light);
   QCOMPARE(theme.current(), app::Theme::Light);
-  QCOMPARE(qApp->palette().color(QPalette::Window), theme.color(ui::Sem::Bg));
+  QCOMPARE(qApp->palette().color(QPalette::Window), theme.color(ui::design::Color::Window));
   QCOMPARE(changed.count(), 1);
   const auto lightHud = ui::overlayHudPalette(app::Theme::Light);
   const auto darkHud = ui::overlayHudPalette(app::Theme::Dark);
@@ -245,6 +245,38 @@ void ApplicationAppearanceTests::languageAndThemeChangesReachProductionWidgets()
   QVERIFY(lightHud.floatingSurface.alpha() < lightHud.taskbarSurface.alpha());
   theme.toggle();
   QCOMPARE(theme.current(), app::Theme::Dark);
+}
+
+void ApplicationAppearanceTests::languageChangesPublishConfiguredOverrideBeforeChangedSignal() {
+  auto& i18n = ui::I18n::instance();
+  const auto previousLang = i18n.lang();
+  const auto previousOverride = i18n.configuredOverride();
+  const auto restore = qScopeGuard([&] {
+    i18n.applyStartupLanguage(previousOverride);
+    if (!previousOverride) i18n.setLang(previousLang);
+  });
+  i18n.applyStartupLanguage(ui::I18n::Lang::En);
+  QCOMPARE(i18n.configuredOverride(), std::optional<ui::I18n::Lang>{ui::I18n::Lang::En});
+
+  std::optional<ui::I18n::Lang> observedOverride;
+  std::optional<ui::I18n::Lang> observedLang;
+  int notifications = 0;
+  const auto connection = connect(&ui::I18n::events(), &ui::LanguageEvents::changed, this, [&] {
+    ++notifications;
+    observedOverride = i18n.configuredOverride();
+    observedLang = i18n.lang();
+  });
+  const auto disconnectGuard = qScopeGuard([&] { disconnect(connection); });
+
+  i18n.setLang(ui::I18n::Lang::Zh_CN);
+  QCOMPARE(notifications, 1);
+  QCOMPARE(observedLang, std::optional<ui::I18n::Lang>{ui::I18n::Lang::Zh_CN});
+  QCOMPARE(observedOverride, std::optional<ui::I18n::Lang>{ui::I18n::Lang::Zh_CN});
+
+  i18n.applyStartupLanguage(ui::I18n::Lang::Ja);
+  QCOMPARE(notifications, 2);
+  QCOMPARE(observedLang, std::optional<ui::I18n::Lang>{ui::I18n::Lang::Ja});
+  QCOMPARE(observedOverride, std::optional<ui::I18n::Lang>{ui::I18n::Lang::Ja});
 }
 
 void ApplicationAppearanceTests::qtStandardWidgetsUseSupplementalTranslations_data() {
@@ -542,7 +574,7 @@ void ApplicationAppearanceTests::hintAndUsageWidgetsHandleEmptyOverflowAndThresh
   hint->clear();
   QTRY_COMPARE_WITH_TIMEOUT(hint->verticalScrollBar()->maximum(), 0, 500);
 
-  ui::OverlayUsageBar bar;
+  ui::SegmentedBar bar;
   QCOMPARE(bar.minimumSizeHint().height(), bar.sizeHint().height());
   bar.resize(420, bar.sizeHint().height());
   bar.setData(0, 0, 0, 0);
@@ -550,12 +582,12 @@ void ApplicationAppearanceTests::hintAndUsageWidgetsHandleEmptyOverflowAndThresh
   empty.fill(Qt::transparent);
   bar.render(&empty);
   QVERIFY(!empty.isNull());
-  bar.setData(150, 60, 80, 100);
+  bar.setData(150, 60, 80, 100, ui::design::Color::Danger);
   QImage thresholds(bar.size(), QImage::Format_ARGB32_Premultiplied);
   thresholds.fill(Qt::transparent);
   bar.render(&thresholds);
   const QRectF usageRegion(0, bar.height() * .25, bar.width(), bar.height() * .5);
-  const auto critical = ui::ThemeManager::instance().color(ui::Sem::Danger);
+  const auto critical = ui::ThemeManager::instance().color(ui::design::Color::Danger);
   QVERIFY(test::colorCoverage(thresholds, critical, usageRegion) >= test::kVisualMinimumCoverage);
   QVERIFY(test::colorCoverage(empty, critical, usageRegion) < test::kVisualMinimumCoverage);
 
@@ -782,7 +814,7 @@ void ApplicationAppearanceTests::dialogLayoutsKeepActionsVisible() {
     QVERIFY2(inspected, qUtf8Printable(name));
   };
   {
-    ui::AboutDialog dialog([] { return presentation::DiagnosticReportViewModel(QStringLiteral("Mock report, no machine data")); }, nullptr);
+    ui::AboutDialog dialog;
     inspect(dialog, QStringLiteral("about"), true);
   }
   {
@@ -800,17 +832,19 @@ void ApplicationAppearanceTests::dialogLayoutsKeepActionsVisible() {
     inspect(dialog, QStringLiteral("system-information"));
   }
   {
-    const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+    const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
     uwf::simulation::FileDialogStub files;
     auto snapshot = uwf::simulation::application::editableSnapshot();
     presentation::ConfigurationViewModel configuration(uwf::windows::systemTotalRamMb());
     ui::GlobalStatusPanel global(configuration.global());
     configuration.resetSnapshot(snapshot);
-    QCOMPARE((global.viewModel().importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
-    ui::ApplyPlanDialog dialog(
-        uwf::composition::createViewModelFactory(system, uwf::test::localDesktopPorts())->applyPlan(configuration.pendingChanges(), snapshot), files);
+    QCOMPARE((global.viewModel().editor()->importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
+    ui::ApplyPlanDialog dialog(uwf::composition::createViewModelFactory(system, uwf::test::localDesktopPorts())
+                                   ->applyPlan(uwf::app::planConfiguration(configuration.editSession().pendingChanges(), snapshot)),
+                               files);
     inspect(dialog, QStringLiteral("apply-plan"));
-    QVERIFY(uwf::test::writeRequests(*system).empty());
+    QVERIFY(uwf::test::writeRequests(*backend).empty());
   }
   {
     if (uwf::test::visualComparisonEnabled()) {
@@ -830,22 +864,23 @@ void ApplicationAppearanceTests::dialogLayoutsKeepActionsVisible() {
   }
   for (const auto state :
        {app::EnhancedModeState::Disabled, app::EnhancedModeState::Enabled, app::EnhancedModeState::Stopped, app::EnhancedModeState::RepairRequired}) {
-    const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+    const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+    backend->setCapability(compat::GetBoolean{compat::BooleanProperty::FilterEnabled}, {compat::Support::Unsupported, "UWF unavailable in fixture"});
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
     auto controlOwner = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
     auto& control = *controlOwner;
     if (state != app::EnhancedModeState::Disabled) control.current = uwf::simulation::application::completeEnhancedModeStatus();
     control.current.state = state;
-    if (state == app::EnhancedModeState::Stopped) control.current.running = false;
+    if (state == app::EnhancedModeState::Stopped) control.current.service->runtime.running = false;
     if (state == app::EnhancedModeState::RepairRequired) {
-      control.current.executableMatches = false;
-      control.current.detail =
-          QStringLiteral("Mock service contract mismatch:\nC:\\") + QString(180, QLatin1Char('x')) + QStringLiteral("\\UWF.exe\n最后一行错误详情");
+      control.current.service->config.executableMatches = false;
+      control.current.service->executablePath = QStringLiteral("C:\\") + QString(180, QLatin1Char('x')) + QStringLiteral("\\UWF.exe");
     }
-    app::EnhancedModeManager manager(controlOwner, uwf::app::uwfMaintenanceRepository(system), uwf::app::UwfCapability::Unavailable);
+    auto manager = std::make_shared<app::EnhancedModeManager>(controlOwner, uwf::app::uwfMaintenanceRepository(system));
     ui::EnhancedModeDialog dialog(
-        uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())->enhancedMode(manager));
+        uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts())->enhancedMode(manager));
     inspect(dialog, QStringLiteral("enhanced-%1").arg(static_cast<int>(state)), true);
-    QVERIFY(uwf::test::writeRequests(*system).empty());
+    QVERIFY(uwf::test::writeRequests(*backend).empty());
     QCOMPARE(control.installs + control.starts + control.removals, 0);
   }
   class OfflineRegistryBrowser final : public app::RegistryBrowser {

@@ -4,10 +4,6 @@
 include_guard(GLOBAL)
 
 set(UWF_APP_RESOURCE_FILES
-    # Themes
-    resources/styles/surfaces.qss
-    resources/styles/dialogs.qss
-
     # Application icon and common actions
     resources/icons/app.svg
     resources/icons/refresh.svg
@@ -86,24 +82,24 @@ set(UWF_APP_RESOURCE_FILES
 )
 
 # Application and tests embed identical assets under stable resource aliases.
-function(uwf_add_resources target)
-    if(NOT TARGET UwfAppResources)
-        # Share the compiled resource object, including its initializer. An
-        # ordinary static archive could discard an unreferenced initializer.
-        add_library(UwfAppResources OBJECT)
-        set_target_properties(UwfAppResources PROPERTIES AUTOMOC OFF AUTOUIC OFF)
-        target_link_libraries(UwfAppResources PRIVATE Qt6::Core)
-        uwf_configure_cpp_target(UwfAppResources)
+# Define the shared object library deterministically at root scope so its
+# ownership does not depend on which subdirectory calls uwf_add_resources first.
+add_library(UwfAppResources OBJECT)
+set_target_properties(UwfAppResources PROPERTIES AUTOMOC OFF)
+target_link_libraries(UwfAppResources PRIVATE Qt6::Core)
+uwf_configure_cpp_target(UwfAppResources)
 
-        set(resource_files)
-        foreach(resource_file IN LISTS UWF_APP_RESOURCE_FILES)
-            list(APPEND resource_files "${PROJECT_SOURCE_DIR}/${resource_file}")
-        endforeach()
-        qt_add_resources(UwfAppResources app_resources
-            PREFIX "/"
-            BASE "${PROJECT_SOURCE_DIR}/resources"
-            FILES ${resource_files}
-        )
-    endif()
+set(_uwf_resource_files)
+foreach(resource_file IN LISTS UWF_APP_RESOURCE_FILES)
+    list(APPEND _uwf_resource_files "${PROJECT_SOURCE_DIR}/${resource_file}")
+endforeach()
+qt_add_resources(UwfAppResources app_resources
+    PREFIX "/"
+    BASE "${PROJECT_SOURCE_DIR}/resources"
+    FILES ${_uwf_resource_files}
+)
+unset(_uwf_resource_files)
+
+function(uwf_add_resources target)
     target_link_libraries(${target} PRIVATE UwfAppResources)
 endfunction()

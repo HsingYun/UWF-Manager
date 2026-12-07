@@ -2,86 +2,143 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
 
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 
-#include "application/localization/ApplicationText.h"
 #include "application/staging/policy/AutomaticCommitPolicy.h"
 #include "application/uwf/adapters/UwfCall.h"
-#include "application/uwf/adapters/UwfOverlayOperations.h"
 #include "application/uwf/adapters/UwfReadState.h"
 #include "domain/uwf/contracts/UwfStateFacts.h"
+#include "domain/uwf/policies/CommitPolicy.h"
+#include "domain/uwf/policies/CompatPolicies.h"
 #include "domain/uwf/policies/ConfigurationModePolicy.h"
-#include "domain/uwf/policies/IndividualCommitPolicy.h"
+#include "domain/uwf/policies/ExclusionPolicy.h"
+#include "domain/uwf/policies/RequestAdmissionRules.h"
+#include "foundation/paths/DriveLetter.h"
+#include "foundation/text/Utf8.h"
 
 namespace uwf::app {
 namespace {
-template <class T>
-const T& requireObserved(const compat::Fact<T>& fact, const char* message) {
-  if (!fact.value) throw OperationError(std::make_error_code(std::errc::state_not_recoverable), message);
-  return *fact.value;
-}
-void requireIndividualCommitMode(const compat::UwfStateFacts& state) {
-  const auto horm = requireObserved(state.runtime.horm, "The global HORM state is unavailable");
-  std::optional<std::uint32_t> flags;
-  if (!horm) {
-    if (state.current.overlayFlags.knownMask != std::numeric_limits<std::uint32_t>::max())
-      throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global Current overlay flags are unavailable");
-    flags = state.current.overlayFlags.valueBits;
-  }
+CommitRequirement requireIndividualCommitMode(const compat::UwfStateFacts& state, const bool allowFullCommitRegistry = false) {
   const auto mode = compat::individualCommitState(state);
-  if (!horm && flags && (*flags & core::kLoadedReadOnlyMediaFlag) != 0 && !mode.romDisposition && mode.fullCommit != true)
-    throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global ROM disposition is unavailable");
-  switch (core::individualCommitRestriction(true, true, mode)) {
-    case core::IndividualCommitRestriction::HormActive:
+  const auto runtimeMode = core::evaluateCommitRuntimeMode(mode);
+  switch (runtimeMode) {
+    case core::CommitRuntimeMode::Normal:
+    case core::CommitRuntimeMode::OverlayFlagsUnsupported:
+      return CommitRequirement::requiresUwfCommit(core::exclusionsBypassWrites(runtimeMode));
+    case core::CommitRuntimeMode::HormActive:
+      throw OperationError(std::make_error_code(std::errc::permission_denied), "File and registry commits are unavailable while HORM is active.");
+    case core::CommitRuntimeMode::FullCommitActive:
+      if (allowFullCommitRegistry) return CommitRequirement::requiresUwfCommit(false);
       throw OperationError(std::make_error_code(std::errc::permission_denied),
-                           ApplicationText::tr("File and registry commits are unavailable while HORM is active.").toStdString());
-    case core::IndividualCommitRestriction::ReadOnlyMediaActive:
+                           core::effectiveReadOnlyMedia(mode) == true
+                               ? "File and registry commits are unavailable while Read-Only Media mode is active."
+                               : "Full volume commit mode is active; individual file and registry commits are unavailable.");
+    case core::CommitRuntimeMode::ReadOnlyMediaActive:
       throw OperationError(std::make_error_code(std::errc::permission_denied),
-                           ApplicationText::tr("File and registry commits are unavailable while Read-Only Media mode is active.").toStdString());
-    case core::IndividualCommitRestriction::PersistentViewUnavailable:
-      throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The shared persistent file view is not ready");
-    case core::IndividualCommitRestriction::None:
-      return;
+                           "File and registry commits are unavailable while Read-Only Media mode is active.");
+    case core::CommitRuntimeMode::Unknown:
+      if (!mode.hormEnabled) throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global HORM state is unavailable");
+      if (mode.overlayFlags.isUnsupported())
+        throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global FullCommit or ROM disposition state is unavailable");
+      if (mode.overlayFlags.isUnknown())
+        throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global Current overlay flags are unavailable");
+      throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global ROM disposition is unavailable");
   }
+  throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global commit runtime mode is unavailable");
 }
 
 bool volumeProtected(const compat::UwfStateFacts& state, const std::string& volume) {
-  const auto found = state.current.volumes.find(compat::normalizeVolumeId(volume));
-  if (found == state.current.volumes.end()) {
-    if (state.current.volumesObserved) return false;
-    throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global Current volume inventory is unavailable");
-  }
-  if (!requireObserved(found->second.present, "The global Current volume membership is unavailable")) return false;
-  return requireObserved(found->second.protectedVolume, "The global Current volume protection is unavailable");
+  const auto observed = compat::volumeProtection(state.current, volume);
+  if (!observed) throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global Current volume protection is unavailable");
+  return *observed;
+}
+
+compat::UwfStateSnapshot stateForWrite(const compat::Uwf& system) {
+  auto state = system.stateSnapshot();
+  if (state->refreshFailure) throwUwfOperationError(compat::Error(compat::writeBlockedByRefreshFailure(*state->refreshFailure)));
+  return state;
+}
+
+CommitRequirement individualCommitRequirement(const compat::Uwf& system, const std::string* fileVolume = nullptr, const bool registryDeletion = false) {
+  auto state = stateForWrite(system);
+  if (!requireObservedFact(state->current.filterEnabled, "The global Current filter state is unavailable")) return CommitRequirement::alreadyPersistent();
+  const std::string volume = fileVolume ? *fileVolume : requireObservedFact(state->systemVolumeId, "The global system volume identity is unavailable");
+  state = confirmSessionVolume(system, volume, compat::Session::Current, true);
+  if (!volumeProtected(*state, volume)) return CommitRequirement::alreadyPersistent();
+  return requireIndividualCommitMode(*state, registryDeletion);
+}
+bool isCoveredByRegistryManagementExclusions(const compat::SessionStateFacts& session, const std::string_view key) {
+  if (!session.registryExclusions) return false;
+  const auto target = utf8ToUtf16(key);
+  if (!target) return false;
+  return std::ranges::any_of(*session.registryExclusions, [&](const auto& entry) {
+    const auto pattern = utf8ToUtf16(entry);
+    return pattern && core::registryManagementSkipsCommit(*pattern, *target);
+  });
+}
+bool isCoveredByFileManagementExclusions(const compat::SessionStateFacts& session, const std::string& volumeId, const std::string_view relativePath) {
+  const auto* volume = compat::findVolumeFacts(session, volumeId);
+  if (!volume || !volume->fileExclusions) return false;
+  const auto target = utf8ToUtf16(relativePath);
+  if (!target) return false;
+  return std::ranges::any_of(*volume->fileExclusions, [&](const auto& entry) {
+    const auto pattern = utf8ToUtf16(entry);
+    return pattern && core::fileExclusionEffects(*pattern, *target).managementSkipsCommit;
+  });
 }
 
 class VolumeTarget final : public UwfVolumeTarget {
  public:
-  VolumeTarget(std::shared_ptr<compat::Uwf> system, const compat::Volume& volume, const compat::Session session)
-      : m_system(std::move(system)), m_id(compat::normalizeVolumeId(volume.id)), m_session(session), m_volume(toVolumeRecord(volume)) {}
+  VolumeTarget(std::shared_ptr<compat::Uwf> system, const std::string& id, const compat::VolumeStateFacts& volume,
+               std::optional<std::string> physicalDriveLetter)
+      : m_system(std::move(system)),
+        m_id(id),
+        m_knownDriveLetter(physicalDriveLetter ? physicalDriveLetter : volume.driveLetter),
+        m_volume(publishedVolumeRecord(id, volume, std::move(physicalDriveLetter))) {}
   const core::VolumeRecord& volume() const override { return m_volume; }
   std::vector<std::string> exclusions() const override {
     const auto state = m_system->stateSnapshot();
-    const auto& session = m_session == compat::Session::Current ? state->current : state->next;
-    const auto found = session.volumes.find(m_id);
-    if (found == session.volumes.end())
-      throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global file exclusion target is unavailable");
-    return requireObserved(found->second.fileExclusions, "The global file exclusions are unavailable");
+    const auto* found = compat::findVolumeFacts(state->current, m_id);
+    if (!found) throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global file exclusion target is unavailable");
+    return requireObservedFact(found->fileExclusions, "The global file exclusions are unavailable");
   }
   WriteEffect commitFile(const std::string& path) const override {
-    return callUwfWrite(*m_system, compat::CommitFile{m_id, toUwfFilePath(path, m_volume.driveLetter)});
+    const auto rel = relativePath(path);
+    return compat::synchronizedUwf(*m_system, [&] {
+      auto state = stateForWrite(*m_system);
+      if (requireObservedFact(state->current.filterEnabled, "The global Current filter state is unavailable")) {
+        state = confirmSessionVolume(*m_system, m_id, compat::Session::Current, true);
+        if (volumeProtected(*state, m_id) && (state->runtime.horm != false || !isCoveredByFileManagementExclusions(state->current, m_id, rel)))
+          (void)requireIndividualCommitMode(*state);
+      }
+      return callUwfWrite(*m_system, compat::CommitFile{m_id, rel});
+    });
   }
   WriteEffect commitFileDeletion(const std::string& path) const override {
-    return callUwfWrite(*m_system, compat::CommitFileDeletion{m_id, toUwfFilePath(path, m_volume.driveLetter)});
+    const auto rel = relativePath(path);
+    return compat::synchronizedUwf(*m_system, [&] {
+      auto state = stateForWrite(*m_system);
+      if (requireObservedFact(state->current.filterEnabled, "The global Current filter state is unavailable")) {
+        state = confirmSessionVolume(*m_system, m_id, compat::Session::Current, true);
+        if (volumeProtected(*state, m_id)) (void)requireIndividualCommitMode(*state);
+      }
+      return callUwfWrite(*m_system, compat::CommitFileDeletion{m_id, rel});
+    });
   }
 
  private:
+  std::string relativePath(const std::string& path) const {
+    if (!m_knownDriveLetter && !drive::split(path).letter.empty())
+      throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global volume drive letter is unavailable");
+    return toUwfFilePath(path, m_knownDriveLetter.value_or(std::string{}));
+  }
   std::shared_ptr<compat::Uwf> m_system;
   std::string m_id;
-  compat::Session m_session;
+  std::optional<std::string> m_knownDriveLetter;
   core::VolumeRecord m_volume;
 };
 
@@ -90,88 +147,92 @@ class RegistryMaintenanceTarget final : public UwfRegistryMaintenanceTarget {
   explicit RegistryMaintenanceTarget(std::shared_ptr<compat::Uwf> system) : m_system(std::move(system)) {}
   std::vector<std::string> exclusions() const override {
     const auto state = m_system->stateSnapshot();
-    return requireObserved(state->current.registryExclusions, "The global Current registry exclusions are unavailable");
+    return requireObservedFact(state->current.registryExclusions, "The global Current registry exclusions are unavailable");
   }
   std::uint32_t currentControlSet() const override {
     const auto state = m_system->stateSnapshot();
-    return requireObserved(state->runtime.currentControlSet, "The global current registry control set is unavailable");
+    return requireObservedFact(state->runtime.currentControlSet, "The global current registry control set is unavailable");
   }
   WriteEffect commit(const std::string& key, const std::string& valueName) const override {
-    return callUwfWrite(*m_system, compat::CommitRegistry{key, valueName});
+    return compat::synchronizedUwf(*m_system, [&] {
+      auto state = stateForWrite(*m_system);
+      if (requireObservedFact(state->current.filterEnabled, "The global Current filter state is unavailable")) {
+        const auto systemId = requireObservedFact(state->systemVolumeId, "The global system volume identity is unavailable");
+        state = confirmSessionVolume(*m_system, systemId, compat::Session::Current, true);
+        if (volumeProtected(*state, systemId)) {
+          // RequestAdmissionRules leaves ordinary CommitRegistry open for provider-private
+          // UWF-specific exclusions. Re-verify HORM, ROM, and FullCommit under the write
+          // lock before dispatch (FullCommit returns success as a no-op without persisting
+          // historical overlay values); under non-HORM ROM, keys confirmed in user
+          // management exclusions still delegate to the provider's management no-op.
+          if (state->runtime.horm != false || !isCoveredByRegistryManagementExclusions(state->current, key)) (void)requireIndividualCommitMode(*state);
+        }
+      }
+      return callUwfWrite(*m_system, compat::CommitRegistry{key, valueName});
+    });
   }
   WriteEffect commitDeletion(const std::string& key, const std::optional<std::string>& valueName) const override {
-    return callUwfWrite(*m_system, compat::CommitRegistryDeletion{key, valueName});
+    return commitDeletionWithMode(key, valueName, true);
+  }
+  WriteEffect commitHistoricalDeletion(const std::string& key, const std::optional<std::string>& valueName) const override {
+    return commitDeletionWithMode(key, valueName, false);
   }
 
  private:
-  std::shared_ptr<compat::Uwf> m_system;
-};
-
-class RegistryExclusionConfiguration final : public UwfRegistryExclusionConfiguration {
- public:
-  explicit RegistryExclusionConfiguration(std::shared_ptr<compat::Uwf> system) : m_system(std::move(system)) {}
-  std::vector<std::string> exclusions() const override {
-    const auto state = m_system->stateSnapshot();
-    return requireObserved(state->next.registryExclusions, "The global Next registry exclusions are unavailable");
+  WriteEffect commitDeletionWithMode(const std::string& key, const std::optional<std::string>& valueName, const bool allowFullCommit) const {
+    return compat::synchronizedUwf(*m_system, [&] {
+      auto state = stateForWrite(*m_system);
+      if (requireObservedFact(state->current.filterEnabled, "The global Current filter state is unavailable")) {
+        const auto systemId = requireObservedFact(state->systemVolumeId, "The global system volume identity is unavailable");
+        state = confirmSessionVolume(*m_system, systemId, compat::Session::Current, true);
+        if (volumeProtected(*state, systemId)) (void)requireIndividualCommitMode(*state, allowFullCommit);
+      }
+      return callUwfWrite(*m_system, compat::CommitRegistryDeletion{key, valueName});
+    });
   }
-  void addExclusion(const std::string& key) const override { (void)callUwf(*m_system, compat::EditRegistryExclusion{key, compat::ExclusionAction::Add}); }
-
- private:
   std::shared_ptr<compat::Uwf> m_system;
 };
 
 class MaintenanceRepository final : public UwfMaintenanceRepository {
  public:
-  MaintenanceRepository(std::shared_ptr<compat::Uwf> system) : m_system(std::move(system)) {
+  explicit MaintenanceRepository(std::shared_ptr<compat::Uwf> system) : m_system(std::move(system)) {
     if (!m_system) throw std::invalid_argument("UWF compatibility service is required");
   }
-  CommitRequirement fileCommitRequirement(const std::string& volumeId) const override {
-    const auto state = m_system->stateSnapshot();
-    if (!requireObserved(state->current.filterEnabled, "The global Current filter state is unavailable") || !volumeProtected(*state, volumeId))
-      return CommitRequirement::AlreadyPersistent;
-    requireIndividualCommitMode(*state);
-    return CommitRequirement::RequiresUwfCommit;
-  }
-  CommitRequirement registryCommitRequirement() const override {
-    const auto state = m_system->stateSnapshot();
-    if (!requireObserved(state->current.filterEnabled, "The global Current filter state is unavailable")) return CommitRequirement::AlreadyPersistent;
-    const auto& systemVolume = requireObserved(state->systemVolumeId, "The global system volume identity is unavailable");
-    if (!volumeProtected(*state, systemVolume)) return CommitRequirement::AlreadyPersistent;
-    requireIndividualCommitMode(*state);
-    return CommitRequirement::RequiresUwfCommit;
-  }
+  UwfCapability uwfCapability() const override { return resolveUwfCapability(*m_system); }
+  CommitRequirement fileCommitRequirement(const std::string& volumeId) const override { return individualCommitRequirement(*m_system, &volumeId); }
+  CommitRequirement registryCommitRequirement() const override { return individualCommitRequirement(*m_system); }
+  CommitRequirement registryDeletionCommitRequirement() const override { return individualCommitRequirement(*m_system, nullptr, true); }
   AutomaticCommitDisposition automaticFileCommitDisposition(const std::string& volumeId) const override {
-    const auto state = m_system->stateSnapshot();
-    const auto id = compat::normalizeVolumeId(volumeId);
-    const auto protectedIn = [&](const compat::SessionStateFacts& session) -> std::optional<bool> {
-      const auto found = session.volumes.find(id);
-      if (found == session.volumes.end()) return session.volumesObserved ? std::optional{false} : std::nullopt;
-      if (found->second.present.value != true) return found->second.present.value ? std::optional{false} : std::nullopt;
-      return found->second.protectedVolume.value;
-    };
-    const auto mode = compat::individualCommitState(*state);
-    const AutomaticCommitContext context{UwfOverlayOperations::snapshot(*state), mode.hormEnabled, mode.romDisposition, mode.fullCommit};
-    return uwf::app::automaticFileCommitDisposition(context, protectedIn(state->current), protectedIn(state->next));
+    auto state = confirmSessionVolume(*m_system, volumeId, compat::Session::Current, false);
+    auto overlay = publishedOverlayPolicy(*state);
+    if (overlay.preservesOverlayData()) {
+      state = confirmSessionVolume(*m_system, volumeId, compat::Session::Next, false);
+      overlay = publishedOverlayPolicy(*state);
+    }
+    const AutomaticCommitContext context{std::move(overlay), compat::individualCommitState(*state)};
+    return uwf::app::automaticFileCommitDisposition(context, compat::volumeProtection(state->current, volumeId),
+                                                    compat::volumeProtection(state->next, volumeId));
   }
-  void refreshAutomaticCommitState() const override {
-    const auto response = m_system->refreshState();
+  void refreshAutomaticCommitState(const std::stop_token stop = {}) const override {
+    const auto response = m_system->refreshState({stop});
     if (response.failure) throwUwfOperationError(compat::Error(*response.failure, response.attempts));
   }
   CommitRequirement registryWriteRequirement() const override {
-    const auto state = m_system->stateSnapshot();
-    if (state->refreshFailure)
-      throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global UWF state refresh failed; refresh it before a registry write");
-    switch (core::registryWriteDisposition(compat::configurationModeState(*state))) {
+    auto state = stateForWrite(*m_system);
+    if (state->current.filterEnabled != false && state->systemVolumeId) {
+      const auto systemId = *state->systemVolumeId;
+      state = confirmSessionVolume(*m_system, systemId, compat::Session::Current, true);
+    }
+    const auto modeState = compat::configurationModeState(*state);
+    switch (core::registryWriteDisposition(modeState)) {
       case core::RegistryWriteDisposition::Direct:
-        return CommitRequirement::AlreadyPersistent;
+        return CommitRequirement::alreadyPersistent();
       case core::RegistryWriteDisposition::RequiresCommit:
-        return CommitRequirement::RequiresUwfCommit;
+        return CommitRequirement::requiresUwfCommit(core::exclusionsBypassWrites(core::evaluateCommitRuntimeMode(modeState.runtime)));
       case core::RegistryWriteDisposition::HormActive:
-        throw OperationError(std::make_error_code(std::errc::permission_denied),
-                             ApplicationText::tr("Registry writes are unavailable while HORM is active.").toStdString());
+        throw OperationError(std::make_error_code(std::errc::permission_denied), "Registry writes are unavailable while HORM is active.");
       case core::RegistryWriteDisposition::ReadOnlyMediaActive:
-        throw OperationError(std::make_error_code(std::errc::permission_denied),
-                             ApplicationText::tr("Registry writes cannot be persisted while Read-Only Media mode is active.").toStdString());
+        throw OperationError(std::make_error_code(std::errc::permission_denied), "Registry writes cannot be persisted while Read-Only Media mode is active.");
       case core::RegistryWriteDisposition::Unknown:
         throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global registry write persistence state is unavailable");
     }
@@ -180,35 +241,39 @@ class MaintenanceRepository final : public UwfMaintenanceRepository {
 
   std::vector<std::shared_ptr<UwfVolumeTarget>> prepareVolumeTargets() const override {
     const auto state = m_system->stateSnapshot();
-    if (!state->current.volumesObserved)
+    if (!state->current.volumes)
       throw OperationError(std::make_error_code(std::errc::state_not_recoverable), "The global Current volume inventory is unavailable");
     std::vector<std::shared_ptr<UwfVolumeTarget>> result;
-    for (const auto& [id, observed] : state->current.volumes) {
-      if (!requireObserved(observed.present, "The global Current volume membership is unavailable")) continue;
-      const auto& drive = observed.physicalDriveLetter.isKnown() ? observed.physicalDriveLetter : observed.driveLetter;
-      const compat::Volume volume{id,
-                                  requireObserved(drive, "The global volume drive letter is unavailable"),
-                                  requireObserved(observed.protectedVolume, "The global Current volume protection is unavailable"),
-                                  requireObserved(observed.bindByDriveLetter, "The global volume binding is unavailable"),
-                                  {}};
-      result.push_back(std::make_shared<VolumeTarget>(m_system, volume, compat::Session::Current));
+    for (const auto& [id, observed] : *state->current.volumes.present()) {
+      auto physicalDriveLetter = compat::resolvedPhysicalDriveLetter(*state, id, observed.driveLetter);
+      result.push_back(std::make_shared<VolumeTarget>(m_system, id, observed, std::move(physicalDriveLetter)));
     }
     return result;
   }
   std::shared_ptr<UwfRegistryMaintenanceTarget> prepareRegistryMaintenance() const override { return std::make_shared<RegistryMaintenanceTarget>(m_system); }
-  std::shared_ptr<UwfRegistryExclusionConfiguration> prepareRegistryExclusions() const override {
-    return std::make_shared<RegistryExclusionConfiguration>(m_system);
+  std::vector<std::string> nextRegistryExclusions() const override {
+    const auto state = m_system->stateSnapshot();
+    return requireObservedFact(state->next.registryExclusions, "The global Next registry exclusions are unavailable");
+  }
+  void addNextRegistryExclusion(const std::string& key) const override {
+    (void)callUwfWrite(*m_system, compat::EditRegistryExclusion{key, compat::ExclusionAction::Add});
+  }
+  bool supportsNextExclusionDurability() const override {
+    const auto state = m_system->stateSnapshot();
+    return !state->current.overlayFlags.isUnsupported() && !state->next.overlayFlags.isUnsupported();
   }
   std::function<void()> preparePowerAction(const PowerAction action) const override {
-    const auto target = action == PowerAction::Shutdown ? compat::PowerAction::Shutdown : compat::PowerAction::Restart;
-    const auto capability = m_system->probe(compat::Power{target});
-    if (capability.support == compat::Support::Unsupported || capability.support == compat::Support::Unavailable)
-      throwUwfOperationError(
-          compat::Error({capability.support == compat::Support::Unsupported ? compat::ErrorKind::Unsupported : compat::ErrorKind::Unavailable,
-                         compat::Effect::None,
-                         capability.reason,
-                         {}}));
-    return [system = m_system, target] { (void)callUwf(*system, compat::Power{target}); };
+    const compat::Power request{action == PowerAction::Shutdown ? compat::PowerAction::Shutdown : compat::PowerAction::Restart};
+    const auto capability = m_system->probe(request);
+    if (capability.support == compat::Support::Unsupported)
+      throw OperationError(std::make_error_code(std::errc::operation_not_supported),
+                           capability.reason.empty() ? "The requested UWF power action is unsupported." : capability.reason);
+    if (capability.support == compat::Support::Unavailable)
+      throw OperationError(std::make_error_code(std::errc::state_not_recoverable),
+                           capability.reason.empty() ? "The requested UWF power action is unavailable." : capability.reason);
+    const auto state = stateForWrite(*m_system);
+    if (const auto rejected = compat::requestAdmissionFailure(request, *state)) throwUwfOperationError(compat::Error(rejected->failure()));
+    return [system = m_system, request] { (void)callUwfWrite(*system, request); };
   }
 
  private:

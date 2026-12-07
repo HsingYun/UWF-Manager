@@ -10,6 +10,7 @@
 
 namespace uwf::windows::backends {
 struct WmiCurrentIdentities;
+struct WmiRefreshClasses;
 
 // Maps one raw capability to WMI. The accessor resolves the current thread's
 // transport; state prechecks and multi-capability workflows belong to UWF.
@@ -20,14 +21,16 @@ class WmiUwfBackend final : public compat::Backend {
   explicit WmiUwfBackend(wmi::WmiOperations& operations);
 
   [[nodiscard]] std::string name() const override;
-  [[nodiscard]] compat::Capability probe(const compat::Request& request) const override;
-  [[nodiscard]] compat::Response execute(const compat::Request& request, const compat::Context& context = {}) const override;
+  [[nodiscard]] bool prefersFallback(const compat::Request& request) const noexcept override { return std::holds_alternative<compat::GetVolumes>(request); }
 
  private:
-  [[nodiscard]] compat::Capability probeRaw(const compat::Request& request) const;
-  [[nodiscard]] compat::Response executeRaw(const compat::Request& request, const compat::Context& context) const;
+  WmiUwfBackend(const WmiUwfBackend&) = default;
+  [[nodiscard]] compat::Capability probeImpl(const compat::Request& request) const override;
+  [[nodiscard]] compat::Response dispatch(const compat::Request& request, const compat::Context& context) const override;
+  [[nodiscard]] std::unique_ptr<compat::UwfTransport> makeReadView() const override;
   Accessor m_operations;
   std::shared_ptr<WmiCurrentIdentities> m_currentIdentities;
+  std::shared_ptr<WmiRefreshClasses> m_refreshClasses;
 };
 
 }  // namespace uwf::windows::backends

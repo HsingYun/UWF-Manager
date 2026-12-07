@@ -1,42 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "presentation/views/shell/WindowChromeController.h"
+// Copyright (c) 2026 HsingYun (iakext@gmail.com)
+#include "presentation/platform/WindowChromeController.h"
 
 #include <QApplication>
 #include <QEvent>
 #include <QMainWindow>
 #include <QMouseEvent>
-#include <QScreen>
 
-#include "presentation/appearance/WindowAppearance.h"
+#include "presentation/platform/WindowAppearance.h"
+#include "presentation/platform/WindowAppearanceCommon.h"
 
 namespace uwf::ui {
-WindowChromeController::WindowChromeController(QMainWindow* window, QObject* parent) : QObject(parent), m_window(window) { qApp->installEventFilter(this); }
+
+struct WindowChromeController::Impl {
+  explicit Impl(QMainWindow* target) : window(target) {}
+  QMainWindow* window = nullptr;
+};
+
+WindowChromeController::WindowChromeController(QMainWindow* window, QObject* parent) : QObject(parent), m_impl(std::make_unique<Impl>(window)) {
+  qApp->installEventFilter(this);
+}
+WindowChromeController::~WindowChromeController() {
+  if (qApp) qApp->removeEventFilter(this);
+}
 void WindowChromeController::applyTitleBarTheme() const {}
-QRect WindowChromeController::startupGeometry(const QRect& available, const QMargins&, const QSize& minimum) {
-  const auto size = QSize(1280, 800).expandedTo(minimum).boundedTo(available.size());
-  return {available.center() - QPoint(size.width() / 2, size.height() / 2), size};
+QRect WindowChromeController::startupGeometry(const QRect& available, const QMargins& frameMargins, const QSize& minimumClientSize) {
+  return detail::computeWindowStartupGeometry(available, frameMargins, minimumClientSize);
 }
-void WindowChromeController::initializeGeometry() const {
-  if (m_window->screen()) m_window->setGeometry(startupGeometry(m_window->screen()->availableGeometry(), {}, m_window->minimumSizeHint()));
-}
-void WindowChromeController::raiseToFront() const {
-  m_window->showNormal();
-  m_window->raise();
-  m_window->activateWindow();
-}
+void WindowChromeController::initializeGeometry() const { detail::initializeWindowGeometry(m_impl->window, false); }
+void WindowChromeController::raiseToFront() const { detail::raiseWindowToFront(m_impl->window); }
 bool WindowChromeController::nativeEvent(void*, qintptr*) { return false; }
 bool WindowChromeController::eventFilter(QObject* object, QEvent* event) {
-  auto* widget = qobject_cast<QWidget*>(object);
-  if (widget && widget->window() == m_window && widget->property("windowDragSurface").toBool()) {
-    if (event->type() == QEvent::MouseButtonPress) {
-      auto* mouse = static_cast<QMouseEvent*>(event);
-      if (mouse->button() == Qt::LeftButton) startWindowDrag(m_window, mouse->globalPosition().toPoint());
-    } else if (event->type() == QEvent::MouseButtonDblClick && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
-      m_window->isMaximized() ? m_window->showNormal() : m_window->showMaximized();
-      return true;
-    }
+  const auto type = event->type();
+  if (type != QEvent::MouseButtonPress && type != QEvent::MouseButtonDblClick) return QObject::eventFilter(object, event);
+  const auto* widget = qobject_cast<QWidget*>(object);
+  if (!widget || widget->window() != m_impl->window || !detail::isWindowDragTarget(object)) return QObject::eventFilter(object, event);
+  const auto* mouse = static_cast<QMouseEvent*>(event);
+  if (mouse->button() != Qt::LeftButton) return QObject::eventFilter(object, event);
+  if (type == QEvent::MouseButtonPress) {
+    startWindowDrag(m_impl->window);
+    return true;
   }
-  return false;
+  m_impl->window->isMaximized() ? m_impl->window->showNormal() : m_impl->window->showMaximized();
+  return true;
 }
 
 }  // namespace uwf::ui

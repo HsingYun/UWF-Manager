@@ -4,10 +4,11 @@
 
 #include <windows.h>
 
-#include <cctype>
 #include <string_view>
 
+#include "domain/uwf/model/VolumeIdentity.h"
 #include "foundation/paths/DriveLetter.h"
+#include "foundation/text/StringUtil.h"
 #include "infrastructure/windows/errors/WindowsSystemError.h"
 #include "infrastructure/windows/text/UnicodeConversion.h"
 
@@ -15,20 +16,18 @@ namespace uwf::drive {
 
 namespace {
 
-bool startsWithCI(const std::string& s, const char* prefix) {
-  for (size_t i = 0; prefix[i] != '\0'; ++i) {
-    if (i >= s.size()) return false;
-    if (std::tolower(static_cast<unsigned char>(s[i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) return false;
-  }
-  return true;
+bool hasVolumeGuidPrefix(const std::string_view path) noexcept {
+  if (path.size() < 11) return false;
+  const auto prefix = path.substr(0, 11);
+  return equalAsciiInsensitive(prefix, R"(\\?\Volume{)") || equalAsciiInsensitive(prefix, R"(\\.\Volume{)");
 }
 
-// Restores the extended volume root, including its required trailing separator.
-std::string volumeNameFromGuidBody(const std::string& body) {
-  const size_t brace = body.find('}');
-  if (brace == std::string::npos) return {};
-  if (brace + 1 >= body.size() || body[brace + 1] != '\\') return {};
-  return R"(\\?\)" + body.substr(0, brace + 2);
+// Restores the canonical extended volume root, including its required trailing separator.
+std::string volumeNameFromGuidBody(const std::string_view body) {
+  constexpr std::size_t kVolumeIdLength = 44;  // Volume{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}
+  if (body.size() <= kVolumeIdLength || body[kVolumeIdLength] != '\\') return {};
+  const auto id = core::parseVolumeId(body.substr(0, kVolumeIdLength));
+  return id ? core::volumePath(*id) : std::string{};
 }
 
 }  // namespace
@@ -75,28 +74,29 @@ std::vector<std::string> mountedLetters(const std::string& volumeGuidPath) {
 }
 
 std::string fromPath(const std::string& path) {
-  const PathSplit parts = split(path);
-  if (!parts.letter.empty()) return parts.letter;
-
-  const std::string& body = parts.rest;
-  if (startsWithCI(body, "Volume{")) {
-    const std::string volumeName = volumeNameFromGuidBody(body);
+  if (hasVolumeGuidPrefix(path)) {
+    const std::string volumeName = volumeNameFromGuidBody(std::string_view(path).substr(4));
     if (volumeName.empty()) throw DriveLetterResolutionError("malformed volume GUID path: " + path);
     const auto letters = mountedLetters(volumeName);
     if (letters.empty()) throw DriveLetterResolutionError("could not resolve volume to a drive letter: " + volumeName);
     return letters.front();
   }
 
+  const PathSplit parts = split(path);
+  if (!parts.letter.empty()) return parts.letter;
+
   return {};
 }
 
 std::string systemLetter() {
-  // Only the ASCII drive prefix is needed from the ANSI Windows directory.
-  char buf[MAX_PATH] = {};
-  const UINT n = GetWindowsDirectoryA(buf, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return {};
+  const UINT required = GetSystemWindowsDirectoryW(nullptr, 0);
+  if (required == 0) return {};
+  std::wstring dir(required, L'\0');
+  const UINT copied = GetSystemWindowsDirectoryW(dir.data(), required);
+  if (copied == 0 || copied >= required) return {};
+  dir.resize(copied);
   try {
-    return fromPath(std::string(buf, n));
+    return fromPath(windows::wideToUtf8(dir));
   } catch (const DriveLetterResolutionError&) {
     return {};
   }

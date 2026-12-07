@@ -89,7 +89,7 @@ struct FamilyHelp {
   bool listsHelp;
 };
 
-// Structure, command order and examples follow the captured Usage resources.
+// Structure, command order and examples follow standard UWF CLI usage.
 // Product-specific argument constraints are kept in the relevant family's notes.
 constexpr std::array familyHelp{
     FamilyHelp{"filter", "filter [command]", "Configure filter-specific settings and global settings.", "",
@@ -139,7 +139,7 @@ constexpr std::array familyHelp{
     UWF.exe file commit c:\dir1\dir2.txt
     UWF.exe file commit-delete c:\dir1\dir2.txt
 )",
-               R"(    get-exclusions accepts current|next after the target.
+               R"(    get-exclusions accepts current|next alone or after the target.
     Omit the session to display both sessions.
     File paths must be local absolute paths with an explicit volume root.
     get-exclusions also accepts a volume root without a file path.
@@ -199,8 +199,9 @@ bool isHelp(const std::string_view value) { return value == "help" || value == "
 std::optional<std::string> volumeOperand(const std::string& input) {
   if (input.empty()) return std::nullopt;
   std::string_view body = input;
-  if (body.starts_with(R"(\\?\)") || body.starts_with(R"(\\.\)")) body.remove_prefix(4);
-  if ((body.size() == 1 || (body.size() == 2 && body[1] == ':') || (body.size() == 3 && body[1] == ':' && body[2] == '\\')) &&
+  const bool hadPrefix = body.starts_with(R"(\\?\)") || body.starts_with(R"(\\.\)");
+  if (hadPrefix) body.remove_prefix(4);
+  if (((!hadPrefix && body.size() == 1) || (body.size() == 2 && body[1] == ':') || (body.size() == 3 && body[1] == ':' && body[2] == '\\')) &&
       ((body[0] >= 'a' && body[0] <= 'z') || (body[0] >= 'A' && body[0] <= 'Z'))) {
     return drive::normalize(std::string(body));
   }
@@ -397,8 +398,14 @@ UwfmgrCommand parseUwfmgrArguments(const std::vector<std::string>& arguments) {
         if (at(0).empty())
           fail(ParseError::MissingVolumeArg);
         else {
-          result.args.push_back(toLowerAscii(at(0)) == "all" ? "all" : at(0));
-          if (count == 2) session(1);
+          const auto firstLower = toLowerAscii(at(0));
+          if (count == 1 && (firstLower == "current" || firstLower == "next")) {
+            result.args.emplace_back("all");
+            result.args.push_back(firstLower);
+          } else {
+            result.args.push_back(firstLower == "all" ? "all" : at(0));
+            if (count == 2) session(1);
+          }
         }
       }
       break;

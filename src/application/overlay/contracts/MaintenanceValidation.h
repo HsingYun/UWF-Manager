@@ -22,6 +22,8 @@ enum class MaintenancePlanIssue {
   FullCommitUnsupported,
   FullCommitRequiresReadOnlyMedia,
   FullCommitFilterChange,
+  FullCommitAndFilterChangeConflict,
+  HormAndFilterChangeConflict,
   StorageRequiresHormDisabled,
   FullCommitRequiresHormDisabled,
   ResultUnconfirmed,

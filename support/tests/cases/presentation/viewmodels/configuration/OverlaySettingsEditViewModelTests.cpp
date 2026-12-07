@@ -22,14 +22,17 @@ class Observations final : public app::OverlayMaintenanceActions {
   app::OverlayMaintenanceSnapshot state;
   int writes = 0;
   Observations() {
-    state.filterEnabled = state.hormEnabled = state.overlayCommit = false;
-    state.currentOverlayType = state.nextOverlayType = 1;
-    state.currentFlags = state.nextFlags = app::OverlayFlags{3};
-    state.maximumOverlaySize = 2048;
-    state.volumesReadable = true;
-    state.swapCapability.support = app::OverlayMaintenanceSupport::Supported;
-    state.volumes = {{storageVolume(), QStringLiteral("D:"), QStringLiteral("Storage"), std::uint64_t{8} * 1024 * 1024 * 1024, true, {}, {}}};
-    state.allVolumesProtected = true;
+    state.runtime.fullCommit = false;
+    state.runtime.hormEnabled = false;
+    state.policy.current.filterEnabled.setValue(false);
+    state.policy.next.overlayType.setValue(1);
+    state.policy.current.overlayType.setValue(1);
+    state.policy.next.flags.setValue(app::OverlayFlags{3});
+    state.policy.current.flags.setValue(app::OverlayFlags{3});
+    state.storage.maximumOverlaySize = 2048;
+    state.capabilities.swap.support = app::OverlayMaintenanceSupport::Supported;
+    state.storage.volumes = std::vector<app::OverlaySwapVolume>{{storageVolume(), QStringLiteral("D:"), QStringLiteral("Storage"), std::uint64_t{8} * 1024 * 1024 * 1024, true, {}, {}}};
+    state.horm.allVolumesProtected = true;
   }
   app::OverlayMaintenanceSnapshot observe(std::stop_token) override { return state; }
   std::optional<app::OverlayMaintenanceSnapshot> snapshot() const override { return state; }
@@ -55,8 +58,8 @@ struct Fixture {
   app::OverlayPolicySnapshot baseline = uwf::simulation::application::diskPersistentPolicy();
   Fixture() {
     snapshot.current.filter.enabled = false;
-    baseline.current.filterEnabled.value = false;
-    editor->reset(baseline, snapshot, false);
+    baseline.current.filterEnabled.setValue(false);
+    editor->reset(baseline, snapshot);
     maintenance->setInteractionContext(true, false);
     maintenance->refresh();
   }
@@ -124,7 +127,7 @@ class OverlaySettingsEditViewModelTests final : public QObject {
       QVERIFY(canceled->stageAllVolumesProtection(false));
     }
     QCOMPARE(parent.maintenance()->draft().allVolumesProtected, std::optional<bool>{true});
-    f.actions->state.hormEnabled = true;
+    f.actions->state.runtime.hormEnabled = true;
     f.maintenance->refresh();
     QTRY_VERIFY(!parent.maintenance()->busy());
     QVERIFY(parent.maintenance()->hormActive());
@@ -142,12 +145,12 @@ class OverlaySettingsEditViewModelTests final : public QObject {
     QFETCH(bool, saveChild);
     Fixture f;
     QTRY_VERIFY(!f.maintenance->busy());
-    f.actions->state.maximumOverlaySize = 4096;
+    f.actions->state.storage.maximumOverlaySize = 4096;
     f.maintenance->refresh();
     QTRY_VERIFY(!f.maintenance->busy());
     f.snapshot.next.overlay = {core::OverlayType::Disk, 4096, 2048, 3072};
     presentation::ConfigurationViewModel configuration{16384, {}, {}, {}, {}, nullptr, f.maintenance->editor()};
-    configuration.resetSnapshot(f.snapshot, f.baseline, false);
+    configuration.resetSnapshot(f.snapshot, f.baseline);
     configuration.global()->editMaximumSize(8192);
     QCOMPARE(configuration.global()->pendingOverlay().maximumSizeMb, std::optional<std::uint32_t>{8192});
     const auto capacity = [](const int value) { return QStringLiteral("%1 MB").arg(value); };
@@ -157,15 +160,15 @@ class OverlaySettingsEditViewModelTests final : public QObject {
       QCOMPARE(parent.maintenance()->storageDialogState().capacity, capacity(8192));
       {
         auto child = Maintenance::editDraft(parent.maintenance());
-        child->selectStorageVolume(Observations::storageVolume());
-        QCOMPARE(child->storageDialogState().capacity, capacity(8192));
+        const auto selected = Observations::storageVolume();
+        QCOMPARE(child->storageDialogState(selected).capacity, capacity(8192));
         QSignalSpy changed(child.get(), &Maintenance::stateChanged);
         configuration.global()->editMaximumSize(12288);
         QVERIFY(!changed.empty());
-        QCOMPARE(child->storageDialogState().capacity, capacity(12288));
+        QCOMPARE(child->storageDialogState(selected).capacity, capacity(12288));
         QCOMPARE(parent.maintenance()->storageDialogState().capacity, capacity(12288));
         if (saveChild)
-          QVERIFY(child->submitStorageDraft());
+          QVERIFY(child->submitStorageDraft(selected));
         else
           QVERIFY(child->stageStorageLocation(Observations::storageVolume()));
       }
@@ -182,33 +185,40 @@ class OverlaySettingsEditViewModelTests final : public QObject {
     auto child = Maintenance::editDraft(f.maintenance);
     QCOMPARE(child->storageDialogState().capacity, QStringLiteral("2048 MB"));
     QSignalSpy changed(child.get(), &Maintenance::stateChanged);
-    f.actions->state.maximumOverlaySize = 4096;
+    f.actions->state.storage.maximumOverlaySize = 4096;
     f.maintenance->refresh();
     QTRY_VERIFY(!child->busy());
     QVERIFY(!changed.empty());
     QCOMPARE(f.maintenance->storageDialogState().capacity, QStringLiteral("4096 MB"));
     QCOMPARE(child->storageDialogState().capacity, QStringLiteral("4096 MB"));
-    f.actions->state.maximumOverlaySize.reset();
+    f.actions->state.storage.maximumOverlaySize.reset();
     f.maintenance->refresh();
     QTRY_VERIFY(!child->busy());
     QCOMPARE(child->storageDialogState().capacity, QStringLiteral("Unknown"));
     QVERIFY(f.maintenance->draft().empty());
     QCOMPARE(f.actions->writes, 0);
   }
-  void storageCapacityUsesTheStorageTargetAfterTheGlobalSizeEditIsRemoved() {
+  void removingTheGlobalSizeEditRestoresTheReviewedCapacityInBothDialogs() {
     Fixture f;
     QTRY_VERIFY(!f.maintenance->busy());
     presentation::ConfigurationViewModel configuration{16384, {}, {}, {}, {}, nullptr, f.maintenance->editor()};
-    configuration.resetSnapshot(f.snapshot, f.baseline, false);
+    configuration.resetSnapshot(f.snapshot, f.baseline);
     Edit parent(configuration.overlayPolicy(), f.maintenance);
     auto child = Maintenance::editDraft(parent.maintenance());
-    child->selectStorageVolume(Observations::storageVolume());
-    QCOMPARE(child->storageDialogState().capacity, QStringLiteral("2048 MB"));
+    const auto selected = Observations::storageVolume();
+    const auto baselineSize = f.snapshot.next.overlay.maximumSizeMb;
+    const auto checkCapacity = [&](std::uint32_t size) {
+      const auto expected = QStringLiteral("%1 MB").arg(size);
+      QCOMPARE(parent.maintenance()->storageDialogState().capacity, expected);
+      QCOMPARE(child->storageDialogState(selected).capacity, expected);
+    };
+    QVERIFY(f.actions->state.storage.maximumOverlaySize != baselineSize);
+    checkCapacity(baselineSize);
     configuration.global()->editMaximumSize(12288);
-    QCOMPARE(child->storageDialogState().capacity, QStringLiteral("12288 MB"));
-    configuration.global()->editMaximumSize(f.snapshot.next.overlay.maximumSizeMb);
+    checkCapacity(12288);
+    configuration.global()->editMaximumSize(baselineSize);
     QVERIFY(!configuration.global()->pendingOverlay().maximumSizeMb);
-    QCOMPARE(child->storageDialogState().capacity, QStringLiteral("2048 MB"));
+    checkCapacity(baselineSize);
     QVERIFY(f.maintenance->draft().empty());
     QCOMPARE(f.actions->writes, 0);
   }
@@ -272,14 +282,13 @@ class OverlaySettingsEditViewModelTests final : public QObject {
     Fixture f;
     QTRY_VERIFY(!f.maintenance->busy());
     auto& state = f.actions->state;
-    state.volumesReadable = true;
-    state.volumes = {{Observations::storageVolume(), QStringLiteral("D:"), QStringLiteral("Storage"), std::uint64_t{8} * 1024 * 1024 * 1024, true, {}, {}}};
+    state.storage.volumes = std::vector<app::OverlaySwapVolume>{{Observations::storageVolume(), QStringLiteral("D:"), QStringLiteral("Storage"), std::uint64_t{8} * 1024 * 1024 * 1024, true, {}, {}}};
     if (intent >= 2) {
-      state.filterEnabled = true;
-      state.currentOverlayType = 0;
-      state.currentFlags = app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia};
-      state.hibernationAvailable = true;
-      state.romDisposition = 0;
+      state.policy.current.filterEnabled.setValue(true);
+      state.policy.current.overlayType.setValue(0);
+      state.policy.current.flags.setValue(app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia});
+      state.horm.hibernationAvailable = true;
+      state.runtime.romDisposition = 0;
     }
     f.maintenance->refresh();
     QTRY_VERIFY(!f.maintenance->busy());
@@ -298,21 +307,21 @@ class OverlaySettingsEditViewModelTests final : public QObject {
     QVERIFY(edit->canCommitDraft());
     const auto unsupported = app::OverlayMaintenanceSupport::Unsupported;
     if (intent == 0) {
-      if (failure == 0) state.hormEnabled = true;
-      if (failure == 1) state.protectAllCapability.support = unsupported;
-      if (failure == 2) state.hormEnabled.reset();
+      if (failure == 0) state.runtime.hormEnabled = true;
+      if (failure == 1) state.capabilities.protectAll.support = unsupported;
+      if (failure == 2) state.runtime.hormEnabled.reset();
     } else if (intent == 1) {
-      if (failure == 0) state.volumes.front().eligible = false;
-      if (failure == 1) state.swapCapability.support = unsupported;
-      if (failure == 2) state.filterEnabled.reset();
+      if (failure == 0) state.storage.volumes->front().eligible = false;
+      if (failure == 1) state.capabilities.swap.support = unsupported;
+      if (failure == 2) state.policy.current.filterEnabled.setValue({});
     } else if (intent == 2) {
-      if (failure == 0) state.allVolumesProtected = false;
-      if (failure == 1) state.hormCapability.support = unsupported;
-      if (failure == 2) state.romDisposition.reset();
+      if (failure == 0) state.horm.allVolumesProtected = false;
+      if (failure == 1) state.capabilities.horm.support = unsupported;
+      if (failure == 2) state.runtime.romDisposition.reset();
     } else {
-      if (failure == 0) state.currentFlags = app::OverlayFlags{0};
-      if (failure == 1) state.fullCommitCapability.support = unsupported;
-      if (failure == 2) state.overlayCommit.reset();
+      if (failure == 0) state.policy.current.flags.setValue(app::OverlayFlags{0});
+      if (failure == 1) state.capabilities.fullCommit.support = unsupported;
+      if (failure == 2) state.runtime.fullCommit.reset();
     }
     f.maintenance->refresh();
     QTRY_VERIFY(!edit->busy());
@@ -349,11 +358,11 @@ class OverlaySettingsEditViewModelTests final : public QObject {
     Fixture f;
     QTRY_VERIFY(!f.maintenance->busy());
     f.snapshot.next.overlay.type = core::OverlayType::RAM;
-    f.baseline.next.overlayType.value = 0;
-    f.baseline.next.flags.value = app::OverlayFlags{0};
-    f.editor->reset(f.baseline, f.snapshot, false);
-    f.actions->state.nextOverlayType = 0;
-    f.actions->state.nextFlags = app::OverlayFlags{0};
+    f.baseline.next.overlayType.setValue(0);
+    f.baseline.next.flags.setValue(app::OverlayFlags{0});
+    f.editor->reset(f.baseline, f.snapshot);
+    f.actions->state.policy.next.overlayType.setValue(0);
+    f.actions->state.policy.next.flags.setValue(app::OverlayFlags{0});
     f.maintenance->refresh();
     QTRY_VERIFY(!f.maintenance->busy());
     Edit edit(f.policy, f.maintenance);
@@ -378,6 +387,22 @@ class OverlaySettingsEditViewModelTests final : public QObject {
     QVERIFY(edit.canCommit());
     QCOMPARE(Policy::value(edit.policyEdit(), Policy::Field::Persistent), std::optional{true});
     QCOMPARE(f.actions->writes, 0);
+  }
+  void maintenanceOnlyEditSessionHandlesNullPolicyWithoutCrashing() {
+    Fixture f;
+    QTRY_VERIFY(!f.maintenance->busy());
+    QVERIFY_THROWS_EXCEPTION(std::invalid_argument, (void)Edit(nullptr, f.maintenance));
+  }
+  void overlayAdvancedHasPendingChangesIncludesMaintenanceDraft() {
+    Fixture f;
+    QTRY_VERIFY(!f.maintenance->busy());
+    f.editor->setMaintenanceEditor(f.maintenance->editor());
+    QVERIFY(!f.policy->hasPendingChanges());
+    QVERIFY(f.maintenance->stageAllVolumesProtection(true));
+    QVERIFY(f.editor->pendingChanges().empty());
+    QVERIFY(f.policy->hasPendingChanges());
+    f.maintenance->discardDraft();
+    QVERIFY(!f.policy->hasPendingChanges());
   }
 };
 }  // namespace

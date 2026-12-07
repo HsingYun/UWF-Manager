@@ -11,6 +11,7 @@ namespace uwf::ui {
 // Paints antialiased corners over scroll content without intercepting input.
 // Stylesheets do not clip child content, and QRegion masks have no antialiasing.
 class RoundedCornerOverlay : public QWidget {
+  Q_OBJECT
  public:
   // Geometry uses logical pixels. colorFn supplies the exterior fill; border styling is optional.
   // An absent edgesFn selects every edge and corner.

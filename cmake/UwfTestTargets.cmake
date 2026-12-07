@@ -173,6 +173,9 @@ function(uwf_add_test target)
     endif()
 
     set(registration_options)
+    if(arg_RUN_SERIAL)
+        list(APPEND registration_options RUN_SERIAL)
+    endif()
     if(arg_VISUAL_MATRIX)
         list(APPEND registration_options VISUAL_MATRIX)
     endif()
@@ -185,7 +188,4 @@ function(uwf_add_test target)
         TARGET ${target} LAYER ${arg_LAYER} FEATURE ${arg_FEATURE} RUNTIME ${arg_RUNTIME}
         ${registration_options}
     )
-    if(arg_RUN_SERIAL)
-        set_tests_properties(${target} PROPERTIES RUN_SERIAL TRUE)
-    endif()
 endfunction()

@@ -5,39 +5,22 @@
 #include <algorithm>
 #include <ranges>
 
+#include "foundation/text/StringUtil.h"
+
 namespace uwf::core {
 
-namespace {
-
-unsigned char foldAscii(const char value) {
-  const auto byte = static_cast<unsigned char>(value);
-  return byte >= 'A' && byte <= 'Z' ? static_cast<unsigned char>(byte - 'A' + 'a') : byte;
-}
-
-bool caseInsensitiveLess(const std::string& left, const std::string& right) {
-  return std::lexicographical_compare(left.begin(), left.end(), right.begin(), right.end(),
-                                      [](const char a, const char b) { return foldAscii(a) < foldAscii(b); });
-}
-
-bool caseInsensitiveEqual(const std::string& left, const std::string& right) {
-  return left.size() == right.size() &&
-         std::equal(left.begin(), left.end(), right.begin(), [](const char a, const char b) { return foldAscii(a) == foldAscii(b); });
-}
-
-}  // namespace
-
-void sortExclusions(std::vector<std::string>& items) {
-  std::stable_sort(items.begin(), items.end(), caseInsensitiveLess);
+void sortUniqueExclusions(std::vector<std::string>& items) {
+  std::stable_sort(items.begin(), items.end(), lessAsciiInsensitive);
   // Deduplication must use the same equivalence as sorting.
-  const auto dup = std::ranges::unique(items, caseInsensitiveEqual);
+  const auto dup = std::ranges::unique(items, [](const auto& left, const auto& right) { return equalAsciiInsensitive(left, right); });
   items.erase(dup.begin(), dup.end());
 }
 
 void sortSnapshot(UwfSnapshot& snapshot) {
-  for (auto& v : snapshot.current.fileExclusions | std::views::values) sortExclusions(v);
-  for (auto& v : snapshot.next.fileExclusions | std::views::values) sortExclusions(v);
-  sortExclusions(snapshot.current.registryExclusions);
-  sortExclusions(snapshot.next.registryExclusions);
+  for (auto& v : snapshot.current.fileExclusions | std::views::values) std::ranges::sort(v, lessAsciiInsensitiveCanonical);
+  for (auto& v : snapshot.next.fileExclusions | std::views::values) std::ranges::sort(v, lessAsciiInsensitiveCanonical);
+  std::ranges::sort(snapshot.current.registryExclusions, lessAsciiInsensitiveCanonical);
+  std::ranges::sort(snapshot.next.registryExclusions, lessAsciiInsensitiveCanonical);
 }
 
 bool PendingChanges::empty() const { return count() == 0; }

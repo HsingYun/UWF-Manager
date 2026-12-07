@@ -74,6 +74,8 @@ void OverlayCatalogTests::onlyActualRootMetadataNamesAreDiagnostic_data() {
       QTest::newRow(qPrintable(QString::fromLatin1(row.label) + (alternateStream ? QStringLiteral("/ADS") : QStringLiteral("/plain"))))
           << path + (alternateStream ? QStringLiteral(":diagnostic:$DATA") : QString{}) << QStringLiteral("C:") + path << row.metadata << false;
     }
+  QTest::newRow("volume-relative-root-directory-stream") << QStringLiteral("\\:$INDEX_ALLOCATION") << QStringLiteral("C:\\") << false << true;
+  QTest::newRow("drive-root-directory-stream") << QStringLiteral("C:\\:$I30:$INDEX_ALLOCATION") << QStringLiteral("C:\\") << false << true;
   QTest::newRow("directory-stream-type") << QStringLiteral("\\Directory:$INDEX_ALLOCATION") << QStringLiteral("C:\\Directory") << false << true;
   QTest::newRow("named-directory-stream") << QStringLiteral("\\Directory:$I30:$index_allocation") << QStringLiteral("C:\\Directory") << false << true;
   QTest::newRow("data-stream-with-type-like-name") << QStringLiteral("\\Document:$INDEX_ALLOCATION_notes:$DATA") << QStringLiteral("C:\\Document") << false
@@ -85,7 +87,8 @@ void OverlayCatalogTests::onlyActualRootMetadataNamesAreDiagnostic() {
   QFETCH(QString, absolutePath);
   QFETCH(bool, metadata);
   QFETCH(bool, directory);
-  const auto entries = uwf::app::buildOverlayFileCatalog(QStringLiteral("C:"), {{rawName, {}, false, false, 1}});
+  const auto catalog = uwf::app::buildOverlayFileCatalog(QStringLiteral("C:"), {{rawName, {}, false, false, 1}});
+  const auto& entries = catalog.entries;
   QCOMPARE(entries.size(), 1);
   QCOMPARE(entries.front().rawName, rawName);
   QCOMPARE(entries.front().absolutePath, absolutePath);
@@ -95,10 +98,11 @@ void OverlayCatalogTests::onlyActualRootMetadataNamesAreDiagnostic() {
 
 void OverlayCatalogTests::overlayCatalogPreservesStreamsAndSaturatesSizes() {
   const auto maximum = std::numeric_limits<qulonglong>::max();
-  const auto entries = uwf::app::buildOverlayFileCatalog(QStringLiteral("C:"), {{QStringLiteral("\\Folder\\Item:stream"), {}, false, false, maximum - 4},
+  const auto catalog = uwf::app::buildOverlayFileCatalog(QStringLiteral("C:"), {{QStringLiteral("\\Folder\\Item:stream"), {}, false, false, maximum - 4},
                                                                                 {QStringLiteral("\\folder\\ITEM"), {}, false, false, 10},
                                                                                 {QStringLiteral("\\$Mft:stream"), {}, false, false, 3},
                                                                                 {QStringLiteral("\\DIR:$INDEX_ALLOCATION"), {}, false, false, 0}});
+  const auto& entries = catalog.entries;
   QCOMPARE(entries.size(), 3);
   QVERIFY(entries[0].isSystemMetadata);
   QCOMPARE(entries[0].absolutePath, QStringLiteral("C:\\$Mft"));
@@ -107,8 +111,8 @@ void OverlayCatalogTests::overlayCatalogPreservesStreamsAndSaturatesSizes() {
   QCOMPARE(entries[2].rawName, QStringLiteral("\\Folder\\Item:stream"));
   QCOMPARE(entries[2].absolutePath, QStringLiteral("C:\\Folder\\Item"));
   QCOMPARE(entries[2].fileSize, maximum);
-  QCOMPARE(uwf::app::overlayFileCatalogSize(entries), maximum);
-  QCOMPARE(uwf::app::overlayFileCatalogSize({}), qulonglong{0});
+  QCOMPARE(catalog.totalBytes, maximum);
+  QCOMPARE(uwf::app::buildOverlayFileCatalog({}, {}).totalBytes, qulonglong{0});
 }
 
 }  // namespace

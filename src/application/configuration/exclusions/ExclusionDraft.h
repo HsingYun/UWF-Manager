@@ -12,20 +12,28 @@
 namespace uwf::app {
 
 struct PersistenceFlagDraft {
-  bool baseCurrent = false;
-  bool baseNext = false;
+  std::optional<bool> baseCurrent = false;
+  std::optional<bool> baseNext = false;
   std::optional<bool> pendingNext;
-  [[nodiscard]] bool visible() const { return baseCurrent || baseNext || pendingNext == true; }
-  [[nodiscard]] bool effectiveNext() const { return pendingNext.value_or(baseNext); }
+  [[nodiscard]] bool visible() const { return baseCurrent == true || baseNext == true || !baseNext.has_value() || pendingNext.has_value(); }
+  [[nodiscard]] bool effectiveNext() const { return pendingNext.value_or(baseNext.value_or(false)); }
+};
+
+struct ExclusionBaselineKnowledge {
+  bool current = true;
+  bool next = true;
 };
 
 class ExclusionDraft final {
  public:
+  using BaselineKnowledge = ExclusionBaselineKnowledge;
   [[nodiscard]] const QStringList& current() const { return m_current; }
   [[nodiscard]] const QStringList& next() const { return m_next; }
+  [[nodiscard]] bool currentBaselineKnown() const { return m_baselineKnown.current; }
+  [[nodiscard]] bool nextBaselineKnown() const { return m_baselineKnown.next; }
   [[nodiscard]] const QSet<QString>& added() const { return m_added; }
   [[nodiscard]] const QSet<QString>& removed() const { return m_removed; }
-  void setBaseline(QStringList current, QStringList next);
+  void setBaseline(QStringList current, QStringList next, BaselineKnowledge known = {});
   PersistenceFlagDraft domainSecretKey;
   PersistenceFlagDraft tscal;
 
@@ -43,12 +51,16 @@ class ExclusionDraft final {
   [[nodiscard]] QString filePattern(const QString& path) const;
   [[nodiscard]] bool equal(const QString& first, const QString& second) const;
   [[nodiscard]] QStringList effectiveFileExclusions() const;
+  [[nodiscard]] bool isAdded(const QString& path) const { return m_addedByIdentity.contains(identityKey(path)); }
   [[nodiscard]] bool isRemoved(const QString& path) const { return m_removedByIdentity.contains(identityKey(path)); }
+  [[nodiscard]] bool wouldAdd(const QString& path) const;
   [[nodiscard]] bool add(const QString& path);
   [[nodiscard]] bool remove(const QString& path);
+  [[nodiscard]] bool restoreRemoved(const QString& path);
   void reset();
-  void togglePersistence(PersistenceFlagDraft& flag);
-  void enablePersistence(PersistenceFlagDraft& flag);
+  void setPersistence(PersistenceFlagDraft& flag, bool enabled);
+  void cancelOrDisablePersistence(PersistenceFlagDraft& flag);
+  void restorePersistence(PersistenceFlagDraft& flag);
 
  private:
   void rebuildIdentityIndex();
@@ -62,6 +74,7 @@ class ExclusionDraft final {
   std::string m_volumeId;
   QString m_selectedDrive;
   bool m_fileIdentity = false;
+  BaselineKnowledge m_baselineKnown;
 };
 
 }  // namespace uwf::app

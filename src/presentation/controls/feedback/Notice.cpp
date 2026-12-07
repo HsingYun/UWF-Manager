@@ -6,9 +6,9 @@
 #include <QPainter>
 #include <QVBoxLayout>
 
+#include "presentation/controls/layout/AlignedGraphic.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/controls/layout/AlignedGraphic.h"
 #include "presentation/design/controls/ControlShape.h"
 #include "presentation/design/theme/DesignSystem.h"
 
@@ -27,6 +27,13 @@ design::Color background(const Notice::Tone tone) {
          : tone == Notice::Tone::Success ? design::Color::SuccessBg
          : tone == Notice::Tone::Accent  ? design::Color::Selected
                                          : design::Color::SurfaceSoft;
+}
+QIcon toneIcon(const Notice::Tone tone) {
+  const QString resource = tone == Notice::Tone::Warning   ? QStringLiteral(":/icons/status_warning.svg")
+                           : tone == Notice::Tone::Error   ? QStringLiteral(":/icons/status_error.svg")
+                           : tone == Notice::Tone::Success ? QStringLiteral(":/icons/status_success.svg")
+                                                           : QStringLiteral(":/icons/info.svg");
+  return QIcon(resource);
 }
 }  // namespace
 Notice::Notice(QWidget* parent)
@@ -65,7 +72,10 @@ void Notice::setFlat(const bool flat) {
   m_flat = flat;
   update();
 }
-void Notice::setIcon(const QIcon& icon) { m_icon->setIcon(icon); }
+void Notice::setIcon(const QIcon& icon) {
+  m_customIcon = !icon.isNull();
+  m_icon->setIcon(m_customIcon ? icon : toneIcon(m_tone));
+}
 QString Notice::text() const { return m_text->text(); }
 void Notice::setHeading(const QString& text) {
   m_heading->setText(text);
@@ -74,16 +84,13 @@ void Notice::setHeading(const QString& text) {
 }
 void Notice::setTone(const Tone tone) {
   m_tone = tone;
-  const QString resource = tone == Tone::Warning   ? QStringLiteral(":/icons/status_warning.svg")
-                           : tone == Tone::Error   ? QStringLiteral(":/icons/status_error.svg")
-                           : tone == Tone::Success ? QStringLiteral(":/icons/status_success.svg")
-                                                   : QStringLiteral(":/icons/info.svg");
-  m_icon->setIcon(QIcon(resource));
+  if (!m_customIcon) m_icon->setIcon(toneIcon(tone));
   m_icon->setColorRole(foreground(tone));
   update();
 }
 void Notice::paintEvent(QPaintEvent*) {
   QPainter painter(this);
+  if (!isEnabled()) painter.setOpacity(painter.opacity() * .42);
   const auto& colors = DesignSystem::instance();
   auto border = colors.color(m_tone == Tone::Neutral ? design::Color::Line : foreground(m_tone));
   if (m_tone != Tone::Neutral) border.setAlphaF(.2F);

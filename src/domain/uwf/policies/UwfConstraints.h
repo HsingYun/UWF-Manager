@@ -6,11 +6,13 @@
 #include <cstdint>
 #include <string_view>
 
+#include "domain/uwf/model/TargetValidation.h"
 #include "domain/uwf/model/UwfModel.h"
 
 namespace uwf::core {
 
-inline constexpr uint64_t kMaxProtectedVolumeBytes = 16ULL << 40;
+// UWF supports protected volumes up to 16 TiB - 4 KiB (2^32 - 1 4 KiB clusters).
+inline constexpr uint64_t kMaxProtectedVolumeBytes = (16ULL << 40) - 4096;
 
 // File exclusions and commits require these file systems; compare uppercase names.
 inline constexpr std::array<std::string_view, 3> kFullySupportedFileSystems = {
@@ -21,7 +23,7 @@ inline constexpr std::array<std::string_view, 3> kFullySupportedFileSystems = {
 
 // The CLI's explicit type/size commands require Disk sizes of at least 1024 MB.
 inline constexpr uint32_t kDiskOverlayMinSizeMb = 1024;
-// Native disk sizing sign-extends the DWORD before converting MB to bytes.
+// Disk overlay capacity is bounded to signed 32-bit MB values.
 inline constexpr uint32_t kDiskOverlayMaxSizeMb = 0x7fffffffU;
 inline constexpr uint32_t kRamOverlayMinSizeMb = 1;
 [[nodiscard]] constexpr uint32_t minimumOverlaySizeMb(const OverlayType type) {
@@ -32,6 +34,9 @@ inline constexpr uint32_t kRamOverlayMinSizeMb = 1;
   return (type == OverlayType::RAM || type == OverlayType::Disk) && sizeMb >= minimumOverlaySizeMb(type) &&
          (type != OverlayType::Disk || sizeMb <= kDiskOverlayMaxSizeMb);
 }
+// Creating disk overlay storage does not enforce the explicit type/size
+// 1024 MB floor; its writable range is 1..kDiskOverlayMaxSizeMb.
+[[nodiscard]] constexpr bool validDiskStorageSizeMb(const uint32_t sizeMb) { return sizeMb >= kRamOverlayMinSizeMb && sizeMb <= kDiskOverlayMaxSizeMb; }
 
 // Uppercase, volume-relative paths reserved on every volume.
 
@@ -56,13 +61,8 @@ inline constexpr std::array<std::string_view, 8> kForbiddenSystemFiles = {
 inline constexpr std::string_view kUsersDirName = "USERS";
 inline constexpr std::string_view kPerUserRegistryHive = "NTUSER.DAT";
 
-// Add rejects the HKLM root and these exact targets, not their descendants.
+// Add rejects the HKLM root and kReservedRegistryExclusionKeys (TargetValidation.h), not their descendants.
 inline constexpr std::string_view kRegistryExclusionHive = "HKEY_LOCAL_MACHINE";
-inline constexpr std::array<std::string_view, 6> kReservedRegistryExclusionKeys = {
-    R"(HKEY_LOCAL_MACHINE\SYSTEM)",   R"(HKEY_LOCAL_MACHINE\SYSTEM\CURRENTCONTROLSET)",
-    R"(HKEY_LOCAL_MACHINE\SOFTWARE)", R"(HKEY_LOCAL_MACHINE\SAM)",
-    R"(HKEY_LOCAL_MACHINE\SECURITY)", R"(HKEY_LOCAL_MACHINE\COMPONENTS)",
-};
 
 // The editor uses the dedicated persistence setting for this key; native Add does not reserve it.
 inline constexpr std::string_view kRegistryKeyMachineAccount = R"(HKEY_LOCAL_MACHINE\SECURITY\POLICY\SECRETS\$MACHINE.ACC)";

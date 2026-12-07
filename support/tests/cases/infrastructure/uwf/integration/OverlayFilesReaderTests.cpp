@@ -19,7 +19,7 @@
 #include "application/overlay/files/OverlayFilesFailure.h"
 #include "application/overlay/files/OverlayFilesQueryManager.h"
 #include "application/uwf/UwfRequestPrecheck.h"
-#include "application/uwf/adapters/UwfOverlayReaders.h"
+#include "application/uwf/adapters/UwfReadState.h"
 #include "infrastructure/uwf/windows/wmi/WmiUwfBackend.h"
 #include "infrastructure/windows/management/wmi/WmiException.h"
 #include "infrastructure/windows/management/wmi/WmiMethodCompletion.h"
@@ -58,13 +58,13 @@ class MemoryWmiOperations final : public WmiOperations {
     if (m_state.scenario == Scenario::ConnectionFailure) throw WmiInfrastructureError(-1, "controlled connection failure");
   }
 
-  std::vector<WmiRow> query(const std::string& wql) const override {
+  std::vector<WmiRow> query(const std::string& wql, std::stop_token = {}) const override {
     if (wql != "SELECT Marker FROM ControlledSource") throw std::logic_error("unexpected follow-up query");
     ++m_state.calls.followUpQueries;
     return {{{"Marker", WmiValue::fromString(m_name)}}};
   }
 
-  std::vector<WmiRow> queryInstances(const std::string& wql) const override {
+  std::vector<WmiRow> queryInstances(const std::string& wql, std::stop_token = {}) const override {
     ensureConnected();
     if (m_name != "embedded") throw std::logic_error("unexpected UWF namespace");
     if (wql == "SELECT * FROM UWF_Filter") {
@@ -98,13 +98,13 @@ class MemoryWmiOperations final : public WmiOperations {
   WmiMethodOutput callMethodReadOnce(const std::string& path, const std::string& method, const WmiRow& inputs, std::stop_token token) const override {
     ++m_state.calls.singleReads;
     if (token.stop_possible() && token != m_state.stop.get_token()) throw std::logic_error("reader did not forward its cancellation token");
-    windows::WmiMethodCompletion completion;
+    WmiMethodCompletion completion;
     const auto status = m_state.scenario == Scenario::MethodCanceled  ? static_cast<HRESULT>(WBEM_E_CALL_CANCELLED)
                         : m_state.scenario == Scenario::MethodFailure ? static_cast<HRESULT>(WBEM_E_INVALID_PARAMETER)
                                                                       : S_OK;
     completion.complete(status);
     auto progress = ReadCompletion::Unknown;
-    const windows::SrwExclusiveLock lock(completion.lock);
+    const SrwExclusiveLock lock(completion.lock);
     completion.checkReadStatus(progress, "controlled single-dispatch GetOverlayFiles");
     return readFiles(path, method, inputs);
   }
@@ -114,6 +114,7 @@ class MemoryWmiOperations final : public WmiOperations {
     return WmiClassStatus::Present;
   }
   WmiRow getObject(const std::string&) const override { throw std::logic_error("unexpected object read"); }
+  std::optional<WmiRow> findObject(const std::string&) const override { throw std::logic_error("unexpected object read"); }
   WmiMethodOutput invokeMethod(const std::string&, const std::string&, const WmiRow&) const override { throw std::logic_error("unexpected write method"); }
   void putInstance(const std::string&, const WmiRow&, WmiPutMode) const override { throw std::logic_error("unexpected instance write"); }
 
@@ -122,7 +123,7 @@ class MemoryWmiOperations final : public WmiOperations {
     if (m_name != "embedded" || path != "controlled-overlay" || method != "GetOverlayFiles" || inputs.size() != 1 ||
         inputs.at("Volume").toString() != volumeName)
       throw std::logic_error("unexpected overlay method request");
-    if (m_state.scenario == Scenario::MethodFailure) throw WmiProviderError(87, "controlled method failure");
+    if (m_state.scenario == Scenario::MethodFailure) throw WmiProviderError(4, "controlled method failure");  // MI_RESULT_INVALID_PARAMETER
     if (m_state.scenario == Scenario::MethodCanceled) throw WmiCancelled("controlled method cancellation");
     if (m_state.scenario == Scenario::UntypedMethodFailure) throw std::runtime_error("controlled method exception after dispatch");
     if (m_state.scenario == Scenario::StopAfterMethod) m_state.stop.request_stop();
@@ -159,8 +160,8 @@ class TerminalWmiOperations final : public WmiOperations {
  public:
   explicit TerminalWmiOperations(std::shared_ptr<TerminalTransportState> state) : m_state(std::move(state)) {}
   void ensureConnected() const override {}
-  std::vector<WmiRow> query(const std::string&) const override { throw std::logic_error("unexpected unscoped query"); }
-  std::vector<WmiRow> queryInstances(const std::string& wql) const override {
+  std::vector<WmiRow> query(const std::string&, std::stop_token = {}) const override { throw std::logic_error("unexpected unscoped query"); }
+  std::vector<WmiRow> queryInstances(const std::string& wql, std::stop_token = {}) const override {
     if (wql != "SELECT * FROM UWF_Overlay") throw std::logic_error("unexpected UWF instance read");
     return {{{"__PATH", WmiValue::fromString("controlled-terminal-overlay")}}};
   }
@@ -169,6 +170,7 @@ class TerminalWmiOperations final : public WmiOperations {
     return WmiClassStatus::Present;
   }
   WmiRow getObject(const std::string&) const override { throw std::logic_error("unexpected object read"); }
+  std::optional<WmiRow> findObject(const std::string&) const override { throw std::logic_error("unexpected object read"); }
   WmiMethodOutput invokeMethod(const std::string&, const std::string&, const WmiRow&) const override { throw std::logic_error("unexpected write"); }
   void putInstance(const std::string&, const WmiRow&, WmiPutMode) const override { throw std::logic_error("unexpected instance write"); }
   WmiMethodOutput callMethodRead(const std::string&, const std::string&, const WmiRow&) const override {
@@ -178,10 +180,10 @@ class TerminalWmiOperations final : public WmiOperations {
     if (path != "controlled-terminal-overlay" || method != "GetOverlayFiles" || inputs.size() != 1 || inputs.at("Volume").toString() != volumeName)
       throw std::logic_error("unexpected overlay enumeration request");
     const int call = ++m_state->methodCalls;
-    windows::WmiMethodCompletion completion;
+    WmiMethodCompletion completion;
     completion.complete(call == 1 ? static_cast<HRESULT>(m_state->terminalStatus) : S_OK);
     auto progress = ReadCompletion::Unknown;
-    const windows::SrwExclusiveLock lock(completion.lock);
+    const SrwExclusiveLock lock(completion.lock);
     try {
       completion.checkReadStatus(progress, "controlled terminal GetOverlayFiles");
     } catch (const WmiException& error) {
@@ -215,14 +217,13 @@ std::shared_ptr<app::PrecheckedUwf> terminalReadSystem(const std::shared_ptr<Ter
   auto backend = std::make_shared<windows::backends::WmiUwfBackend>([transport]() -> WmiOperations& { return *transport; });
   auto system = std::make_shared<app::PrecheckedUwf>(std::move(backend));
   compat::UwfStateFacts facts;
-  facts.administrator = compat::Fact<bool>::known(true);
-  facts.current.filterEnabled = compat::Fact<bool>::known(true);
-  facts.current.volumesObserved = true;
-  auto& volume = facts.current.volumes[compat::normalizeVolumeId(volumeName)];
-  volume.present = compat::Fact<bool>::known(true);
-  volume.protectedVolume = compat::Fact<bool>::known(true);
-  volume.driveLetter = compat::Fact<std::string>::known("");
-  volume.physicalDriveLetter = compat::Fact<std::string>::known("");
+  facts.administrator = true;
+  facts.current.filterEnabled = true;
+  const auto id = compat::normalizeVolumeId(volumeName);
+  auto& volume = facts.current.volumes.emplace()[id];
+  volume.protectedVolume = true;
+  volume.driveLetter = std::string{};
+  facts.targets[id].physicalDriveLetters = std::vector<std::string>{};
   system->updateState(std::move(facts));
   return system;
 }
@@ -329,11 +330,10 @@ class OverlayFilesReaderTests final : public QObject {
         std::make_shared<windows::backends::WmiUwfBackend>([]() -> WmiOperations& { throw std::logic_error("The mount check must not access a provider"); });
     app::PrecheckedUwf system(backend);
     compat::UwfStateFacts facts;
-    facts.current.volumesObserved = true;
-    auto& volume = facts.current.volumes[compat::normalizeVolumeId(volumeName)];
-    volume.present = compat::Fact<bool>::known(true);
-    volume.driveLetter = compat::Fact<std::string>::known("Z:");
-    volume.physicalDriveLetter = compat::Fact<std::string>::known("");
+    const auto id = compat::normalizeVolumeId(volumeName);
+    auto& volume = facts.current.volumes.emplace()[id];
+    volume.driveLetter = "Z:";
+    facts.targets[id].physicalDriveLetters = std::vector<std::string>{};
     system.updateState(std::move(facts));
     QVERIFY_THROWS_EXCEPTION(std::invalid_argument, (void)app::loadUwfOverlayFiles(system, QStringLiteral("Z:"), {}));
   }
@@ -379,14 +379,13 @@ void OverlayFilesReaderTests::readLeavesReusableThreadContextUsable() {
         auto backend = std::make_shared<windows::backends::WmiUwfBackend>([]() -> WmiOperations& { return controlledSession(true); });
         app::PrecheckedUwf system(backend);
         compat::UwfStateFacts facts;
-        facts.administrator = compat::Fact<bool>::known(true);
-        facts.current.filterEnabled = compat::Fact<bool>::known(true);
-        facts.current.volumesObserved = true;
-        auto& volume = facts.current.volumes[compat::normalizeVolumeId(volumeName)];
-        volume.present = compat::Fact<bool>::known(true);
-        volume.protectedVolume = compat::Fact<bool>::known(true);
-        volume.driveLetter = compat::Fact<std::string>::known("");
-        volume.physicalDriveLetter = compat::Fact<std::string>::known("");
+        facts.administrator = true;
+        facts.current.filterEnabled = true;
+        const auto id = compat::normalizeVolumeId(volumeName);
+        auto& volume = facts.current.volumes.emplace()[id];
+        volume.protectedVolume = true;
+        volume.driveLetter = std::string{};
+        facts.targets[id].physicalDriveLetters = std::vector<std::string>{};
         system.updateState(std::move(facts));
         result.files = app::loadUwfOverlayFiles(system, QString::fromLatin1(volumeName), cancelable ? state.stop.get_token() : std::stop_token{});
       } else {
@@ -439,12 +438,14 @@ void OverlayFilesReaderTests::terminalMethodEvidenceControlsManagerReopening_dat
   add("completed-com-access-denied", E_ACCESSDENIED, true, Kind::AccessDenied);
   add("completed-business-failure", static_cast<HRESULT>(WBEM_E_INVALID_PARAMETER), true, Kind::InvalidArgument);
   add("completed-ordinary-failure", static_cast<HRESULT>(WBEM_E_FAILED), true, Kind::Failed);
+  add("completed-rpc-server-fault", RPC_E_SERVERFAULT, true, Kind::Unavailable);
   add("unknown-provider-cancellation", static_cast<HRESULT>(WBEM_E_CALL_CANCELLED), false, Kind::Other);
   add("unknown-client-abort", E_ABORT, false, Kind::Other);
   add("unknown-disconnected", RPC_E_DISCONNECTED, false, Kind::Other);
   add("unknown-transport-failure", static_cast<HRESULT>(WBEM_E_TRANSPORT_FAILURE), false, Kind::Other);
   add("unknown-rpc-server-unavailable", HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE), false, Kind::Other);
   add("unknown-wmi-timeout", static_cast<HRESULT>(WBEM_E_TIMED_OUT), false, Kind::Other);
+  add("unknown-provider-timeout", static_cast<HRESULT>(WBEM_E_PROVIDER_TIMED_OUT), false, Kind::Other);
   add("unknown-positive-timeout", static_cast<HRESULT>(WBEM_S_TIMEDOUT), false, Kind::Other);
   add("unknown-positive-pending", static_cast<HRESULT>(WBEM_S_PENDING), false, Kind::Other);
   add("unknown-positive-cancellation", static_cast<HRESULT>(WBEM_S_OPERATION_CANCELLED), false, Kind::Other);
@@ -478,6 +479,8 @@ void OverlayFilesReaderTests::terminalMethodEvidenceControlsManagerReopening() {
     if (completed) {
       QCOMPARE(error.diagnostic().code, terminalStatus);
       QCOMPARE(error.diagnostic().result, std::uint32_t{0});
+    } else {
+      QVERIFY(!QString::fromUtf8(error.what()).contains(QStringLiteral("state not recoverable")));
     }
     QVERIFY(QString::fromUtf8(error.what()).contains(QStringLiteral("controlled terminal GetOverlayFiles")));
   } catch (...) {

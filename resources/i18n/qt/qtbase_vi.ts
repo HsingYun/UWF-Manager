@@ -48,6 +48,61 @@
         </message>
     </context>
     <context>
+        <name>QScrollBar</name>
+        <message>
+            <source>Scroll here</source>
+            <translation>Cuộn tới đây</translation>
+        </message>
+        <message>
+            <source>Left edge</source>
+            <translation>Mép trái</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>Đầu trang</translation>
+        </message>
+        <message>
+            <source>Right edge</source>
+            <translation>Mép phải</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>Cuối trang</translation>
+        </message>
+        <message>
+            <source>Page left</source>
+            <translation>Trang trái</translation>
+        </message>
+        <message>
+            <source>Page up</source>
+            <translation>Trang lên</translation>
+        </message>
+        <message>
+            <source>Page right</source>
+            <translation>Trang phải</translation>
+        </message>
+        <message>
+            <source>Page down</source>
+            <translation>Trang xuống</translation>
+        </message>
+        <message>
+            <source>Scroll left</source>
+            <translation>Cuộn sang trái</translation>
+        </message>
+        <message>
+            <source>Scroll up</source>
+            <translation>Cuộn lên</translation>
+        </message>
+        <message>
+            <source>Scroll right</source>
+            <translation>Cuộn sang phải</translation>
+        </message>
+        <message>
+            <source>Scroll down</source>
+            <translation>Cuộn xuống</translation>
+        </message>
+    </context>
+    <context>
         <name>QUnicodeControlCharacterMenu</name>
         <message>
             <source>LRM Left-to-right mark</source>

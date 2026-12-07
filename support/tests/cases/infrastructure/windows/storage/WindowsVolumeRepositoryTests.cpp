@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include <QTest>
+#include <format>
 #include <memory>
 #include <stdexcept>
 
+#include "application/operations/contracts/OperationError.h"
 #include "domain/uwf/policies/UwfConstraints.h"
 #include "infrastructure/windows/management/wmi/WmiException.h"
+#include "infrastructure/windows/storage/Win32VolumeInventory.h"
 #include "infrastructure/windows/storage/WindowsVolumeRepository.h"
 #include "support/windows/RecordingWmiOperations.h"
 
@@ -13,24 +16,43 @@ namespace {
 using namespace uwf;
 using Value = windows::wmi::WmiValue;
 constexpr int fixedLocalDriveType = 3;  // Win32_LogicalDisk.DriveType fixture encoding.
-class Inventory final : public app::VolumeRepository {
- public:
-  mutable int reads = 0;
-  bool fail = false;
-  std::vector<core::VolumeInfo> read() const override {
-    ++reads;
-    if (fail) throw std::runtime_error("Independent inventory failed");
-    return {{"X:", "Volume{independent}", "NTFS", "Recovered", 4096, 2048, core::VolumeSupport::Supported}};
-  }
-  std::string driveForPath(const std::string&) const override { throw std::logic_error("Unexpected path query"); }
-  std::vector<std::string> mountedLetters(const std::string&) const override { throw std::logic_error("Unexpected mount query"); }
-  std::vector<std::string> mountedPaths(const std::string&) const override { throw std::logic_error("Unexpected mount query"); }
-  std::string systemDrive() const override { throw std::logic_error("Unexpected system-drive query"); }
-};
-
 windows::wmi::WmiRow logicalDisk(const char* drive, const char* fileSystem, const std::uint64_t bytes, const int type) {
   return {{"DeviceID", Value::fromString(drive)}, {"FileSystem", Value::fromString(fileSystem)}, {"VolumeName", Value::fromString("Fixture")},
           {"Size", Value::fromUInt(bytes)},       {"FreeSpace", Value::fromUInt(bytes / 2)},     {"DriveType", Value::fromInt(type)}};
+}
+
+DWORD WINAPI fixtureDrives() { return 0b111111u << 2; }  // C: through H:
+UINT WINAPI fixedDrive(LPCWSTR) { return DRIVE_FIXED; }
+BOOL WINAPI fixtureInformation(LPCWSTR root, LPWSTR label, DWORD labelSize, LPDWORD, LPDWORD, LPDWORD, LPWSTR fileSystem, DWORD fileSystemSize) {
+  if (*root == L'D') {
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+  }
+  lstrcpynW(label, L"Fixture", static_cast<int>(labelSize));
+  lstrcpynW(fileSystem, L"NTFS", static_cast<int>(fileSystemSize));
+  return TRUE;
+}
+BOOL WINAPI fixtureCapacity(LPCWSTR root, PULARGE_INTEGER, PULARGE_INTEGER total, PULARGE_INTEGER free) {
+  if (*root == L'E') {
+    SetLastError(ERROR_NOT_READY);
+    return FALSE;
+  }
+  total->QuadPart = 4096;
+  free->QuadPart = 0;
+  return TRUE;
+}
+BOOL WINAPI fixtureVolumeName(LPCWSTR root, LPWSTR name, DWORD size) {
+  if (*root == L'F') {
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+  }
+  if (*root == L'G') {
+    SetLastError(ERROR_INVALID_PARAMETER);  // An ordinary mapping without a GUID.
+    return FALSE;
+  }
+  const auto guid = std::format(LR"(\\?\Volume{{11111111-2222-3333-4444-{:012}}}\)", *root - L'A' + 1);
+  lstrcpynW(name, guid.c_str(), static_cast<int>(size));
+  return TRUE;
 }
 
 class WindowsVolumeRepositoryTests final : public QObject {
@@ -64,9 +86,8 @@ class WindowsVolumeRepositoryTests final : public QObject {
     }
     transport.queryResults.push_back(disks);
     transport.queryResults.push_back(mappings);
-    auto fallback = std::make_shared<Inventory>();
     QStringList observed;
-    const auto repository = windows::windowsVolumeRepository(transport, fallback, [&](const std::string& id) -> core::PhysicalVolumeFacts {
+    const auto repository = windows::windowsVolumeRepository(transport, {}, [&](const std::string& id, std::stop_token) -> core::PhysicalVolumeFacts {
       observed.append(QString::fromStdString(id));
       if (id == "Volume{D}") return {true, false};  // USB / Storage Spaces admission.
       if (id == "Volume{E}") return {false, {}};
@@ -78,7 +99,6 @@ class WindowsVolumeRepositoryTests final : public QObject {
     const auto volumes = repository->read();
     QCOMPARE(volumes.size(), std::size_t{6});
     QCOMPARE(observed.size(), 6);
-    QCOMPARE(fallback->reads, 0);
     const auto expected = {core::PhysicalVolumeAdmission::Eligible, core::PhysicalVolumeAdmission::UnsupportedBus, core::PhysicalVolumeAdmission::NotFixedMedia,
                            core::PhysicalVolumeAdmission::Unknown,  core::PhysicalVolumeAdmission::Unknown,        core::PhysicalVolumeAdmission::Unknown};
     std::size_t index = 0;
@@ -87,6 +107,51 @@ class WindowsVolumeRepositoryTests final : public QObject {
       QCOMPARE(volumes[index].support, core::VolumeSupport::Supported);
       ++index;
     }
+  }
+  void win32InventoryKeepsIndependentObservations() {
+    const windows::Win32VolumeQueries queries{fixtureDrives, fixedDrive, fixtureInformation, fixtureCapacity, fixtureVolumeName};
+    const auto volumes = windows::readWin32Inventory(queries);
+    QCOMPARE(volumes.size(), std::size_t{6});
+    QCOMPARE(volumes.front().driveLetter, std::string("C:"));
+    QCOMPARE(volumes.front().support, core::VolumeSupport::Supported);
+    QCOMPARE(volumes.back().driveLetter, std::string("H:"));
+    QCOMPARE(volumes.back().support, core::VolumeSupport::Supported);
+    auto metadataFailure = volumes[1];
+    QCOMPARE(metadataFailure.volumeName, std::string(R"(\\?\Volume{11111111-2222-3333-4444-000000000004}\)"));
+    QVERIFY(metadataFailure.fileSystem.empty());
+    QCOMPARE(metadataFailure.totalBytes, 4096u);
+    QCOMPARE(metadataFailure.freeBytes, 0u);
+    QCOMPARE(metadataFailure.support, core::VolumeSupport::FileSystemLimited);
+    metadataFailure.physical = {true, true};
+    QVERIFY(core::canRegisterVolume(metadataFailure));
+    auto capacityFailure = volumes[2];
+    QCOMPARE(capacityFailure.volumeName, std::string(R"(\\?\Volume{11111111-2222-3333-4444-000000000005}\)"));
+    QCOMPARE(capacityFailure.fileSystem, std::string("NTFS"));
+    QVERIFY(!capacityFailure.totalBytes);
+    QVERIFY(!capacityFailure.freeBytes);
+    QCOMPARE(capacityFailure.support, core::VolumeSupport::Supported);
+    capacityFailure.physical = {true, true};
+    QVERIFY(core::canRegisterVolume(capacityFailure));
+    const auto& identityFailure = volumes[3];
+    QVERIFY(identityFailure.volumeName.empty());
+    QVERIFY(identityFailure.identityReadFailed);
+    QCOMPARE(identityFailure.support, core::VolumeSupport::Supported);
+    const auto& unmapped = volumes[4];
+    QVERIFY(unmapped.volumeName.empty());
+    QVERIFY(!unmapped.identityReadFailed);
+  }
+  void wmiInventoryPreservesMissingCapacity() {
+    test::native::RecordingWmiOperations transport;
+    auto disk = logicalDisk("C:", "NTFS", 1024, fixedLocalDriveType);
+    disk["Size"] = Value{};
+    disk["FreeSpace"] = Value::fromUInt(0);
+    transport.queryResults.push_back({disk});
+    transport.queryResults.push_back({});
+    const auto volumes = windows::windowsVolumeRepository(transport)->read();
+    QCOMPARE(volumes.size(), std::size_t{1});
+    QVERIFY(!volumes.front().totalBytes);
+    QCOMPARE(volumes.front().freeBytes, 0u);
+    QCOMPARE(volumes.front().support, core::VolumeSupport::Supported);
   }
   void independentInventoryIsUsedOnlyAfterThePrimaryFails_data() {
     QTest::addColumn<int>("failure");
@@ -101,23 +166,37 @@ class WindowsVolumeRepositoryTests final : public QObject {
     transport.queryResults.push_back({});
     transport.queryResults.push_back({});
     if (failure) transport.queryFailure = failure == 2 ? std::make_exception_ptr(42) : std::make_exception_ptr(std::runtime_error("WMI offline"));
-    auto fallback = std::make_shared<Inventory>();
-    fallback->fail = failure == 3;
-    const auto repository = windows::windowsVolumeRepository(transport, fallback);
+    int fallbackReads = 0, physicalReads = 0;
+    const auto repository = windows::windowsVolumeRepository(
+        transport,
+        [&](std::stop_token) {
+          ++fallbackReads;
+          if (failure == 3) throw std::runtime_error("Independent inventory failed");
+          return std::vector<core::VolumeInfo>{{"X:", "Volume{independent}", "NTFS", "Recovered", 4096, 2048, core::VolumeSupport::Supported}};
+        },
+        [&](const std::string&, std::stop_token) {
+          ++physicalReads;
+          return core::PhysicalVolumeFacts{true, true};
+        });
     if (failure == 3) {
       try {
         (void)repository->read();
         QFAIL("Both inventory failures must be reported");
-      } catch (const std::runtime_error& error) {
+      } catch (const app::OperationError& error) {
+        QCOMPARE(error.code(), std::make_error_code(std::errc::io_error));
         QVERIFY(std::string(error.what()).find("WMI offline") != std::string::npos);
         QVERIFY(std::string(error.what()).find("Independent inventory failed") != std::string::npos);
       }
     } else {
       const auto observed = repository->read();
       QCOMPARE(observed.size(), failure == 0 ? std::size_t{0} : std::size_t{1});
-      if (failure) QCOMPARE(observed.front().volumeName, std::string("Volume{independent}"));
+      if (failure) {
+        QCOMPARE(observed.front().volumeName, std::string("Volume{independent}"));
+        QCOMPARE(core::physicalVolumeAdmission(observed.front().physical), core::PhysicalVolumeAdmission::Eligible);
+      }
     }
-    QCOMPARE(fallback->reads, failure ? 1 : 0);
+    QCOMPARE(fallbackReads, failure ? 1 : 0);
+    QCOMPARE(physicalReads, failure == 1 || failure == 2 ? 1 : 0);
     QVERIFY(transport.invocations.empty());
   }
   void inventoryPreservesPhysicalIdentityAndClassifiesSupport() {

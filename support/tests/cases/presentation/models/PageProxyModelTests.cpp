@@ -22,6 +22,8 @@ class PageProxyModelTests final : public QObject {
   void pageProxyTracksReorderingAndSourceDestruction();
   void continuousNavigationKeepsTheLatestObserverDecision_data();
   void continuousNavigationKeepsTheLatestObserverDecision();
+  void continuousModeRowUpdatesDoNotTriggerPageNavigation();
+  void syncScrollPositionClampsOutOfRangeWithoutSpuriousSignalAndResetClampsPage();
 };
 
 void PageProxyModelTests::pageProxyPreservesSourceMappingAndIndependentViewState() {
@@ -166,6 +168,50 @@ void PageProxyModelTests::continuousNavigationKeepsTheLatestObserverDecision() {
     QCOMPARE(requests, QList<int>{0});
   else
     QVERIFY(requests.isEmpty());
+}
+
+void PageProxyModelTests::continuousModeRowUpdatesDoNotTriggerPageNavigation() {
+  QStringList rows;
+  for (int row = 0; row < 12; ++row) rows.append(QString::number(row));
+  QStringListModel source(rows);
+  presentation::PageProxyModel pages;
+  pages.setPageSize(4);
+  pages.setContinuous(true);
+  pages.setSourceModel(&source);
+  QSignalSpy nav(&pages, &presentation::PageProxyModel::pageNavigationRequested);
+  QSignalSpy changed(&pages, &presentation::PageProxyModel::pageChanged);
+  QVERIFY(source.insertRow(source.rowCount()));
+  QVERIFY(source.removeRow(0));
+  source.setStringList({QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("c")});
+  QCOMPARE(nav.count(), 0);
+  QVERIFY(changed.count() >= 3);
+  QCOMPARE(pages.rowCount(), 3);
+  QCOMPARE(pages.pager().currentPage, 0);
+}
+
+void PageProxyModelTests::syncScrollPositionClampsOutOfRangeWithoutSpuriousSignalAndResetClampsPage() {
+  QStringList rows;
+  for (int row = 0; row < 10; ++row) rows.append(QString::number(row));
+  QStringListModel source(rows);
+  presentation::PageProxyModel pages;
+  pages.setPageSize(4);
+  pages.setContinuous(true);
+  pages.setSourceModel(&source);
+  QAbstractItemModelTester contract(&pages, QAbstractItemModelTester::FailureReportingMode::QtTest);
+  pages.goLast();
+  QCOMPARE(pages.pager().currentPage, 2);
+
+  QSignalSpy changed(&pages, &presentation::PageProxyModel::pageChanged);
+  pages.syncScrollPosition(999999, false);
+  QCOMPARE(changed.count(), 0);
+  QCOMPARE(pages.pager().currentPage, 2);
+
+  int pageObservedInReset = -1;
+  connect(&pages, &QAbstractItemModel::modelReset, this, [&] { pageObservedInReset = pages.pager().currentPage; });
+  source.setStringList({QStringLiteral("only")});
+  QCOMPARE(pageObservedInReset, 0);
+  QCOMPARE(pages.pager().currentPage, 0);
+  QCOMPARE(pages.rowCount(), 1);
 }
 
 }  // namespace

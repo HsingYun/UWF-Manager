@@ -2,19 +2,81 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/controls/text/SummaryLabel.h"
 
+#if QT_CONFIG(accessibility)
+#include <QAccessible>
+#include <QAccessibleWidget>
+#endif
+#include <QEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QResizeEvent>
 
+#include "presentation/design/theme/DesignProperties.h"
+
 namespace uwf::ui {
 namespace {
 constexpr auto separator = QStringView(u" · ");
+
+void installSummaryLabelAccessibility() {
+#if QT_CONFIG(accessibility)
+  static bool installed = false;
+  if (installed) return;
+  installed = true;
+  QAccessible::installFactory([](const QString& classname, QObject* object) -> QAccessibleInterface* {
+    if (classname != QLatin1String("uwf::ui::SummaryLabel")) return nullptr;
+    auto* label = qobject_cast<SummaryLabel*>(object);
+    if (!label) return nullptr;
+    class SummaryLabelAccessible final : public QAccessibleWidget {
+     public:
+      explicit SummaryLabelAccessible(SummaryLabel* summary) : QAccessibleWidget(summary, QAccessible::Link) {}
+      QString text(const QAccessible::Text type) const override {
+        const auto* summary = static_cast<const SummaryLabel*>(widget());
+        if (!summary) return {};
+        if (type == QAccessible::Name) {
+          const QString base = QAccessibleWidget::text(type);
+          return !base.isEmpty() ? base : summary->fullText();
+        }
+        return QAccessibleWidget::text(type);
+      }
+      QAccessible::State state() const override {
+        const auto* summary = static_cast<const SummaryLabel*>(widget());
+        if (!summary) return {};
+        auto st = QAccessibleWidget::state();
+        st.linked = true;
+        st.pressed = summary->isPressed();
+        return st;
+      }
+      QStringList actionNames() const override {
+        const auto* summary = static_cast<const SummaryLabel*>(widget());
+        if (!summary) return {};
+        QStringList names;
+        if (summary->isEnabled()) names << pressAction();
+        const QStringList baseActions = QAccessibleWidget::actionNames();
+        for (const auto& name : baseActions)
+          if (!names.contains(name)) names << name;
+        return names;
+      }
+      void doAction(const QString& actionName) override {
+        auto* summary = static_cast<SummaryLabel*>(widget());
+        if (!summary || !summary->isEnabled()) return;
+        if (actionName == pressAction())
+          summary->activate();
+        else
+          QAccessibleWidget::doAction(actionName);
+      }
+    };
+    return new SummaryLabelAccessible(label);
+  });
+#endif
 }
+}  // namespace
 SummaryLabel::SummaryLabel(const QStringList& parts, QWidget* parent) : TextLabel({}, TextStyle::Eyebrow, parent) {
+  installSummaryLabelAccessibility();
   setElideMode(Qt::ElideRight);
   setVerticalReference(TextVerticalReference::FontMetrics);
   setCursor(Qt::PointingHandCursor);
   setFocusPolicy(Qt::StrongFocus);
+  setFocusIndicatorEnabled(this, true);
   setParts(parts);
 }
 void SummaryLabel::setParts(const QStringList& parts) {
@@ -23,9 +85,12 @@ void SummaryLabel::setParts(const QStringList& parts) {
     if (!part.isEmpty()) m_parts.append(part);
   m_fullText = m_parts.join(separator);
   setToolTip(m_fullText);
-  setProperty("accessibleName", m_fullText);
+  setAccessibleLabel(this, m_fullText);
   updateText();
   updateGeometry();
+}
+void SummaryLabel::activate() {
+  if (isEnabled()) emit activated(m_fullText);
 }
 QSize SummaryLabel::sizeHint() const {
   auto size = TextLabel::sizeHint();
@@ -39,6 +104,12 @@ void SummaryLabel::updateText() {
   const auto display = parts.join(separator);
   if (text() != display) TextLabel::setText(display);
 }
+bool SummaryLabel::event(QEvent* event) {
+  const auto type = event->type();
+  if (type == QEvent::UngrabMouse || type == QEvent::Hide || (type == QEvent::EnabledChange && !isEnabled())) m_pressed = false;
+  if (type == QEvent::EnabledChange) setCursor(isEnabled() ? Qt::PointingHandCursor : Qt::ArrowCursor);
+  return TextLabel::event(event);
+}
 void SummaryLabel::resizeEvent(QResizeEvent* event) {
   TextLabel::resizeEvent(event);
   updateText();
@@ -48,7 +119,7 @@ void SummaryLabel::changeEvent(QEvent* event) {
   if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange || event->type() == QEvent::ContentsRectChange) updateText();
 }
 void SummaryLabel::mousePressEvent(QMouseEvent* event) {
-  if (event->button() == Qt::LeftButton) {
+  if (event->button() == Qt::LeftButton && isEnabled()) {
     m_pressed = true;
     event->accept();
   } else {
@@ -57,18 +128,18 @@ void SummaryLabel::mousePressEvent(QMouseEvent* event) {
 }
 void SummaryLabel::mouseReleaseEvent(QMouseEvent* event) {
   if (event->button() == Qt::LeftButton) {
-    const bool activate = m_pressed && rect().contains(event->position().toPoint());
+    const bool shouldActivate = m_pressed && isEnabled() && rect().contains(event->position().toPoint());
     m_pressed = false;
     event->accept();
-    if (activate) emit activated(m_fullText);
+    if (shouldActivate) activate();
   } else {
     TextLabel::mouseReleaseEvent(event);
   }
 }
 void SummaryLabel::keyPressEvent(QKeyEvent* event) {
-  if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space) {
+  if (isEnabled() && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space)) {
     event->accept();
-    if (!event->isAutoRepeat()) emit activated(m_fullText);
+    if (!event->isAutoRepeat()) activate();
   } else {
     TextLabel::keyPressEvent(event);
   }

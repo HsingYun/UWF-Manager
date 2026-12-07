@@ -12,6 +12,8 @@ namespace uwf::console {
 struct ConsoleText {
   std::string output;
   std::string error;
+  int exitCode = 0;
+  compat::Effect effect = compat::Effect::None;
 };
 // English presentation, independent of Windows handles, Qt and the UI locale.
 // Report-wide field-name alignment, nested section indentation and read-status
@@ -21,5 +23,5 @@ struct ConsoleText {
 // Publication cannot replay execution or discard its effect. Both streams are
 // attempted independently, including when stdout is a closed pipe.
 using ConsoleTextWriter = std::function<void(std::string_view)>;
-[[nodiscard]] int publishConsoleResult(const app::ConsoleCommandResult& result, const ConsoleTextWriter& output, const ConsoleTextWriter& error);
+[[nodiscard]] int writeConsoleStreams(const ConsoleText& text, const ConsoleTextWriter& output, const ConsoleTextWriter& error);
 }  // namespace uwf::console

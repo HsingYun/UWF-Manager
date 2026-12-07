@@ -39,17 +39,13 @@
 
 #include "application/configuration/commands/UwfmgrCommandCodec.h"
 #include "application/configuration/execution/ConfigurationExecutor.h"
-#include "application/configuration/importing/ConfigurationImporter.h"
 #include "application/overlay/contracts/OverlayPolicy.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
-#include "application/uwf/CompositeAllVolumeProtection.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "application/uwf/adapters/UwfConfigurationRepository.h"
-#include "application/uwf/adapters/UwfOverlayOperations.h"
 #include "application/uwf/adapters/UwfReadState.h"
 #include "cases/presentation/views/application/ApplicationUiFixture.h"
 #include "cases/presentation/views/application/ApplicationUiTest.h"
-#include "composition/desktop/MainWindowComposition.h"
-#include "composition/desktop/ViewModelComposition.h"
+#include "composition/desktop/DesktopComposition.h"
 #include "domain/uwf/contracts/Types.h"
 #include "domain/uwf/model/UwfModel.h"
 #include "infrastructure/windows/diagnostics/SystemHardwareInfo.h"
@@ -60,10 +56,15 @@
 #include "presentation/controls/feedback/ContentState.h"
 #include "presentation/controls/inputs/SwitchButton.h"
 #include "presentation/controls/navigation/Disclosure.h"
+#include "presentation/controls/navigation/TabView.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/configuration/ApplyPlanViewModel.h"
 #include "presentation/viewmodels/configuration/ConfigurationViewModel.h"
+#include "presentation/viewmodels/configuration/ImportViewModel.h"
 #include "presentation/viewmodels/configuration/VolumeConfigurationViewModel.h"
+#include "presentation/viewmodels/overlay/OverlayFilesViewModel.h"
+#include "presentation/viewmodels/overlay/OverlayViewModel.h"
 #include "presentation/viewmodels/shell/MainWindowViewModel.h"
 #include "presentation/views/configuration/exclusions/ExclusionListWidget.h"
 #include "presentation/views/configuration/global/GlobalStatusPanel.h"
@@ -74,6 +75,7 @@
 #include "simulation/app/ConfigurationState.h"
 #include "simulation/app/MemoryFileStagingStore.h"
 #include "simulation/ui/FileDialogStub.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/ConfigurationFixture.h"
 #include "support/app/FileTargetFixture.h"
@@ -164,18 +166,28 @@ void ApplicationConfigurationTests::overlayCommitScopesStayIndependentOfFactoryO
   restrictedSource.snapshot.elevated = elevated;
   restrictedSource.volumes = writableSource.volumes;
   restrictedSource.policy.transportAvailable = true;
-  restrictedSource.policy.current.filterEnabled = restrictedSource.policy.next.filterEnabled = {app::PolicyObservationStatus::Available, true};
-  restrictedSource.policy.current.overlayType = restrictedSource.policy.next.overlayType = {app::PolicyObservationStatus::Available, 0};
-  restrictedSource.policy.current.flags = {app::PolicyObservationStatus::Available,
-                                           app::OverlayFlags{currentReadOnlyMedia ? app::OverlayFlags::ReadOnlyMedia : 0u}};
-  restrictedSource.policy.next.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{nextReadOnlyMedia ? app::OverlayFlags::ReadOnlyMedia : 0u}};
+  restrictedSource.policy.current.filterEnabled = restrictedSource.policy.next.filterEnabled = app::PolicyObservation<bool>::available(true);
+  restrictedSource.policy.current.overlayType = restrictedSource.policy.next.overlayType = app::PolicyObservation<std::int64_t>::available(0);
+  restrictedSource.policy.current.flags =
+      app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{currentReadOnlyMedia ? app::OverlayFlags::ReadOnlyMedia : 0u});
+  restrictedSource.policy.next.flags =
+      app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{nextReadOnlyMedia ? app::OverlayFlags::ReadOnlyMedia : 0u});
   const QString path = QStringLiteral("C:\\Data\\state.bin");
+  const auto system = uwf::simulation::makeSimulatedUwf();
   const auto factory = composition::createViewModelFactory(
-      std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts(),
+      system, uwf::test::localDesktopPorts(),
       [path](const QString&, std::stop_token) { return QVector<app::OverlayFileEntry>{{QStringLiteral("\\Data\\state.bin"), path}}; });
+  const auto windowFor = [&](app::ApplicationStateSource& source) {
+    const auto services = composition::mainWindowServices(
+        {.system = system,
+         .state = &source,
+         .staging = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>(),
+         .ports = test::localDesktopPorts()});
+    return services.workflows->mainWindow(factory, 16384, QStringLiteral("C:"), nullptr);
+  };
   std::unique_ptr<presentation::MainWindowViewModel> writable, restricted;
-  const auto createWritable = [&] { writable = factory->mainWindow(writableSource, app::UwfCapability::Available, {}); };
-  const auto createRestricted = [&] { restricted = factory->mainWindow(restrictedSource, app::UwfCapability::Available, {}); };
+  const auto createWritable = [&] { writable = windowFor(writableSource); };
+  const auto createRestricted = [&] { restricted = windowFor(restrictedSource); };
   if (reverseCreation) {
     createRestricted();
     createWritable();
@@ -183,22 +195,22 @@ void ApplicationConfigurationTests::overlayCommitScopesStayIndependentOfFactoryO
     createWritable();
     createRestricted();
   }
+  auto writableFiles = writable->overlayFilesModel(writableSource.volumes.front());
+  writableFiles->startLoading();
+  QTRY_VERIFY(writableFiles->loaded());
+  QVERIFY(!writableFiles->canCommit(path));
   for (auto* window : {writable.get(), restricted.get()}) {
-    window->initializeConfiguration(16384, QStringLiteral("C:"));
     window->refresh();
   }
   QTRY_VERIFY(!writable->refreshing() && !restricted->refreshing());
-  const auto writableVolume = writable->configuration()->volume(QStringLiteral("C:"));
   const auto restrictedVolume = restricted->configuration()->volume(QStringLiteral("C:"));
-  auto writableFiles = factory->overlayFiles(writableVolume, writable.get());
-  auto restrictedFiles = factory->overlayFiles(restrictedVolume, restricted.get());
-  writableFiles->startLoading();
+  auto restrictedFiles = restricted->overlayFilesModel(restrictedVolume->volume());
   restrictedFiles->startLoading();
   QTRY_VERIFY(writableFiles->loaded() && restrictedFiles->loaded());
   QSignalSpy requests(writableFiles.get(), &presentation::OverlayFilesViewModel::commitFileRequested);
   QSignalSpy otherRequests(restrictedFiles.get(), &presentation::OverlayFilesViewModel::commitFileRequested);
   {
-    ui::VolumeTab tab(restrictedVolume, test::localFileDialogs(), nullptr, factory, nullptr, restricted.get());
+    ui::VolumeTab tab(restrictedVolume, test::localFileDialogs(), nullptr, factory);
     const auto commit = tab.findChild<QPushButton*>(QStringLiteral("volumeCommitButton"));
     QVERIFY(commit);
     for (const auto language : {ui::I18n::Lang::En, ui::I18n::Lang::Zh_CN, ui::I18n::Lang::En}) {
@@ -228,18 +240,18 @@ void ApplicationConfigurationTests::overlayCommitScopesStayIndependentOfFactoryO
   }
   // MainWindow rebuilds volume pages after stateCommitted; use the refreshed scope.
   restrictedSource.snapshot.elevated = true;
-  restrictedSource.policy.current.flags.value = app::OverlayFlags{};
-  restrictedSource.policy.next.flags.value = app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia};
+  restrictedSource.policy.current.flags.setValue(app::OverlayFlags{});
+  restrictedSource.policy.next.flags.setValue(app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia});
   restricted->refresh();
   QTRY_VERIFY(!restricted->refreshing());
-  QVERIFY(!restrictedFiles->canCommit(path));  // The replaced volume editor is retired with its command scope.
+  QVERIFY(restrictedFiles->canCommit(path));  // The open diagnostic view follows the same volume after refresh.
   QVERIFY(writableFiles->canCommit(path));
   const auto restoredVolume = restricted->configuration()->volume(QStringLiteral("C:"));
-  auto restoredFiles = factory->overlayFiles(restoredVolume, restricted.get());
+  auto restoredFiles = restricted->overlayFilesModel(restoredVolume->volume());
   restoredFiles->startLoading();
   QTRY_VERIFY(restoredFiles->loaded());
   {
-    ui::VolumeTab tab(restoredVolume, test::localFileDialogs(), nullptr, factory, nullptr, restricted.get());
+    ui::VolumeTab tab(restoredVolume, test::localFileDialogs(), nullptr, factory);
     const auto commit = tab.findChild<QPushButton*>(QStringLiteral("volumeCommitButton"));
     QVERIFY(commit);
     for (const auto language : {ui::I18n::Lang::En, ui::I18n::Lang::Zh_CN, ui::I18n::Lang::En}) {
@@ -273,18 +285,23 @@ enum class OverlayWriteOutcome { Confirmed, Rejected, Uncertain, LostAcknowledge
 // Vary only the first command's acknowledgement to isolate application dependency handling.
 class ObservedOverlaySystem final : public compat::Uwf {
  public:
-  std::shared_ptr<uwf::simulation::FakeUwfBackend> backend;
+  explicit ObservedOverlaySystem(uwf::simulation::FakeUwfBackend::State initial)
+      : backend(std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial))), session(uwf::simulation::makeSimulatedUwf(backend)) {}
+  const std::shared_ptr<uwf::simulation::FakeUwfBackend> backend;
+  const std::shared_ptr<compat::Uwf> session;
   OverlayWriteOutcome outcome = OverlayWriteOutcome::Confirmed;
   mutable std::vector<compat::Request> writes;
   mutable int reads = 0;
 
-  compat::Capability probe(const compat::Request& request) const override { return backend->probe(request); }
-  compat::UwfStateSnapshot stateSnapshot() const override { return backend->stateSnapshot(); }
-  void updateState(compat::UwfStateFacts state) const override { backend->updateState(std::move(state)); }
-  compat::Response execute(const compat::Request& request, const compat::Context& context) const override {
+  compat::Capability probeImpl(const compat::Request& request) const override { return session->probe(request); }
+  compat::UwfStateSnapshot stateSnapshot() const override { return session->stateSnapshot(); }
+  void updateState(compat::UwfStateFacts state) const override { session->updateState(std::move(state)); }
+  void synchronize(const std::function<void()>& work) const override { session->synchronize(work); }
+  compat::Response refreshState(const compat::Context& context) const override { return session->refreshState(context); }
+  compat::Response dispatch(const compat::Request& request, const compat::Context& context) const override {
     if (!compat::isWrite(request)) {
       ++reads;
-      return backend->execute(request, context);
+      return session->execute(request, context);
     }
     writes.push_back(request);
     if (writes.size() == 1) {
@@ -294,7 +311,7 @@ class ObservedOverlaySystem final : public compat::Uwf {
         case OverlayWriteOutcome::Uncertain:
           return compat::Response::fail(compat::ErrorKind::Unavailable, "The command acknowledgement is unavailable", compat::Effect::Uncertain);
         case OverlayWriteOutcome::LostAcknowledgement: {
-          auto response = backend->execute(request, context);
+          auto response = session->execute(request, context);
           if (response.failure) return response;
           return compat::Response::fail(compat::ErrorKind::Unavailable, "The acknowledgement was lost after the command was applied",
                                         compat::Effect::Uncertain);
@@ -305,7 +322,7 @@ class ObservedOverlaySystem final : public compat::Uwf {
           break;
       }
     }
-    return backend->execute(request, context);
+    return session->execute(request, context);
   }
 };
 
@@ -362,16 +379,19 @@ void ApplicationConfigurationTests::diskTabsApplyCapabilityBoundariesAndPreserve
   const core::VolumeInfo supported{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported};
   const core::VolumeInfo limited{"D:", uwf::simulation::application::fixtureVolumeDName, "exFAT", "Data", 1000, 500, core::VolumeSupport::FileSystemLimited};
   const core::VolumeInfo unsupported{"E:", "Volume{e}", "NTFS", "USB", 1000, 500, core::VolumeSupport::NotFixedLocalDisk};
-  ui::VolumeTab c(std::make_shared<presentation::VolumeConfigurationViewModel>(supported, true), uwf::test::localFileDialogs(), nullptr,
-                  uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
-  ui::VolumeTab d(std::make_shared<presentation::VolumeConfigurationViewModel>(limited, false), uwf::test::localFileDialogs(), nullptr,
-                  uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
-  ui::VolumeTab e(std::make_shared<presentation::VolumeConfigurationViewModel>(unsupported, false), uwf::test::localFileDialogs(), nullptr,
-                  uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
+  auto cEditor = std::make_shared<app::VolumeConfigurationEditor>(supported, true);
+  auto dEditor = std::make_shared<app::VolumeConfigurationEditor>(limited, false);
+  auto eEditor = std::make_shared<app::VolumeConfigurationEditor>(unsupported, false);
+  ui::VolumeTab c(std::make_shared<presentation::VolumeConfigurationViewModel>(cEditor), uwf::test::localFileDialogs(), nullptr,
+                  uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
+  ui::VolumeTab d(std::make_shared<presentation::VolumeConfigurationViewModel>(dEditor), uwf::test::localFileDialogs(), nullptr,
+                  uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
+  ui::VolumeTab e(std::make_shared<presentation::VolumeConfigurationViewModel>(eEditor), uwf::test::localFileDialogs(), nullptr,
+                  uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
   const auto snapshot = uwf::simulation::application::editableSnapshot();
-  c.viewModel().applySnapshot(snapshot);
-  d.viewModel().applySnapshot(snapshot);
-  e.viewModel().applySnapshot(snapshot);
+  cEditor->applySnapshot(snapshot);
+  dEditor->applySnapshot(snapshot);
+  eEditor->applySnapshot(snapshot);
 
   QVERIFY(c.supported());
   QVERIFY(c.canManageExclusions());
@@ -397,28 +417,27 @@ void ApplicationConfigurationTests::diskTabsApplyCapabilityBoundariesAndPreserve
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   stagingOwner->entries = {{app::FileStagingKind::File, QStringLiteral("C:\\Data\\saved.bin")}};
   app::FileStagingDraft stagingDraft(stagingOwner);
-  const auto factory = composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts());
-  auto supportedModel = std::make_shared<presentation::VolumeConfigurationViewModel>(supported, false);
+  const auto factory = composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts());
+  auto supportedModel = std::make_shared<presentation::VolumeConfigurationViewModel>(std::make_shared<app::VolumeConfigurationEditor>(supported, false));
   ui::VolumeTab stagedSupported(supportedModel, dialogs, factory->fileStaging(QStringLiteral("C:"), stagingDraft, &supportedModel->fileConflicts()), factory);
-  ui::VolumeTab stagedLimited(std::make_shared<presentation::VolumeConfigurationViewModel>(limited, false), dialogs, nullptr, factory);
-  ui::VolumeTab stagedUnsupported(std::make_shared<presentation::VolumeConfigurationViewModel>(unsupported, false), dialogs, nullptr, factory);
+  ui::VolumeTab stagedLimited(std::make_shared<presentation::VolumeConfigurationViewModel>(std::make_shared<app::VolumeConfigurationEditor>(limited, false)), dialogs, nullptr, factory);
+  ui::VolumeTab stagedUnsupported(std::make_shared<presentation::VolumeConfigurationViewModel>(std::make_shared<app::VolumeConfigurationEditor>(unsupported, false)), dialogs, nullptr, factory);
   QCOMPARE(stagedSupported.findChildren<ui::FileStagingWidget*>().size(), 1);
   QCOMPARE(stagedLimited.findChildren<ui::FileStagingWidget*>().size(), 0);
   QCOMPARE(stagedUnsupported.findChildren<ui::FileStagingWidget*>().size(), 0);
   auto* stagingWidget = stagedSupported.findChild<ui::FileStagingWidget*>();
-  auto* stagingTabs = stagedSupported.findChild<QTabWidget*>(QStringLiteral("innerTabs"));
+  auto* stagingTabs = stagedSupported.findChild<ui::TabView*>(QStringLiteral("innerTabs"));
   QVERIFY(stagingWidget && stagingTabs);
   const int stagingIndex = stagingTabs->count() - 1;
   auto& staging = stagingWidget->viewModel();
   QTRY_VERIFY(!staging.busy());
-  const auto indicators = [&] { return stagingTabs->tabBar()->property("designTabIndicators").toMap(); };
-  const auto indicatorKey = QString::number(stagingIndex);
+  const auto hasIndicator = [&] { return !stagingTabs->tabIndicator(stagingIndex).isEmpty(); };
   using D = app::AutomaticCommitDisposition;
   app::AutomaticCommitSummary automatic;
   automatic.include(D::SkipRetainedOverlay);
   staging.setAvailability({.enhancedModeAvailable = true, .automaticCommit = automatic});
   QCOMPARE(stagingTabs->tabToolTip(stagingIndex), staging.automaticCommitPresentation().description);
-  QVERIFY(indicators().contains(indicatorKey));
+  QVERIFY(hasIndicator());
   QCOMPARE(staging.index(0).data(presentation::StatusTextRole).toString(), ui::I18n::tr("Paused"));
   automatic.include(D::CheckDurability);
   automatic.include(D::Unavailable);
@@ -430,10 +449,10 @@ void ApplicationConfigurationTests::diskTabsApplyCapabilityBoundariesAndPreserve
   automatic.include(D::AlreadyPersistent);
   staging.setAvailability({.enhancedModeAvailable = true, .automaticCommit = automatic});
   QCOMPARE(stagingTabs->tabToolTip(stagingIndex), staging.automaticCommitPresentation().description);
-  QVERIFY(!indicators().contains(indicatorKey));
+  QVERIFY(!hasIndicator());
   QCOMPARE(staging.index(0).data(presentation::StatusTextRole).toString(), ui::I18n::tr("No files to commit"));
   staging.setAvailability({.enhancedModeAvailable = true, .automaticCommit = {}});
-  QVERIFY(!indicators().contains(indicatorKey));
+  QVERIFY(!hasIndicator());
   QCOMPARE(stagingTabs->tabToolTip(stagingIndex), staging.automaticCommitPresentation().description);
   QVERIFY(!stagingTabs->tabToolTip(stagingIndex).contains(presentation::automaticCommitDescription(D::SkipRetainedOverlay)));
   QCOMPARE(staging.index(0).data(presentation::StatusTextRole).toString(), ui::I18n::tr("Ready"));
@@ -457,15 +476,15 @@ void ApplicationConfigurationTests::knownHormDisablesChangingActionsWithoutDisab
   QFETCH(bool, flagsKnown);
   const auto horm = hormKnown ? std::optional{hormEnabled} : std::nullopt;
   const bool allowed = !hormKnown || !hormEnabled;
-  const bool configurationAllowed = allowed && !flagsKnown;
-  const bool commitsAllowed = allowed && !flagsKnown;
+  const bool configurationAllowed = horm == false && !flagsKnown;
+  const bool commitsAllowed = horm == false && !flagsKnown;
   const auto files = std::make_shared<ReadOnlyFileBrowser>();
   const auto selected = QStringLiteral("C:\\Ready.txt");
   files->entries[selected] = {.path = selected, .name = QStringLiteral("Ready.txt"), .directory = false, .size = 1, .modified = {}, .exists = true};
   presentation::ConfigurationViewModel configuration(16384, {}, QStringLiteral("C:"), {}, files);
   const auto volume =
       configuration.addVolume({"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported}, true);
-  const auto factory = composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts());
+  const auto factory = composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts());
   ui::VolumeTab tab(volume, test::localFileDialogs(), nullptr, factory);
   auto state = uwf::simulation::application::editableSnapshot();
   state.current.filter.enabled = true;
@@ -474,11 +493,12 @@ void ApplicationConfigurationTests::knownHormDisablesChangingActionsWithoutDisab
   state.next.fileExclusions = {{uwf::simulation::application::fixtureVolumeCName, {"\\Ready.txt"}}};
   app::OverlayPolicySnapshot policy;
   policy.transportAvailable = true;
-  policy.current.filterEnabled = policy.next.filterEnabled = {app::PolicyObservationStatus::Available, true};
-  policy.current.overlayType = policy.next.overlayType = {app::PolicyObservationStatus::Available, 0};
-  policy.next.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia}};
-  policy.current.flags = flagsKnown ? policy.next.flags : app::PolicyObservation<app::OverlayFlags>{app::PolicyObservationStatus::Failed};
-  configuration.resetSnapshot(state, policy, horm);
+  policy.current.filterEnabled = policy.next.filterEnabled = app::PolicyObservation<bool>::available(true);
+  policy.current.overlayType = policy.next.overlayType = app::PolicyObservation<std::int64_t>::available(0);
+  policy.next.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{app::OverlayFlags::ReadOnlyMedia});
+  policy.current.flags = flagsKnown ? policy.next.flags : app::PolicyObservation<app::OverlayFlags>::failed({});
+  state.runtime.hormEnabled = horm;
+  configuration.resetSnapshot(state, policy);
   for (const auto& label : {QStringLiteral("Commit file changes…"), QStringLiteral("Delete and commit file…"), QStringLiteral("Commit registry changes…"),
                             QStringLiteral("Delete and commit registry…")}) {
     const auto action = actionWithText(&tab, label);
@@ -499,8 +519,9 @@ void ApplicationConfigurationTests::knownHormDisablesChangingActionsWithoutDisab
     const auto commit = tab.findChild<QPushButton*>(QStringLiteral("volumeCommitButton"));
     QVERIFY(commit);
     QVERIFY(!commit->isEnabled());
-    const auto expectedHint = !allowed ? ui::I18n::tr("File and registry commits are unavailable while HORM is active.")
-                                       : ui::I18n::tr("File and registry commits are unavailable while Read-Only Media mode is active.");
+    const auto expectedHint = !allowed     ? ui::I18n::tr("File and registry commits are unavailable while HORM is active.")
+                              : flagsKnown ? ui::I18n::tr("File and registry commits are unavailable while Read-Only Media mode is active.")
+                                           : ui::I18n::tr("The commit or HORM state is unknown. Refresh before continuing.");
     for (const auto* source : {"Commit file changes…", "Delete and commit file…", "Commit registry changes…", "Delete and commit registry…"}) {
       const auto action = actionWithText(&tab, ui::I18n::tr(source));
       QVERIFY(action && !action->isEnabled());
@@ -521,11 +542,13 @@ void ApplicationConfigurationTests::registryActionsRequireTheSystemVolumeOverlay
 void ApplicationConfigurationTests::registryActionsRequireTheSystemVolumeOverlay() {
   QFETCH(bool, systemProtected);
   QFETCH(bool, dataProtected);
-  const auto system = std::make_shared<presentation::VolumeConfigurationViewModel>(
+  const auto systemEditor = std::make_shared<app::VolumeConfigurationEditor>(
       core::VolumeInfo{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported}, true);
-  const auto data = std::make_shared<presentation::VolumeConfigurationViewModel>(
+  const auto dataEditor = std::make_shared<app::VolumeConfigurationEditor>(
       core::VolumeInfo{"D:", uwf::simulation::application::fixtureVolumeDName, "NTFS", "Data", 1000, 500, core::VolumeSupport::Supported}, false);
-  const auto factory = uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts());
+  const auto system = std::make_shared<presentation::VolumeConfigurationViewModel>(systemEditor);
+  const auto data = std::make_shared<presentation::VolumeConfigurationViewModel>(dataEditor);
+  const auto factory = uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts());
   ui::VolumeTab systemTab(system, uwf::test::localFileDialogs(), nullptr, factory);
   ui::VolumeTab dataTab(data, uwf::test::localFileDialogs(), nullptr, factory);
   auto state = uwf::simulation::application::editableSnapshot();
@@ -534,8 +557,8 @@ void ApplicationConfigurationTests::registryActionsRequireTheSystemVolumeOverlay
                            {uwf::simulation::application::fixtureVolumeDName, "D:", dataProtected, core::VolumeBinding::VolumeId}};
   state.next.volumes = {{uwf::simulation::application::fixtureVolumeCName, "C:", !systemProtected, core::VolumeBinding::VolumeId},
                         {uwf::simulation::application::fixtureVolumeDName, "D:", !dataProtected, core::VolumeBinding::VolumeId}};
-  system->applySnapshot(state);
-  data->applySnapshot(state);
+  systemEditor->applySnapshot(state);
+  dataEditor->applySnapshot(state);
   for (const auto& label : {QStringLiteral("Commit registry changes…"), QStringLiteral("Delete and commit registry…")}) {
     const auto action = actionWithText(&systemTab, label);
     QVERIFY(action);
@@ -565,8 +588,8 @@ void ApplicationConfigurationTests::diskHeadingKeepsVolumeMetadataAsLiteralText_
 void ApplicationConfigurationTests::diskHeadingKeepsVolumeMetadataAsLiteralText() {
   QFETCH(QString, label);
   const core::VolumeInfo volume{"C:", "Volume{c&copy;}", "NTFS &amp; metadata", label.toStdString(), 1000, 500, core::VolumeSupport::Supported};
-  ui::VolumeTab tab(std::make_shared<presentation::VolumeConfigurationViewModel>(volume, false), uwf::test::localFileDialogs(), nullptr,
-                    uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
+  ui::VolumeTab tab(std::make_shared<presentation::VolumeConfigurationViewModel>(std::make_shared<app::VolumeConfigurationEditor>(volume, false)), uwf::test::localFileDialogs(), nullptr,
+                    uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
   auto* heading = tab.findChild<QLabel*>(QStringLiteral("diskHeading"));
   QVERIFY(heading);
   QCOMPARE(heading->textFormat(), Qt::PlainText);
@@ -600,8 +623,9 @@ void ApplicationConfigurationTests::diskHeadingKeepsVolumeMetadataAsLiteralText(
 
 void ApplicationConfigurationTests::diskTabKeepsExclusionsBoundToEachSessionVolume() {
   const core::VolumeInfo disk{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported};
-  ui::VolumeTab tab(std::make_shared<presentation::VolumeConfigurationViewModel>(disk, false), uwf::test::localFileDialogs(), nullptr,
-                    uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
+  auto diskEditor = std::make_shared<app::VolumeConfigurationEditor>(disk, false);
+  ui::VolumeTab tab(std::make_shared<presentation::VolumeConfigurationViewModel>(diskEditor), uwf::test::localFileDialogs(), nullptr,
+                    uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
   auto snapshot = uwf::simulation::application::editableSnapshot();
   snapshot.current.volumes = {{uwf::simulation::application::fixtureVolumeCName, "C:", true, core::VolumeBinding::VolumeId, std::string("C:")},
                               {uwf::simulation::application::fixtureVolumeDName, "C:", true, core::VolumeBinding::DriveLetter, std::string("D:")}};
@@ -611,7 +635,7 @@ void ApplicationConfigurationTests::diskTabKeepsExclusionsBoundToEachSessionVolu
                                      {uwf::simulation::application::fixtureVolumeDName, {R"(\WrongCurrent)"}}};
   snapshot.next.fileExclusions = {{uwf::simulation::application::fixtureVolumeCName, {R"(\NextOnly)"}},
                                   {uwf::simulation::application::fixtureVolumeDName, {R"(\WrongNext)"}}};
-  tab.viewModel().applySnapshot(snapshot);
+  diskEditor->applySnapshot(snapshot);
   tab.resize(test::boundedWindowSize(tab, QSize(700, 450)));
   tab.show();
   QVERIFY(QTest::qWaitForWindowExposed(&tab));
@@ -649,18 +673,18 @@ void ApplicationConfigurationTests::diskTabKeepsExclusionsBoundToEachSessionVolu
 
   const auto nextVolumes = snapshot.next.volumes;
   snapshot.next.volumes.clear();
-  tab.viewModel().applySnapshot(snapshot);
+  diskEditor->applySnapshot(snapshot);
   QCOMPARE(list->model()->rowCount(), 1);
   QCOMPARE(list->model()->index(0, 0).data(Qt::UserRole).toString(), QStringLiteral(R"(C:\CurrentOnly)"));
 
   snapshot.next.volumes = nextVolumes;
   snapshot.current.volumes.clear();
-  tab.viewModel().applySnapshot(snapshot);
+  diskEditor->applySnapshot(snapshot);
   QCOMPARE(list->model()->rowCount(), 1);
   QCOMPARE(list->model()->index(0, 0).data(Qt::UserRole).toString(), QStringLiteral(R"(C:\NextOnly)"));
 
   snapshot.next.volumes.clear();
-  tab.viewModel().applySnapshot(snapshot);
+  diskEditor->applySnapshot(snapshot);
   QCOMPARE(list->model()->rowCount(), 0);
   QVERIFY(files->viewModel().pendingAdded().isEmpty());
   QVERIFY(files->viewModel().pendingRemoved().isEmpty());
@@ -675,10 +699,10 @@ void ApplicationConfigurationTests::importRoutingAndPendingCollectionCoverInvali
   const core::VolumeInfo dInfo{"D:", uwf::simulation::application::fixtureVolumeDName, "exFAT", "Data", 1000, 500, core::VolumeSupport::FileSystemLimited};
   auto cOwner = std::make_unique<ui::VolumeTab>(
       configuration.addVolume(cInfo, true), uwf::test::localFileDialogs(), nullptr,
-      uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
+      uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
   auto dOwner = std::make_unique<ui::VolumeTab>(
       configuration.addVolume(dInfo, false), uwf::test::localFileDialogs(), nullptr,
-      uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
+      uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
   configuration.resetSnapshot(snapshot);
 
   const auto parsed = app::parseUwfmgrText(
@@ -696,7 +720,7 @@ void ApplicationConfigurationTests::importRoutingAndPendingCollectionCoverInvali
       "unknown command\n");
   QList<app::UwfmgrCommand> commands;
   for (const auto& command : parsed) commands.append(command);
-  const auto report = configuration.importCommands(commands);
+  const auto report = configuration.editSession().importCommands(commands);
   QCOMPARE(report.size(), commands.size());
   QCOMPARE(report[0].status, app::ImportResult::Status::Success);
   QCOMPARE(report[1].status, app::ImportResult::Status::Duplicate);
@@ -707,15 +731,16 @@ void ApplicationConfigurationTests::importRoutingAndPendingCollectionCoverInvali
   QCOMPARE(report[10].status, app::ImportResult::Status::Failed);
   QCOMPARE(report[11].status, app::ImportResult::Status::Unsupported);
 
-  const auto pending = configuration.pendingChanges();
+  const auto pending = configuration.editSession().pendingChanges();
   QCOMPARE(pending.setFilterEnabled, std::optional<bool>(false));
   QCOMPARE(pending.volumeProtect.at(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeCName)), false);
   QCOMPARE(pending.addFileExclusions.at(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeCName)).front(), std::string("C:\\Cache"));
   QCOMPARE(pending.addRegistryExclusions.front(), std::string("HKLM\\Software\\Vendor"));
   QVERIFY(!pending.addFileExclusions.contains(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeDName)));
 
-  const auto withoutGlobal = app::applyImportCommands(commands.mid(0, 1), nullptr, {}, nullptr, drive::fromPath);
-  QCOMPARE(withoutGlobal.front().status, app::ImportResult::Status::Failed);
+  configuration.global()->editor()->setAvailable(false);
+  const auto unavailable = configuration.editSession().importCommands(commands.mid(0, 1));
+  QCOMPARE(unavailable.front().status, app::ImportResult::Status::Failed);
 }
 
 void ApplicationConfigurationTests::importCommandsPreserveOrderAcrossRepeatedTargets() {
@@ -727,7 +752,7 @@ void ApplicationConfigurationTests::importCommandsPreserveOrderAcrossRepeatedTar
   configuration.resetSnapshot(snapshot);
   const core::VolumeInfo disk{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported};
   ui::VolumeTab tab(configuration.addVolume(disk, true), uwf::test::localFileDialogs(), nullptr,
-                    uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts()));
+                    uwf::composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts()));
   configuration.resetSnapshot(snapshot);
   const auto parsed = app::parseUwfmgrText(
       "filter disable\nfilter enable\nfilter disable\n"
@@ -738,10 +763,10 @@ void ApplicationConfigurationTests::importCommandsPreserveOrderAcrossRepeatedTar
       "registry add-exclusion HKLM\\SOFTWARE\\Vendor\n");
   QList<app::UwfmgrCommand> commands;
   for (const auto& command : parsed) commands.append(command);
-  const auto report = configuration.importCommands(commands);
+  const auto report = configuration.editSession().importCommands(commands);
   QCOMPARE(report.size(), qsizetype{15});
   for (const auto& row : report) QCOMPARE(row.status, app::ImportResult::Status::Success);
-  const auto pending = configuration.pendingChanges();
+  const auto pending = configuration.editSession().pendingChanges();
   QCOMPARE(pending.setFilterEnabled, std::optional<bool>(false));
   QCOMPARE(pending.setOverlay.maximumSizeMb, std::optional<uint32_t>(10240));
   QCOMPARE(pending.volumeProtect.at(compat::normalizeVolumeId(uwf::simulation::application::fixtureVolumeCName)), false);
@@ -760,7 +785,7 @@ void ApplicationConfigurationTests::importGuardedCommandsPreserveDependencies() 
   const auto apply = [&](const std::string& text) {
     QList<app::UwfmgrCommand> commands;
     for (const auto& command : app::parseUwfmgrText(text)) commands.append(command);
-    return configuration.importCommands(commands);
+    return configuration.editSession().importCommands(commands);
   };
   const auto rejected = apply("overlay set-type Flash && overlay set-size 2048 && overlay set-warningthreshold 512");
   QCOMPARE(rejected.size(), 3);
@@ -805,12 +830,11 @@ void ApplicationConfigurationTests::pendingCountAndReviewShareTheCompleteStaging
   if (nonempty) store->entries = {{app::FileStagingKind::File, QStringLiteral("C:\\Data\\saved.bin")}};
   const auto original = store->entries;
   const auto draft = std::make_shared<app::FileStagingDraft>(store);
-  presentation::MainWindowViewModel model(source, app::UwfCapability::Available, draft);
-  model.initializeConfiguration(16384, QStringLiteral("C:"));
+  presentation::MainWindowViewModel model(source, {.staging = draft, .totalRamMb = 16384, .systemDrive = QStringLiteral("C:")});
   model.refresh();
   QTRY_VERIFY(!model.refreshing());
   const auto registry = model.configuration()->volume(QStringLiteral("C:"))->registry();
-  QCOMPARE(registry->importRemove(removed), nonempty && !ancestor ? app::ExclusionImportOutcome::RejectedRequired : app::ExclusionImportOutcome::Applied);
+  QCOMPARE(registry->editor()->importRemove(removed), nonempty && !ancestor ? app::ExclusionImportOutcome::RejectedRequired : app::ExclusionImportOutcome::Applied);
   QVERIFY(!draft->changes());
   if (unknown) {
     app::FileStagingWriteResult unconfirmed{{}, std::make_exception_ptr(std::runtime_error("The saved list could not be confirmed")), true};
@@ -830,21 +854,29 @@ void ApplicationConfigurationTests::pendingCountAndReviewShareTheCompleteStaging
   QCOMPARE(count, expected);
   QCOMPARE(model.pendingChangeCount(), count);
   QCOMPARE(store->loads, reads);
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  backend->clearTrace();
   const auto factory = composition::createViewModelFactory(system, uwf::test::localDesktopPorts());
+  const auto prepareReview = [&] {
+    return factory->applyPlan(app::reviewApplicationConfiguration({.changes = model.configuration()->pendingConfiguration(),
+                                                                   .snapshot = model.state().snapshot(),
+                                                                   .policy = model.state().overlayPolicy(),
+                                                                   .staging = draft->reviewSnapshot()}),
+                              draft);
+  };
   if (unknown) {
-    QVERIFY_THROWS_EXCEPTION(std::runtime_error,
-                             factory->applyPlan(model.configuration()->pendingConfiguration(), model.state().snapshot(), model.state().overlayPolicy(), draft));
+    QVERIFY_THROWS_EXCEPTION(std::runtime_error, prepareReview());
     QVERIFY(draft->reconciliationRequired());
   } else {
-    const auto review = factory->applyPlan(model.configuration()->pendingConfiguration(), model.state().snapshot(), model.state().overlayPolicy(), draft);
+    const auto review = prepareReview();
     QCOMPARE(review->changeCount(), count);
     QCOMPARE(review->hasStagingChanges(), count != 0);
     QVERIFY(!draft->changes());
   }
   QCOMPARE(store->loads, reads);
   QCOMPARE(store->writes, 0);
-  QVERIFY(system->trace().empty());
+  QVERIFY(backend->trace().empty());
 }
 
 void ApplicationConfigurationTests::reviewRequiresAnObservedStagingTarget_data() {
@@ -864,7 +896,7 @@ void ApplicationConfigurationTests::reviewRequiresAnObservedStagingTarget() {
   if (nonempty) store->entries = {{app::FileStagingKind::File, QStringLiteral("C:\\Data\\saved.bin")}};
   if (unavailable) store->readFailure = QStringLiteral("The saved list is unavailable");
   const auto draft = std::make_shared<app::FileStagingDraft>(store);
-  presentation::MainWindowViewModel model(source, app::UwfCapability::Available, draft);
+  presentation::MainWindowViewModel model(source, {.staging = draft});
   // Synchronous plan composition consumes observations; the window's worker
   // owns initial storage reads and projection.
   QVERIFY(!draft->editSnapshot());
@@ -873,19 +905,20 @@ void ApplicationConfigurationTests::reviewRequiresAnObservedStagingTarget() {
   QCOMPARE(store->loads, 0);
   app::ConfigurationChanges edits;
   edits.settings.removeRegistryExclusions = {"HKLM\\SOFTWARE\\HsingYun"};
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
-  const auto factory = composition::createViewModelFactory(system, uwf::test::localDesktopPorts());
-  QVERIFY_THROWS_EXCEPTION(std::runtime_error, factory->applyPlan(edits, source.snapshot, source.policy, draft));
+  const auto prepareReview = [&] {
+    return app::reviewApplicationConfiguration(
+        {.changes = edits, .snapshot = source.snapshot, .policy = source.policy, .staging = draft->reviewSnapshot()});
+  };
+  QVERIFY_THROWS_EXCEPTION(std::runtime_error, prepareReview());
   QCOMPARE(store->loads, 0);
   model.refresh();
   QTRY_VERIFY(!model.refreshing());
   if (unavailable) {
-    QVERIFY_THROWS_EXCEPTION(std::runtime_error, factory->applyPlan(edits, source.snapshot, source.policy, draft));
+    QVERIFY_THROWS_EXCEPTION(std::runtime_error, prepareReview());
     QVERIFY(!draft->editSnapshot());
     QVERIFY(!draft->changes());
   } else {
-    const auto review = factory->applyPlan(edits, source.snapshot, source.policy, draft);
-    QCOMPARE(review->changeCount(), nonempty ? std::size_t{3} : std::size_t{2});
+    QCOMPARE(prepareReview().count(), nonempty ? std::size_t{3} : std::size_t{2});
     const auto cached = draft->editSnapshot();
     QVERIFY(cached);
     QCOMPARE(cached->before, store->entries);
@@ -897,7 +930,6 @@ void ApplicationConfigurationTests::reviewRequiresAnObservedStagingTarget() {
   QCOMPARE(model.pendingChangeCount(), std::size_t{0});
   QCOMPARE(store->loads, 1);
   QCOMPARE(store->writes, 0);
-  QVERIFY(system->trace().empty());
 }
 
 void ApplicationConfigurationTests::userRefreshPublishesSystemStateWhenStagingCannotBeRead_data() {
@@ -908,7 +940,8 @@ void ApplicationConfigurationTests::userRefreshPublishesSystemStateWhenStagingCa
 
 void ApplicationConfigurationTests::userRefreshPublishesSystemStateWhenStagingCannotBeRead() {
   QFETCH(bool, initialStateFailure);
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   const auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   store->readFailure = QStringLiteral("The saved staging list could not be read");
   MutableApplicationStateSource source;
@@ -916,10 +949,10 @@ void ApplicationConfigurationTests::userRefreshPublishesSystemStateWhenStagingCa
   source.snapshot.next.filter.enabled = false;
   source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported}};
   if (initialStateFailure) source.failure = QStringLiteral("UWF temporarily unavailable");
-  auto services = composition::mainWindowServices(system, source, store, test::localDesktopPorts());
+  auto services = composition::mainWindowServices({.system = system, .state = &source, .staging = store, .ports = test::localDesktopPorts()});
   const auto workflows = std::make_shared<CapturingWindowWorkflows>(services.workflows);
   services.workflows = workflows;
-  ui::MainWindow window(std::move(services), {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+  ui::MainWindow window(std::move(services), {.hubVisible = false});
   window.show();
   QVERIFY(QTest::qWaitForWindowExposed(&window));
   const auto model = workflows->observed;
@@ -967,11 +1000,12 @@ void ApplicationConfigurationTests::userRefreshPublishesSystemStateWhenStagingCa
     QVERIFY(staging->viewModel().storageError().contains(store->readFailure));
   }
   QCOMPARE(store->writes, 0);
-  QVERIFY(test::writeRequests(*system).empty());
+  QVERIFY(test::writeRequests(*backend).empty());
 }
 
 void ApplicationConfigurationTests::userRefreshDiscardsOrdinaryAndMaintenanceIntentsTogether() {
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   const auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   MutableApplicationStateSource source;
   source.snapshot = uwf::simulation::application::editableSnapshot();
@@ -980,32 +1014,31 @@ void ApplicationConfigurationTests::userRefreshDiscardsOrdinaryAndMaintenanceInt
       source.snapshot.next.volumes = {{uwf::simulation::application::fixtureVolumeCName, "C:", false, core::VolumeBinding::VolumeId, std::string("C:")}};
   source.snapshot.runtime.systemVolumeProtected = false;
   source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported, {true, true}}};
-  auto services = composition::mainWindowServices(system, source, store, test::localDesktopPorts());
+  auto services = composition::mainWindowServices({.system = system, .state = &source, .staging = store, .ports = test::localDesktopPorts()});
   const auto workflows = std::make_shared<CapturingWindowWorkflows>(services.workflows);
   services.workflows = workflows;
-  ui::MainWindow window(std::move(services), {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+  ui::MainWindow window(std::move(services), {.hubVisible = false});
   window.show();
   QVERIFY(QTest::qWaitForWindowExposed(&window));
   QTRY_VERIFY(refreshCompleted(window));
   const auto model = workflows->observed;
   QVERIFY(model);
   const auto configuration = model->configuration();
-  const auto maintenance = configuration->maintenanceEditor();
-  QTRY_VERIFY(!maintenance->busy());
+  const auto maintenance = configuration->editSession().maintenanceEditor();
+  QTRY_VERIFY(!model->overlayMaintenance()->busy());
   app::OverlayMaintenanceSnapshot observed;
-  observed.filterEnabled = observed.hormEnabled = observed.overlayCommit = false;
+  observed.runtime.fullCommit = false;
+  observed.runtime.hormEnabled = false;
+  observed.policy.current.filterEnabled.setValue(false);
   observed.systemVolumeProtected = false;
-  observed.currentFlags = app::OverlayFlags{0};
-  observed.romDisposition = 0;
-  observed.allVolumesProtected = observed.allVolumesNextProtected = false;
-  observed.protectScopeConfirmed = true;
-  observed.protectAllCapability.support = app::OverlayMaintenanceSupport::Supported;
-  observed.protectTargetVolumes = {QString::fromStdString(uwf::simulation::application::fixtureVolumeCName)};
-  const auto generation = maintenance->beginObservation();
-  QVERIFY(generation);
-  maintenance->finishObservation(*generation, observed);
+  observed.policy.current.flags.setValue(app::OverlayFlags{0});
+  observed.runtime.romDisposition = 0;
+  observed.horm.allVolumesProtected = observed.bulkProtection.protectAll.satisfied = false;
+  observed.capabilities.protectAll.support = app::OverlayMaintenanceSupport::Supported;
+  observed.bulkProtection.protectAll.targetVolumes = {QString::fromStdString(uwf::simulation::application::fixtureVolumeCName)};
+  maintenance->applySnapshot(observed);
   const auto parsed = app::parseUwfmgrText("uwfmgr filter enable\nuwfmgr volume protect all");
-  const auto imported = configuration->importCommands({parsed.begin(), parsed.end()});
+  const auto imported = configuration->editSession().importCommands({parsed.begin(), parsed.end()});
   QCOMPARE(imported.size(), qsizetype{2});
   for (const auto& row : imported) QCOMPARE(row.status, app::ImportResult::Status::Success);
   QCOMPARE(model->pendingChangeCount(), std::size_t{2});
@@ -1026,7 +1059,7 @@ void ApplicationConfigurationTests::userRefreshDiscardsOrdinaryAndMaintenanceInt
   QTRY_COMPARE(committed.count(), 1);
   QTRY_VERIFY(!model->refreshing());
   QCOMPARE(model->pendingChangeCount(), std::size_t{0});
-  QVERIFY(configuration->pendingChanges().empty());
+  QVERIFY(configuration->editSession().pendingChanges().empty());
   QVERIFY(maintenance->draft().empty());
   const auto review = model->reviewConfiguration();
   QVERIFY(review);
@@ -1034,7 +1067,7 @@ void ApplicationConfigurationTests::userRefreshDiscardsOrdinaryAndMaintenanceInt
   QVERIFY(review->maintenanceChanges().empty());
   QCOMPARE(source.reads, 2);
   QCOMPARE(store->writes, 0);
-  QVERIFY(test::writeRequests(*system).empty());
+  QVERIFY(test::writeRequests(*backend).empty());
 }
 
 void ApplicationConfigurationTests::offlineStagingEntriesRemainManageableAndReturnToTheirMountedPage_data() {
@@ -1073,12 +1106,12 @@ void ApplicationConfigurationTests::offlineStagingEntriesRemainManageableAndRetu
   MutableApplicationStateSource source;
   source.snapshot = uwf::simulation::application::editableSnapshot();
   const auto registryRoot = std::string(app::kFileStagingRegistryRoot);
-  source.hormEnabled = false;
+  source.snapshot.runtime.hormEnabled = false;
   source.policy.transportAvailable = true;
-  source.policy.current.filterEnabled = source.policy.next.filterEnabled = {app::PolicyObservationStatus::Available, true};
-  source.policy.current.overlayType = {app::PolicyObservationStatus::Available, 0};
-  source.policy.next.overlayType = {app::PolicyObservationStatus::Available, 1};
-  source.policy.current.flags = source.policy.next.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{0}};
+  source.policy.current.filterEnabled = source.policy.next.filterEnabled = app::PolicyObservation<bool>::available(true);
+  source.policy.current.overlayType = app::PolicyObservation<std::int64_t>::available(0);
+  source.policy.next.overlayType = app::PolicyObservation<std::int64_t>::available(1);
+  source.policy.current.flags = source.policy.next.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{0});
   source.snapshot.runtime.romDisposition = 0;
   source.snapshot.runtime.fullCommit = false;
   source.snapshot.current.registryExclusions = source.snapshot.next.registryExclusions = {registryRoot};
@@ -1104,14 +1137,15 @@ void ApplicationConfigurationTests::offlineStagingEntriesRemainManageableAndRetu
   uwf::simulation::FakeUwfBackend::State initial;
   initial.current.filterEnabled = initial.next.filterEnabled = true;
   initial.current.registryExclusions = initial.next.registryExclusions = {registryRoot};
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial));
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial));
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   auto ports = test::localDesktopPorts();
   ports.traversal = traversal;
   ports.fileDialogs = dialogs;
-  auto services = composition::mainWindowServices(system, source, store, std::move(ports));
+  auto services = composition::mainWindowServices({.system = system, .state = &source, .staging = store, .ports = std::move(ports)});
   const auto workflows = std::make_shared<CapturingWindowWorkflows>(services.workflows);
   services.workflows = workflows;
-  ui::MainWindow window(std::move(services), {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+  ui::MainWindow window(std::move(services), {.hubVisible = false});
   window.show();
   QVERIFY(QTest::qWaitForWindowExposed(&window));
   QTRY_VERIFY(refreshCompleted(window));
@@ -1265,7 +1299,7 @@ void ApplicationConfigurationTests::offlineStagingEntriesRemainManageableAndRetu
   QCOMPARE(store->writes, 1);
   QCOMPARE(store->entries.size(), qsizetype{1});
   list->selectAll();
-  QCOMPARE(remove->property("accessibleName").toString(), ui::I18n::tr("Undo removal"));
+  QCOMPARE(ui::accessibleLabel(remove), ui::I18n::tr("Undo removal"));
   QCOMPARE(remove->isEnabled(), !limitedFileSystem);
   if (limitedFileSystem) {
     QCOMPARE(remove->toolTip(), ui::I18n::tr("Read-only"));
@@ -1275,7 +1309,7 @@ void ApplicationConfigurationTests::offlineStagingEntriesRemainManageableAndRetu
   applyPending();
   QCOMPARE(store->writes, 2);
   QVERIFY(store->entries.isEmpty());
-  QVERIFY(system->snapshot().next.registryExclusions.empty());
+  QVERIFY(backend->snapshot().next.registryExclusions.empty());
 }
 
 void ApplicationConfigurationTests::partialApplyPreservesBulkProtectionExceptionsForRetry_data() {
@@ -1292,7 +1326,7 @@ void ApplicationConfigurationTests::partialApplyPreservesBulkProtectionException
   QFETCH(bool, discard);
   class Volumes final : public app::VolumeRepository {
    public:
-    std::vector<core::VolumeInfo> read() const override {
+    std::vector<core::VolumeInfo> read(std::stop_token) const override {
       return {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported, {true, true}},
               {"D:", uwf::simulation::application::fixtureVolumeDName, "NTFS", "Data", 1000, 500, core::VolumeSupport::Supported, {true, true}}};
     }
@@ -1312,37 +1346,36 @@ void ApplicationConfigurationTests::partialApplyPreservesBulkProtectionException
   };
   class PublishedSource final : public app::ApplicationStateSource {
    public:
-    PublishedSource(std::shared_ptr<uwf::simulation::FakeUwfBackend> system, std::shared_ptr<Volumes> volumes)
+    PublishedSource(std::shared_ptr<compat::Uwf> system, std::shared_ptr<Volumes> volumes)
         : m_system(std::move(system)), m_volumes(std::move(volumes)) {}
-    ReadOperation readOperation(app::UwfCapability) override {
-      return [system = m_system, volumes = m_volumes](std::stop_token) {
+    ReadOperation publishedOperation() override { return readOperation(); }
+    ReadOperation readOperation() override {
+      return [system = m_system, volumes = m_volumes](std::stop_token stop) {
         const auto facts = system->state();
-        return app::ApplicationState{volumes->read(), app::publishedUwfSnapshot(facts, app::UwfCapability::Available, true, {}),
-                                     app::UwfOverlayOperations::snapshot(facts), false};
+        return app::ApplicationState{volumes->read(stop), app::publishedUwfSnapshot(facts, app::UwfCapability::Available, true, {}),
+                                     app::publishedOverlayPolicy(facts)};
       };
     }
 
    private:
-    std::shared_ptr<uwf::simulation::FakeUwfBackend> m_system;
+    std::shared_ptr<compat::Uwf> m_system;
     std::shared_ptr<Volumes> m_volumes;
   };
   uwf::simulation::FakeUwfBackend::State initial;
   initial.next.volumes.emplace(fixtureVolumeId, uwf::simulation::FakeUwfBackend::VolumeConfiguration{{fixtureVolumeId, "C:", false, true, {}}, {}});
   initial.next.volumes.emplace(otherFixtureVolumeId, uwf::simulation::FakeUwfBackend::VolumeConfiguration{{otherFixtureVolumeId, "D:", false, false, {}}, {}});
   initial.current = initial.next;
-  initial.runtime.systemVolumeId = fixtureVolumeId;
-  initial.runtime.physicalVolumes[fixtureVolumeId] = initial.runtime.physicalVolumes[otherFixtureVolumeId] = {true, true};
-  initial.runtime.fileMaintenancePrefixes[fixtureVolumeId] = "C:";
-  initial.runtime.fileMaintenancePrefixes[otherFixtureVolumeId] = "D:";
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial));
-  const auto all = app::composeAllVolumeProtection(
-      system, {.isAdministrator = [](const compat::Context&) { return true; },
-               .protectScope = [](bool, const compat::Context&) { return std::vector<std::string>{fixtureVolumeId, otherFixtureVolumeId}; }});
-  const auto protectedState = all->read(compat::GetAllProtected{});
-  const auto unprotectedState = all->read(compat::GetAllUnprotected{});
-  QVERIFY(!protectedState.failure && protectedState.scopeConfirmed);
+  initial.runtime.host.systemVolumeId = fixtureVolumeId;
+  initial.runtime.host.physicalVolumes[fixtureVolumeId] = initial.runtime.host.physicalVolumes[otherFixtureVolumeId] = {true, true};
+  initial.runtime.host.fileMaintenancePrefixes[fixtureVolumeId] = "C:";
+  initial.runtime.host.fileMaintenancePrefixes[otherFixtureVolumeId] = "D:";
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial));
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  const auto protectedState = compat::call(*system, compat::GetAllProtected{});
+  const auto unprotectedState = compat::call(*system, compat::GetAllUnprotected{});
+  QVERIFY(!protectedState.failure && protectedState.hasConfirmedScope());
   QCOMPARE(protectedState.value, std::optional<bool>{false});
-  QVERIFY(!unprotectedState.failure && unprotectedState.scopeConfirmed);
+  QVERIFY(!unprotectedState.failure && unprotectedState.hasConfirmedScope());
   QCOMPARE(unprotectedState.value, std::optional<bool>{true});
   const auto volumes = std::make_shared<Volumes>();
   PublishedSource source(system, volumes);
@@ -1350,10 +1383,10 @@ void ApplicationConfigurationTests::partialApplyPreservesBulkProtectionException
   auto ports = test::localDesktopPorts();
   ports.volumes = volumes;
   ports.maintenanceObservations = {};
-  auto services = composition::mainWindowServices(system, source, store, std::move(ports));
+  auto services = composition::mainWindowServices({.system = system, .state = &source, .staging = store, .ports = std::move(ports)});
   const auto workflows = std::make_shared<CapturingWindowWorkflows>(services.workflows);
   services.workflows = workflows;
-  ui::MainWindow window(std::move(services), {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+  ui::MainWindow window(std::move(services), {.hubVisible = false});
   window.show();
   QVERIFY(QTest::qWaitForWindowExposed(&window));
   QTRY_VERIFY(refreshCompleted(window));
@@ -1362,9 +1395,8 @@ void ApplicationConfigurationTests::partialApplyPreservesBulkProtectionException
   const auto importer = model->importModel();
   QVERIFY(importer);
   QTRY_VERIFY(!importer->preparing());
-  importer->setText(QStringLiteral("uwfmgr volume protect all && uwfmgr volume unprotect C:"));
-  importer->importText();
-  QCOMPARE(importer->batches().size(), qsizetype{1});
+  importer->importText(QStringLiteral("uwfmgr volume protect all && uwfmgr volume unprotect C:"));
+  QTRY_COMPARE(importer->batches().size(), qsizetype{1});
   QCOMPARE(importer->batches().front().size(), qsizetype{2});
   for (const auto& row : importer->batches().front()) QCOMPARE(row.status, app::ImportResult::Status::Success);
   const auto original = model->configuration()->pendingConfiguration();
@@ -1373,7 +1405,7 @@ void ApplicationConfigurationTests::partialApplyPreservesBulkProtectionException
   QVERIFY(!original.settings.volumeProtect.at(fixtureVolumeId));
   QCOMPARE(model->pendingChangeCount(), std::size_t{2});
 
-  system->inject({.request = compat::SetVolume{bulkFails ? otherFixtureVolumeId : fixtureVolumeId, compat::VolumeProperty::Protected, bulkFails, {}, false},
+  backend->inject({.request = compat::SetVolume{bulkFails ? otherFixtureVolumeId : fixtureVolumeId, compat::VolumeProperty::Protected, bulkFails},
                   .operation = {},
                   .timing = uwf::simulation::FakeUwfBackend::FaultTiming::Before,
                   .kind = compat::ErrorKind::Failed,
@@ -1421,14 +1453,14 @@ void ApplicationConfigurationTests::partialApplyPreservesBulkProtectionException
       reviewed->result().steps, [](const auto& step) { return step.operation && step.operation->kind == app::ConfigurationOperationKind::ProtectAllVolumes; });
   QVERIFY(bulk != reviewed->result().steps.end());
   QCOMPARE(bulk->outcome, bulkFails ? app::ConfigurationStepOutcome::Failed : app::ConfigurationStepOutcome::Succeeded);
-  QVERIFY(system->snapshot().next.volumes.at(fixtureVolumeId).volume.protectedVolume);
-  QCOMPARE(system->snapshot().next.volumes.at(otherFixtureVolumeId).volume.protectedVolume, !bulkFails);
+  QVERIFY(backend->snapshot().next.volumes.at(fixtureVolumeId).volume.protectedVolume);
+  QCOMPARE(backend->snapshot().next.volumes.at(otherFixtureVolumeId).volume.protectedVolume, !bulkFails);
   const auto remaining = model->configuration()->pendingConfiguration();
   QVERIFY(remaining.settings.volumeProtect.contains(fixtureVolumeId));
   QVERIFY(!remaining.settings.volumeProtect.at(fixtureVolumeId));
   QVERIFY(model->pendingChangeCount() > 0);
   if (discard) {
-    const auto writesBeforeDiscard = test::writeRequests(*system).size();
+    const auto writesBeforeDiscard = test::writeRequests(*backend).size();
     const auto previousCommits = committed.count();
     auto* refresh = actionWithText(&window, ui::I18n::tr("Refresh"));
     QVERIFY(refresh && refresh->isEnabled());
@@ -1446,17 +1478,17 @@ void ApplicationConfigurationTests::partialApplyPreservesBulkProtectionException
     const auto emptyReview = model->reviewConfiguration();
     QVERIFY(emptyReview);
     QCOMPARE(emptyReview->changeCount(), std::size_t{0});
-    QCOMPARE(test::writeRequests(*system).size(), writesBeforeDiscard);
-    QVERIFY(system->snapshot().next.volumes.at(fixtureVolumeId).volume.protectedVolume);
-    QCOMPARE(system->snapshot().next.volumes.at(otherFixtureVolumeId).volume.protectedVolume, !bulkFails);
+    QCOMPARE(test::writeRequests(*backend).size(), writesBeforeDiscard);
+    QVERIFY(backend->snapshot().next.volumes.at(fixtureVolumeId).volume.protectedVolume);
+    QCOMPARE(backend->snapshot().next.volumes.at(otherFixtureVolumeId).volume.protectedVolume, !bulkFails);
   } else {
     reviewAndApply();
     QVERIFY(reviewed);
     QVERIFY(reviewed->changes().volumeProtect.contains(fixtureVolumeId));
     QVERIFY(!reviewed->changes().volumeProtect.at(fixtureVolumeId));
     QVERIFY(!reviewed->resultFailed());
-    QVERIFY(!system->snapshot().next.volumes.at(fixtureVolumeId).volume.protectedVolume);
-    QVERIFY(system->snapshot().next.volumes.at(otherFixtureVolumeId).volume.protectedVolume);
+    QVERIFY(!backend->snapshot().next.volumes.at(fixtureVolumeId).volume.protectedVolume);
+    QVERIFY(backend->snapshot().next.volumes.at(otherFixtureVolumeId).volume.protectedVolume);
     QCOMPARE(model->pendingChangeCount(), std::size_t{0});
   }
   QCOMPARE(store->writes, 0);
@@ -1480,6 +1512,7 @@ void ApplicationConfigurationTests::replacingAMountedStagingAliasPersistsTheSele
   };
   const QString oldAddress = QStringLiteral("C:\\MountedD\\state.bin");
   const QString replacement = QStringLiteral("D:\\state.bin");
+  QStringList revealedPaths;
   const auto traversal = std::make_shared<MountedFiles>();
   const auto dialogs = std::make_shared<uwf::simulation::FileDialogStub>();
   dialogs->openedFiles = {oldAddress};
@@ -1488,27 +1521,29 @@ void ApplicationConfigurationTests::replacingAMountedStagingAliasPersistsTheSele
   uwf::simulation::FakeUwfBackend::State initial;
   initial.current.filterEnabled = initial.next.filterEnabled = true;
   initial.current.registryExclusions = initial.next.registryExclusions = {registryRoot};
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial));
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial));
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   MutableApplicationStateSource source;
   source.snapshot = uwf::simulation::application::editableSnapshot();
   source.snapshot.runtime.romDisposition = 0;
   source.snapshot.runtime.fullCommit = false;
   source.snapshot.current.registryExclusions = source.snapshot.next.registryExclusions = {registryRoot};
-  source.hormEnabled = false;
+  source.snapshot.runtime.hormEnabled = false;
   source.policy.transportAvailable = true;
-  source.policy.current.filterEnabled = source.policy.next.filterEnabled = {app::PolicyObservationStatus::Available, true};
-  source.policy.current.overlayType = {app::PolicyObservationStatus::Available, 0};
-  source.policy.next.overlayType = {app::PolicyObservationStatus::Available, 1};
-  source.policy.current.flags = source.policy.next.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{0}};
+  source.policy.current.filterEnabled = source.policy.next.filterEnabled = app::PolicyObservation<bool>::available(true);
+  source.policy.current.overlayType = app::PolicyObservation<std::int64_t>::available(0);
+  source.policy.next.overlayType = app::PolicyObservation<std::int64_t>::available(1);
+  source.policy.current.flags = source.policy.next.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{0});
   source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported},
                     {"D:", uwf::simulation::application::fixtureVolumeDName, "NTFS", "Data", 1000, 500, core::VolumeSupport::Supported}};
   auto ports = test::localDesktopPorts();
   ports.traversal = traversal;
   ports.fileDialogs = dialogs;
-  auto services = composition::mainWindowServices(system, source, store, std::move(ports));
+  ports.revealFile = [&](const QString& path) { revealedPaths.append(path); };
+  auto services = composition::mainWindowServices({.system = system, .state = &source, .staging = store, .ports = std::move(ports)});
   const auto workflows = std::make_shared<CapturingWindowWorkflows>(services.workflows);
   services.workflows = workflows;
-  ui::MainWindow window(std::move(services), {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+  ui::MainWindow window(std::move(services), {.hubVisible = false});
   window.show();
   QVERIFY(QTest::qWaitForWindowExposed(&window));
   QTRY_VERIFY(refreshCompleted(window));
@@ -1585,6 +1620,14 @@ void ApplicationConfigurationTests::replacingAMountedStagingAliasPersistsTheSele
   auto* list = test::stagingEntryList(*staging);
   auto* remove = buttonWithText(staging->commandWidget(), ui::I18n::tr("Remove selected"));
   QVERIFY(list && remove);
+  QTimer::singleShot(0, staging, [] {
+    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+    if (!menu) return;
+    if (auto* reveal = actionWithText(menu, ui::I18n::tr("Open containing folder"))) reveal->trigger();
+    menu->close();
+  });
+  emit list->customContextMenuRequested(list->visualRect(list->model()->index(0, 0)).center());
+  QCOMPARE(revealedPaths, QStringList{oldAddress});
   list->selectAll();
   QVERIFY(remove->isEnabled());
   QTest::mouseClick(remove, Qt::LeftButton);
@@ -1619,19 +1662,21 @@ void ApplicationConfigurationTests::replacingAMountedStagingAliasPersistsTheSele
   QVERIFY(systemStaging);
   QVERIFY(systemStaging->viewModel().entries().isEmpty());
   QCOMPARE(store->writes, 2);
-  QVERIFY(test::writeRequests(*system).empty());
+  QVERIFY(test::writeRequests(*backend).empty());
 }
 
 void ApplicationConfigurationTests::reviewReadFailurePreservesTheDraftAndAllowsRetry() {
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   const auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   store->readFailure = QStringLiteral("The saved staging list could not be read");
   MutableApplicationStateSource source;
   source.snapshot = uwf::simulation::application::editableSnapshot();
   source.snapshot.next.registryExclusions.clear();
   source.volumes = {{"C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 1000, 500, core::VolumeSupport::Supported}};
-  ui::MainWindow window(composition::mainWindowServices(system, source, store, uwf::test::localDesktopPorts()),
-                        {.uwfCapability = app::UwfCapability::Available, .compatibilityMode = false, .hubVisible = false});
+  ui::MainWindow window(
+      composition::mainWindowServices({.system = system, .state = &source, .staging = store, .ports = uwf::test::localDesktopPorts()}),
+      {.compatibilityMode = false, .hubVisible = false});
   window.show();
   QTRY_VERIFY(refreshCompleted(window));
   const auto stagingWidgets = window.findChildren<ui::FileStagingWidget*>();
@@ -1640,8 +1685,8 @@ void ApplicationConfigurationTests::reviewReadFailurePreservesTheDraftAndAllowsR
   auto* reviewAction = actionWithText(&window, ui::I18n::tr("Review and apply"));
   QVERIFY(global && reviewAction && reviewAction->isEnabled());
   const bool targetFilter = !source.snapshot.next.filter.enabled;
-  QCOMPARE((global->viewModel().importFilterEnabled(targetFilter)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  const auto pendingText = ui::I18n::tr("%1 pending change(s)").arg(1);
+  QCOMPARE((global->viewModel().editor()->importFilterEnabled(targetFilter)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  const auto pendingText = ui::I18n::tr("%n pending change(s)", nullptr, 1);
   const auto pendingIsVisible = [&] {
     const auto labels = window.findChildren<QLabel*>();
     return std::ranges::any_of(labels, [&](const auto* label) { return label->isVisibleTo(&window) && label->text() == pendingText; });
@@ -1663,7 +1708,7 @@ void ApplicationConfigurationTests::reviewReadFailurePreservesTheDraftAndAllowsR
   QCOMPARE(global->viewModel().pendingFilterEnabled(), std::optional<bool>(targetFilter));
   QVERIFY(pendingIsVisible());
   QCOMPARE(store->writes, 0);
-  QVERIFY(test::writeRequests(*system).empty());
+  QVERIFY(test::writeRequests(*backend).empty());
 
   store->readFailure.clear();
   bool reviewShown = false;
@@ -1683,7 +1728,7 @@ void ApplicationConfigurationTests::reviewReadFailurePreservesTheDraftAndAllowsR
   QCOMPARE(global->viewModel().pendingFilterEnabled(), std::optional<bool>(targetFilter));
   QVERIFY(pendingIsVisible());
   QCOMPARE(store->writes, 0);
-  QVERIFY(test::writeRequests(*system).empty());
+  QVERIFY(test::writeRequests(*backend).empty());
 }
 
 void ApplicationConfigurationTests::applyPlanPreviewAndCopyUseTheSameProductionCommandMapping() {
@@ -1693,8 +1738,10 @@ void ApplicationConfigurationTests::applyPlanPreviewAndCopyUseTheSameProductionC
   snapshot.next.overlay.type = core::OverlayType::Disk;
   snapshot.next.overlay.maximumSizeMb = 8192;
   configuration.resetSnapshot(snapshot);
-  QCOMPARE((global.viewModel().importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((global.viewModel().editor()->importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
   auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  backend->clearTrace();
   QTemporaryDir exportDirectory;
   QVERIFY(exportDirectory.isValid());
   const QString exportPath = exportDirectory.filePath(QStringLiteral("commands.cmd"));
@@ -1705,8 +1752,9 @@ void ApplicationConfigurationTests::applyPlanPreviewAndCopyUseTheSameProductionC
   }
   uwf::simulation::FileDialogStub files;
   files.savedFile = exportPath;
-  ui::ApplyPlanDialog dialog(
-      uwf::composition::createViewModelFactory(backend, uwf::test::localDesktopPorts())->applyPlan(configuration.pendingChanges(), snapshot), files);
+  ui::ApplyPlanDialog dialog(uwf::composition::createViewModelFactory(system, uwf::test::localDesktopPorts())
+                                 ->applyPlan(uwf::app::planConfiguration(configuration.editSession().pendingChanges(), snapshot)),
+                             files);
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
   if (auto* disclosure = dialog.findChild<ui::Disclosure*>(QStringLiteral("changeCommandsDisclosure"))) disclosure->setOpen(true);
@@ -1758,7 +1806,7 @@ void ApplicationConfigurationTests::applyPlanPreviewAndCopyUseTheSameProductionC
   replayConfiguration.resetSnapshot(snapshot);
   QList<app::UwfmgrCommand> exportedCommands;
   for (const auto& command : app::parseUwfmgrText(exportedText.toStdString())) exportedCommands.append(command);
-  (void)replayConfiguration.importCommands(exportedCommands);
+  (void)replayConfiguration.editSession().importCommands(exportedCommands);
   QCOMPARE(replay.viewModel().pendingFilterEnabled(), std::optional<bool>(false));
   QVERIFY(replay.viewModel().pendingOverlay().empty());
   QVERIFY(exportedText.count(QChar('\n')) > 1);
@@ -1791,14 +1839,15 @@ void ApplicationConfigurationTests::applyPlanConfirmedWritePublishesReconciliati
   ui::GlobalStatusPanel global(configuration.global());
   const auto snapshot = uwf::simulation::application::editableSnapshot();
   configuration.resetSnapshot(snapshot);
-  QCOMPARE((global.viewModel().importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((global.viewModel().editor()->importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
 
   uwf::simulation::FakeUwfBackend::State state;
   state.current.filterEnabled = snapshot.current.filter.enabled;
   state.next.filterEnabled = snapshot.next.filter.enabled;
   auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(state);
-  auto actions = std::make_shared<app::ConfigurationExecutor>(app::uwfConfigurationRepository(backend));
-  auto model = std::make_shared<presentation::ApplyPlanViewModel>(configuration.pendingChanges(), snapshot, actions);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  auto actions = std::make_shared<app::ConfigurationExecutor>(app::uwfConfigurationRepository(system));
+  auto model = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(configuration.editSession().pendingChanges(), snapshot), actions);
   ui::ApplyPlanDialog dialog(model, uwf::test::localFileDialogs());
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
@@ -1815,8 +1864,7 @@ void ApplicationConfigurationTests::applyPlanConfirmedWritePublishesReconciliati
   QVERIFY(test::driveModalDialog(dialog, [&] { QTest::mouseClick(apply, Qt::LeftButton); }, [](QDialog& confirmation) { confirmation.accept(); }));
   QTRY_VERIFY(applyCompleted(dialog));
 
-  QCOMPARE(backend->trace().size(), std::size_t{1});
-  QCOMPARE(backend->trace().front().request, (compat::Request{compat::SetBoolean{compat::BooleanProperty::FilterEnabled, false}}));
+  QCOMPARE(test::writeRequests(*backend), (std::vector<compat::Request>{compat::SetBoolean{compat::BooleanProperty::FilterEnabled, false}}));
   QVERIFY(backend->snapshot().current.filterEnabled);
   QVERIFY(!backend->snapshot().next.filterEnabled);
   QCOMPARE(reconciliation.count(), 1);
@@ -1843,7 +1891,7 @@ void ApplicationConfigurationTests::applyPlanConfirmedWritePublishesReconciliati
 
   QTest::mouseClick(apply, Qt::LeftButton);
   QTRY_VERIFY(applyCompleted(dialog));
-  QCOMPARE(backend->trace().size(), std::size_t{1});
+  QCOMPARE(test::writeRequests(*backend).size(), std::size_t{1});
 }
 
 void ApplicationConfigurationTests::applyPlanConnectionFailureRemainsRetryableAndDoesNotRequestReconciliation() {
@@ -1851,17 +1899,19 @@ void ApplicationConfigurationTests::applyPlanConnectionFailureRemainsRetryableAn
   ui::GlobalStatusPanel global(configuration.global());
   const auto snapshot = uwf::simulation::application::editableSnapshot();
   configuration.resetSnapshot(snapshot);
-  QCOMPARE((global.viewModel().importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((global.viewModel().editor()->importFilterEnabled(false)).outcome, uwf::app::GlobalEditOutcome::Applied);
   uwf::simulation::FakeUwfBackend::State state;
   state.current.filterEnabled = snapshot.current.filter.enabled;
   state.next.filterEnabled = snapshot.next.filter.enabled;
   auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(state);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  backend->clearTrace();
   backend->inject({.request = compat::SetBoolean{compat::BooleanProperty::FilterEnabled, false},
                    .operation = {},
                    .kind = compat::ErrorKind::Unavailable,
                    .message = "transport unavailable"});
-  auto actions = std::make_shared<app::ConfigurationExecutor>(app::uwfConfigurationRepository(backend));
-  auto model = std::make_shared<presentation::ApplyPlanViewModel>(configuration.pendingChanges(), snapshot, actions);
+  auto actions = std::make_shared<app::ConfigurationExecutor>(app::uwfConfigurationRepository(system));
+  auto model = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(configuration.editSession().pendingChanges(), snapshot), actions);
   ui::ApplyPlanDialog dialog(model, uwf::test::localFileDialogs());
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
@@ -1879,7 +1929,7 @@ void ApplicationConfigurationTests::applyPlanConnectionFailureRemainsRetryableAn
                                           edit->toPlainText().contains(QStringLiteral("Failed to disable filter")));
   }
   QVERIFY(failureReported);
-  QCOMPARE(backend->trace().size(), std::size_t{1});
+  QCOMPARE(test::writeRequests(*backend).size(), std::size_t{1});
   QCOMPARE(backend->trace().front().response.effect, compat::Effect::None);
   QVERIFY(backend->snapshot().current.filterEnabled);
   QVERIFY(backend->snapshot().next.filterEnabled);
@@ -1888,7 +1938,7 @@ void ApplicationConfigurationTests::applyPlanConnectionFailureRemainsRetryableAn
   QTRY_VERIFY(applyCompleted(dialog));
   QTRY_COMPARE(reconciliation.count(), 1);
   QVERIFY(!apply->isEnabled());
-  QCOMPARE(backend->trace().size(), std::size_t{2});
+  QCOMPARE(test::writeRequests(*backend).size(), std::size_t{2});
   QVERIFY(!backend->snapshot().next.filterEnabled);
 }
 
@@ -1909,9 +1959,9 @@ void ApplicationConfigurationTests::applyPlanCloseRequestsRespectTheExecutionPha
     bool fail = false;
     int prepares = 0;
     int completions = 0;
-    ApplyOperation prepareApply(const core::PendingChanges& changes, const core::UwfSnapshot& snapshot) override {
+    ApplyOperation prepareApply(const app::ConfigurationPlan& plan) override {
       ++prepares;
-      return [gate = gate, fail = fail, operations = app::planConfiguration(changes, snapshot).operations()] {
+      return [gate = gate, fail = fail, operations = plan.operations()] {
         gate->wait({}, false);
         app::ConfigurationApplyResult result;
         for (const auto& operation : operations)
@@ -1932,7 +1982,7 @@ void ApplicationConfigurationTests::applyPlanCloseRequestsRespectTheExecutionPha
   actions->fail = phase == QStringLiteral("failed");
   core::PendingChanges changes;
   changes.setFilterEnabled = false;
-  auto model = std::make_shared<presentation::ApplyPlanViewModel>(changes, uwf::simulation::application::editableSnapshot(), actions);
+  auto model = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(changes, uwf::simulation::application::editableSnapshot()), actions);
   ui::ApplyPlanDialog dialog(model, uwf::test::localFileDialogs());
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
@@ -2092,22 +2142,21 @@ void ApplicationConfigurationTests::applyPlanOverlayWritesRespectProviderConstra
   presentation::ConfigurationViewModel configuration(uwf::windows::systemTotalRamMb());
   ui::GlobalStatusPanel global(configuration.global());
   configuration.resetSnapshot(configurationSnapshot(snapshot.current, snapshot.next));
-  global.viewModel().importOverlayType(target.type);
-  global.viewModel().importOverlayMaxMb(target.maximumSizeMb);
-  global.viewModel().importOverlayWarnMb(target.warningThresholdMb);
-  global.viewModel().importOverlayCritMb(target.criticalThresholdMb);
-  global.viewModel().finishImport();
+  global.viewModel().editor()->importOverlayType(target.type);
+  global.viewModel().editor()->importOverlayMaxMb(target.maximumSizeMb);
+  global.viewModel().editor()->importOverlayWarnMb(target.warningThresholdMb);
+  global.viewModel().editor()->importOverlayCritMb(target.criticalThresholdMb);
+  global.viewModel().editor()->finishImport();
 
   auto initial = baseline;
   if (scenario == QStringLiteral("threshold-fresh-state")) {
     initial.warningThresholdMb = 400;
     initial.criticalThresholdMb = 550;
   }
-  auto system = std::make_shared<ObservedOverlaySystem>();
-  system->backend = std::make_shared<uwf::simulation::FakeUwfBackend>(overlayState(initial));
+  auto system = std::make_shared<ObservedOverlaySystem>(overlayState(initial));
   system->outcome = outcome;
   auto actions = std::make_shared<app::ConfigurationExecutor>(app::uwfConfigurationRepository(system));
-  auto model = std::make_shared<presentation::ApplyPlanViewModel>(configuration.pendingChanges(), snapshot, actions);
+  auto model = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(configuration.editSession().pendingChanges(), snapshot), actions);
   ui::ApplyPlanDialog dialog(model, uwf::test::localFileDialogs());
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
@@ -2117,30 +2166,34 @@ void ApplicationConfigurationTests::applyPlanOverlayWritesRespectProviderConstra
   QVERIFY(test::driveModalDialog(dialog, [&] { QTest::mouseClick(apply, Qt::LeftButton); }, [](QDialog& confirmation) { confirmation.accept(); }));
   QTRY_VERIFY(applyCompleted(dialog));
   const bool succeeded = outcome == OverlayWriteOutcome::Confirmed;
-  const bool hasDependent = order.size() > 1;
+  const bool hasDependent = order.size() > 1 && !thresholds;
   std::vector<compat::Request> expected;
   for (const auto property : order) expected.emplace_back(overlayWrite(property, target));
-  if (!succeeded) expected.resize(1);
+  if (!succeeded && hasDependent) expected.resize(1);
   QVERIFY(system->writes == expected);
   QCOMPARE(system->reads, 0);
-  for (const auto& entry : system->backend->trace()) QVERIFY(compat::isWrite(entry.request));
   auto final = initial;
-  if (succeeded)
+  if (succeeded) {
     final = target;
-  else if (outcome == OverlayWriteOutcome::LostAcknowledgement)
-    updateOverlay(final, std::get<compat::SetNumber>(expected.front()));
+  } else {
+    if (outcome == OverlayWriteOutcome::LostAcknowledgement) updateOverlay(final, std::get<compat::SetNumber>(expected.front()));
+    if (!hasDependent && expected.size() > 1) {
+      for (std::size_t index = 1; index < expected.size(); ++index) updateOverlay(final, std::get<compat::SetNumber>(expected[index]));
+    }
+  }
   const auto actual = overlayConfiguration(system->backend->snapshot());
   QCOMPARE(actual.type, final.type);
   QCOMPARE(actual.maximumSizeMb, final.maximumSizeMb);
   QCOMPARE(actual.warningThresholdMb, final.warningThresholdMb);
   QCOMPARE(actual.criticalThresholdMb, final.criticalThresholdMb);
-  const bool rejected = outcome == OverlayWriteOutcome::Rejected;
-  QCOMPARE(reconciliation.count(), rejected ? 0 : 1);
-  QCOMPARE(apply->isEnabled(), rejected);
+  const bool anyConfirmed = succeeded || (!hasDependent && order.size() > 1);
+  const bool rejectedWithoutChange = outcome == OverlayWriteOutcome::Rejected && !anyConfirmed;
+  QCOMPARE(reconciliation.count(), rejectedWithoutChange ? 0 : 1);
+  QCOMPARE(apply->isEnabled(), rejectedWithoutChange);
   QCOMPARE(model->resultFailed(), !succeeded);
-  QCOMPARE(model->result().anyWriteConfirmed(), succeeded);
+  QCOMPARE(model->result().anyWriteConfirmed(), anyConfirmed);
   QCOMPARE(model->result().failedOperations(), succeeded ? 0 : 1);
-  QCOMPARE(model->result().dependencySkippedOperations(), succeeded ? 0 : static_cast<int>(order.size()) - 1);
+  QCOMPARE(model->result().dependencySkippedOperations(), (!succeeded && hasDependent) ? static_cast<int>(order.size()) - 1 : 0);
   QCOMPARE(model->result().notAttemptedOperations(), 0);
   QCOMPARE(model->result().batchFailures(), 0);
   if (!succeeded && hasDependent) {
@@ -2166,14 +2219,13 @@ void ApplicationConfigurationTests::applyPlanDependencyFailureIsLocalized() {
   presentation::ConfigurationViewModel configuration(uwf::windows::systemTotalRamMb());
   ui::GlobalStatusPanel global(configuration.global());
   configuration.resetSnapshot(configurationSnapshot(snapshot.current, snapshot.next));
-  global.viewModel().importOverlayType(core::OverlayType::Disk);
-  global.viewModel().importOverlayMaxMb(2048);
-  global.viewModel().finishImport();
-  auto system = std::make_shared<ObservedOverlaySystem>();
-  system->backend = std::make_shared<uwf::simulation::FakeUwfBackend>(overlayState(snapshot.next.overlay));
+  global.viewModel().editor()->importOverlayType(core::OverlayType::Disk);
+  global.viewModel().editor()->importOverlayMaxMb(2048);
+  global.viewModel().editor()->finishImport();
+  auto system = std::make_shared<ObservedOverlaySystem>(overlayState(snapshot.next.overlay));
   system->outcome = OverlayWriteOutcome::Rejected;
   auto actions = std::make_shared<app::ConfigurationExecutor>(app::uwfConfigurationRepository(system));
-  auto model = std::make_shared<presentation::ApplyPlanViewModel>(configuration.pendingChanges(), snapshot, actions);
+  auto model = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(configuration.editSession().pendingChanges(), snapshot), actions);
   ui::ApplyPlanDialog dialog(model, uwf::test::localFileDialogs());
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
@@ -2204,7 +2256,7 @@ void ApplicationConfigurationTests::applyPlanDependencyFailureIsLocalized() {
   QCOMPARE(model->result().notAttemptedOperations(), 0);
   QCOMPARE(model->result().batchFailures(), 0);
   QCOMPARE(system->backend->snapshot().next.maximumOverlaySize, std::uint32_t{512});
-  QCOMPARE(system->backend->snapshot().next.overlayType, static_cast<std::uint32_t>(compat::OverlayType::Ram));
+  QCOMPARE(system->backend->snapshot().next.overlayType, static_cast<std::uint32_t>(core::OverlayType::RAM));
   const auto message = ui::I18n::tr("Skipped because a prerequisite operation failed or could not be confirmed.");
   if (language != ui::I18n::Lang::En) QVERIFY(message != QStringLiteral("Skipped because a prerequisite operation failed or could not be confirmed."));
   bool translatedMessageObserved = false;
@@ -2238,7 +2290,7 @@ void ApplicationConfigurationTests::configurationVisualStates() {
       "C:", uwf::simulation::application::fixtureVolumeCName, "NTFS", "System", 512ULL << 30, 256ULL << 30, core::VolumeSupport::Supported};
   app::FileStagingDraft stagingDraft(storeOwner);
   presentation::ConfigurationViewModel configuration(uwf::windows::systemTotalRamMb(), [&stagingDraft] { return !stagingDraft.load().isEmpty(); });
-  const auto factory = composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts());
+  const auto factory = composition::createViewModelFactory(uwf::simulation::makeSimulatedUwf(), uwf::test::localDesktopPorts());
   const auto volume = configuration.addVolume(info, true);
   ui::VolumeTab disk(volume, files, factory->fileStaging(QStringLiteral("C:"), stagingDraft, &volume->fileConflicts()), factory);
   ui::GlobalStatusPanel global(configuration.global());
@@ -2288,7 +2340,7 @@ void ApplicationConfigurationTests::configurationVisualStates() {
 
   auto* add = filePage->commandWidget()->findChild<QPushButton*>(QStringLiteral("primaryBtn"));
   auto* remove = buttonWithText(filePage->commandWidget(), ui::I18n::tr("Remove selected"));
-  QVERIFY(add && add->findChild<QMenu*>() && remove);
+  QVERIFY(add && add->menu() && remove);
   files.openedFile = QStringLiteral("C:\\VisualNew.txt");
   files.openedFiles = {files.openedFile};
   bool addMenuInspected = false;
@@ -2297,14 +2349,13 @@ void ApplicationConfigurationTests::configurationVisualStates() {
     const auto closeMenu = qScopeGuard([menu] {
       if (menu) menu->close();
     });
-    QVERIFY(menu && !menu->actions().isEmpty());
+    QVERIFY(menu && menu->actions().size() == 2);
     QVERIFY(uwf::test::saveScreenshot(*menu, QStringLiteral("interaction-file-add-menu")));
     auto* action = menu->actions().constFirst();
     QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(action).center());
     addMenuInspected = true;
   });
-  QContextMenuEvent addContext(QContextMenuEvent::Mouse, add->rect().center(), add->mapToGlobal(add->rect().center()));
-  QApplication::sendEvent(add, &addContext);
+  QTest::mouseClick(add, Qt::LeftButton);
   QTRY_VERIFY(addMenuInspected);
   QCOMPARE(list->model()->rowCount(), 2);
   QVERIFY(disk.viewModel().files()->pendingAdded().contains(files.openedFile));

@@ -4,6 +4,7 @@
 
 #include <utility>
 
+#include "presentation/dialogs/ModalExecution.h"
 #include "presentation/viewmodels/files/FilePickerViewModel.h"
 #include "presentation/views/files/FilePickerDialog.h"
 
@@ -13,13 +14,19 @@ using dialogs::FileDialogProvider;
 using dialogs::FileDialogRequest;
 class FilePickerDialogProvider final : public FileDialogProvider {
   std::shared_ptr<const app::FileBrowser> m_browser;
-  QStringList pick(QWidget* parent, const FileDialogRequest& request, const presentation::FilePickerViewModel::Mode mode) {
+  [[nodiscard]] std::shared_ptr<presentation::FilePickerViewModel> prepareModel(const presentation::FilePickerViewModel::Mode mode,
+                                                                                const FileDialogRequest& request) const {
     auto model = std::make_shared<presentation::FilePickerViewModel>(mode, m_browser);
     model->setFilters(request.filter);
     model->setAllowedRoots(request.allowedRoots);
-    FilePickerDialog dialog(model, request.title, parent);
+    model->setAllowVolumeRoot(!request.disallowVolumeRoot);
+    return model;
+  }
+  QStringList pick(QWidget* parent, const FileDialogRequest& request, const presentation::FilePickerViewModel::Mode mode) {
+    auto model = prepareModel(mode, request);
+    OwnedModal<FilePickerDialog> dialog(model, request.title, resolveModalParent(parent));
     model->start(request.initialPath);
-    return dialog.exec() == QDialog::Accepted ? dialog.selectedPaths() : QStringList{};
+    return dialog->exec() == QDialog::Accepted && dialog ? dialog->selectedPaths() : QStringList{};
   }
 
  public:
@@ -37,12 +44,10 @@ class FilePickerDialogProvider final : public FileDialogProvider {
     return pick(parent, request, presentation::FilePickerViewModel::Mode::SaveFile).value(0);
   }
   QVector<app::FileBrowserEntry> openItems(QWidget* parent, const FileDialogRequest& request) override {
-    auto model = std::make_shared<presentation::FilePickerViewModel>(presentation::FilePickerViewModel::Mode::Mixed, m_browser);
-    model->setFilters(request.filter);
-    model->setAllowedRoots(request.allowedRoots);
-    FilePickerDialog dialog(model, request.title, parent);
+    auto model = prepareModel(presentation::FilePickerViewModel::Mode::Mixed, request);
+    OwnedModal<FilePickerDialog> dialog(model, request.title, resolveModalParent(parent));
     model->start(request.initialPath);
-    return dialog.exec() == QDialog::Accepted ? dialog.selectedItems() : QVector<app::FileBrowserEntry>{};
+    return dialog->exec() == QDialog::Accepted && dialog ? dialog->selectedItems() : QVector<app::FileBrowserEntry>{};
   }
 };
 }  // namespace

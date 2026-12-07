@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "foundation/logging/Log.h"
+#include "foundation/text/Utf8.h"
 #include "infrastructure/windows/errors/WindowsSystemError.h"
 #include "infrastructure/windows/resources/UniqueHandle.h"
 #include "infrastructure/windows/text/UnicodeConversion.h"
@@ -34,18 +35,18 @@ struct Attachment {
   std::array<UniqueHandle, standardStreams.size()> inherited;
 };
 Attachment& attachment() {
-  static Attachment state;
-  return state;
+  // Immortal singleton keeps duplicated inherited standard handles valid across process teardown.
+  static auto* state = new Attachment();
+  return *state;
 }
 struct CancellationState {
   std::mutex mutex;
   std::shared_ptr<std::stop_source> source;
 };
 CancellationState& cancellationState() {
-  // Initialize both synchronization and shared ownership before a handler can
-  // be registered, rather than during process-wide static initialization.
-  static CancellationState state;
-  return state;
+  // Immortal singleton prevents CtrlRoutine teardown use-after-free during process exit.
+  static auto* state = new CancellationState();
+  return *state;
 }
 BOOL WINAPI controlHandler(const DWORD event) {
   if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) return FALSE;
@@ -71,24 +72,25 @@ bool ConsoleSession::attach() noexcept {
       state.attached = true;
       return true;
     }
+    decltype(state.inherited) inherited;
     for (std::size_t index = 0; index < standardStreams.size(); ++index) {
       const auto handle = GetStdHandle(standardStreams[index]);
       if (!redirected(handle)) continue;
       HANDLE duplicate = nullptr;
       if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-        // Abort attachment if inherited redirection cannot be preserved.
         return false;
       }
-      state.inherited[index].reset(duplicate);
+      inherited[index].reset(duplicate);
     }
     state.attached = AttachConsole(ATTACH_PARENT_PROCESS) != FALSE;
+    if (!state.attached) return false;
     for (std::size_t index = 0; index < standardStreams.size(); ++index) {
-      if (!state.inherited[index].valid()) continue;
-      if (state.attached) {
-        if (!SetStdHandle(standardStreams[index], state.inherited[index].get()))
-          UWF_LOG_W("console") << "standard handle restoration failed: stream=" << standardStreams[index] << " error=" << GetLastError();
-      } else
-        state.inherited[index].reset();
+      if (!inherited[index].valid()) continue;
+      if (SetStdHandle(standardStreams[index], inherited[index].get())) {
+        state.inherited[index] = std::move(inherited[index]);
+      } else {
+        UWF_LOG_W("console") << "standard handle restoration failed: stream=" << standardStreams[index] << " error=" << GetLastError();
+      }
     }
     return state.attached;
   } catch (...) {
@@ -97,8 +99,7 @@ bool ConsoleSession::attach() noexcept {
 }
 bool hasConsoleContext() noexcept {
   for (const auto stream : standardStreams) {
-    const auto type = GetFileType(GetStdHandle(stream));
-    if (type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK) return true;
+    if (redirected(GetStdHandle(stream))) return true;
   }
   return ConsoleSession::attach();
 }
@@ -112,10 +113,9 @@ ConsoleSession::ConsoleSession() {
 }
 void writeConsoleText(const HANDLE handle, const std::string_view utf8) {
   if (!usable(handle)) throw WindowsSystemError(ERROR_INVALID_HANDLE, "write console stream");
-  // Validate redirected bytes too. Console chunks stay within the legacy API limit.
-  const auto text = utf8ToWide(utf8);
   DWORD mode = 0;
   if (GetConsoleMode(handle, &mode)) {
+    const auto text = utf8ToWide(utf8);
     constexpr std::size_t consoleChunk = 16384;
     std::size_t offset = 0;
     while (offset < text.size()) {
@@ -128,6 +128,7 @@ void writeConsoleText(const HANDLE handle, const std::string_view utf8) {
       offset += written;
     }
   } else {
+    if (!isValidUtf8(utf8)) throw WindowsSystemError(ERROR_NO_UNICODE_TRANSLATION, "validate redirected console UTF-8 stream");
     constexpr std::size_t byteChunk = 65536;
     std::size_t offset = 0;
     while (offset < utf8.size()) {
@@ -140,8 +141,14 @@ void writeConsoleText(const HANDLE handle, const std::string_view utf8) {
     }
   }
 }
-void ConsoleSession::writeOutput(const std::string_view utf8) const { writeConsoleText(m_output, utf8); }
-void ConsoleSession::writeError(const std::string_view utf8) const { writeConsoleText(m_error, utf8); }
+void ConsoleSession::writeOutput(const std::string_view utf8) const {
+  if (!usable(m_output) && usable(m_error)) return;
+  writeConsoleText(m_output, utf8);
+}
+void ConsoleSession::writeError(const std::string_view utf8) const {
+  if (!usable(m_error) && usable(m_output)) return;
+  writeConsoleText(m_error, utf8);
+}
 ConsoleCancellation::ConsoleCancellation() : m_stop(std::make_shared<std::stop_source>()) {
   auto& state = cancellationState();
   {

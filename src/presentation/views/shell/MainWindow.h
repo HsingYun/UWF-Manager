@@ -2,27 +2,28 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
+#include <QHash>
 #include <QMainWindow>
 #include <QPointer>
 #include <QVector>
+#include <functional>
 #include <memory>
 #include <optional>
 
-#include "application/uwf/contracts/UwfCapability.h"
+#include "application/commit/contracts/CommitPlan.h"
 
 namespace uwf::core {
 struct VolumeInfo;
 }
 
 namespace uwf::presentation {
+class CommitDispatcher;
 class MainWindowViewModel;
 class SystemInformationViewModel;
 class ViewModelFactory;
 }  // namespace uwf::presentation
 
-class QTabWidget;
 class QStackedWidget;
-class QLabel;
 class QAction;
 class QCloseEvent;
 class QEvent;
@@ -32,11 +33,12 @@ namespace dialogs {
 class FileDialogProvider;
 }
 
+class OverlayFilesDialog;
 class VolumeTab;
-class CommitDispatcher;
 class GlobalStatusPanel;
 class HoverHintController;
 class OverlayPresentationController;
+class TabView;
 class TrayController;
 class TransientLabel;
 class WindowChromeController;
@@ -48,15 +50,15 @@ class CommandBar;
 class SummaryLabel;
 class VerticalScrollArea;
 
-// Shared services retain ownership; fileDialogs is borrowed for the window's lifetime.
 struct MainWindowServices {
   std::shared_ptr<presentation::ViewModelFactory> viewModelFactory;
   std::shared_ptr<WindowWorkflowFactory> workflows;
-  dialogs::FileDialogProvider& fileDialogs;
+  bool taskbarHubSupported;
+  std::shared_ptr<dialogs::FileDialogProvider> fileDialogs;
+  std::function<void(const QString&)> revealFile;
 };
 
 struct MainWindowStartup {
-  app::UwfCapability uwfCapability;
   bool compatibilityMode = false;
   bool hubVisible = true;
 };
@@ -72,6 +74,7 @@ class MainWindow : public QMainWindow {
 
   void raiseToFront();
   void setVisible(bool visible) override;
+  [[nodiscard]] std::unique_ptr<OverlayFilesDialog> createOverlayFilesDialog(const core::VolumeInfo& volume);
 
  public slots:
   // Every user refresh entry confirms discarding the draft. Initialization and
@@ -84,8 +87,10 @@ class MainWindow : public QMainWindow {
   void showLogs();
   void showEnhancedMode();
   // Directory requests are traversed into individual file commits by the workflow.
-  void commitFilePath(const QString& path);
-  void commitFileDeletionPath(const QString& path);
+  void commitFilePath(const QString& path, const std::optional<uwf::app::FileCommitTarget>& fileTarget = {},
+                      const std::optional<uwf::app::CommitTargetKind>& expectedKind = {});
+  void commitFileDeletionPath(const QString& path, const std::optional<uwf::app::FileCommitTarget>& fileTarget = {},
+                              const std::optional<uwf::app::CommitTargetKind>& expectedKind = {});
   // nullopt selects the whole key; a present empty name selects its default value.
   void commitRegistryKey(const QString& key, const std::optional<QString>& valueName);
   void commitRegistryDeletionKey(const QString& key, const std::optional<QString>& valueName);
@@ -98,13 +103,14 @@ class MainWindow : public QMainWindow {
   bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override;
 
  private:
+  void openSystemInformation(QWidget* owner);
   void buildUi();
   void updateLayoutDensity();
-  // Only initialization and explicit state refresh rebuild editors.
-  void rebuildUi();
   void retranslateUi();
   // Renders only complete snapshots committed by the window model.
-  void applyCommittedState();
+  void applyCommittedState(bool volumePagesReplaced = true);
+  void showOverlayFiles(const QString& volumeIdentity);
+  void prepareInitialUi();
   void completeInitialShow();
   // Applies model admission, including the reconciliation requirement after attempted writes.
   void updateInteractionAvailability();
@@ -112,19 +118,20 @@ class MainWindow : public QMainWindow {
   void rebuildTabs();
   void updatePendingSummary();
   [[nodiscard]] std::size_t pendingChangeCount() const;
-  bool confirmDiscardPendingChanges();
-  bool confirmPendingChangesDiscard();
+  bool discardPendingChangesIfConfirmed();
+  bool promptDiscardPendingChanges();
   void showTransientHint(const QString& text, int msec) const;
   void updateStatusBaseline();
   void setStatusDetail(const QString& text);
 
   void refreshThemedUi();
+  void refreshEnhancedModeIcon();
   void requestExit();
   void requestSafeShutdown();
   void requestSafeRestart();
   void requestDirectRestart();
 
-  QTabWidget* m_tabs = nullptr;
+  TabView* m_tabs = nullptr;
   QStackedWidget* m_workspaceStack = nullptr;
   ContentState* m_workspaceState = nullptr;
   GlobalStatusPanel* m_global = nullptr;
@@ -144,9 +151,6 @@ class MainWindow : public QMainWindow {
   QAction* m_actShutdown = nullptr;
   QAction* m_actRestart = nullptr;
   QAction* m_actEnhancedMode = nullptr;
-  QAction* m_actAbout = nullptr;
-  QAction* m_actLog = nullptr;
-  QAction* m_actLang = nullptr;
   QAction* m_actTheme = nullptr;
 
   bool m_initialUiPrepared = false;
@@ -162,12 +166,14 @@ class MainWindow : public QMainWindow {
   std::shared_ptr<presentation::ViewModelFactory> m_viewModelFactory;
   std::shared_ptr<WindowWorkflowFactory> m_workflowFactory;
   std::shared_ptr<presentation::SystemInformationViewModel> m_systemInformation;
-  dialogs::FileDialogProvider& m_fileDialogs;
+  std::shared_ptr<dialogs::FileDialogProvider> m_fileDialogs;
+  std::function<void(const QString&)> m_revealFile;
 
   std::unique_ptr<presentation::MainWindowViewModel> m_viewModel;
   QVector<QPointer<VolumeTab>> m_volumeTabs;
 
-  std::unique_ptr<CommitDispatcher> m_commit;
+  std::shared_ptr<presentation::CommitDispatcher> m_commit;
+  QHash<QString, QPointer<OverlayFilesDialog>> m_overlayFiles;
 
   bool m_compatibilityMode = false;
 };

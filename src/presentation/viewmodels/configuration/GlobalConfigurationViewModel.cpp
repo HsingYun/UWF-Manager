@@ -8,10 +8,6 @@
 #include "presentation/viewmodels/overlay/OverlayUsagePresentation.h"
 
 namespace uwf::presentation {
-GlobalConfigurationViewModel::GlobalConfigurationViewModel(uint32_t ram, QObject* parent)
-    : GlobalConfigurationViewModel(std::make_shared<app::GlobalConfigurationEditor>(ram), parent) {}
-GlobalConfigurationViewModel::GlobalConfigurationViewModel(std::shared_ptr<app::GlobalConfigurationState> state, uint32_t ram, QObject* parent)
-    : GlobalConfigurationViewModel(std::make_shared<app::GlobalConfigurationEditor>(std::move(state), ram), parent) {}
 GlobalConfigurationViewModel::GlobalConfigurationViewModel(std::shared_ptr<app::GlobalConfigurationEditor> editor, QObject* parent)
     : QObject(parent), m_editor(std::move(editor)) {
   connect(m_editor.get(), &app::GlobalConfigurationEditor::availabilityChanged, this, &GlobalConfigurationViewModel::availabilityChanged);
@@ -19,12 +15,14 @@ GlobalConfigurationViewModel::GlobalConfigurationViewModel(std::shared_ptr<app::
   connect(m_editor.get(), &app::GlobalConfigurationEditor::stateChanged, this, &GlobalConfigurationViewModel::stateChanged);
   connect(m_editor.get(), &app::GlobalConfigurationEditor::pendingChanged, this, &GlobalConfigurationViewModel::pendingChanged);
 }
-void GlobalConfigurationViewModel::setCurrentSession(const core::SessionSnapshot& current, const core::OverlayRuntime& runtime) {
-  m_currentFilterEnabled = current.filter.enabled;
-  if (current.filter.enabled)
-    applyUsageState(app::OverlayUsageEnabled{runtime, current.overlay});
-  else
-    applyUsageState(app::OverlayUsageDisabled{});
+void GlobalConfigurationViewModel::setSessionContext(const core::UwfSnapshot& snapshot, const bool preservesOverlayData) {
+  m_currentFilterEnabled = snapshot.uwfAvailable && snapshot.current.filter.enabled;
+  m_preservesOverlayData = snapshot.uwfAvailable && preservesOverlayData;
+}
+void GlobalConfigurationViewModel::setCurrentSession(const core::UwfSnapshot& snapshot, const bool usageSampled, const std::optional<std::string>& usageError,
+                                                     const bool preservesOverlayData) {
+  setSessionContext(snapshot, preservesOverlayData);
+  applyUsageState(app::projectOverlayUsage(snapshot, m_usage, usageSampled, usageError));
 }
 void GlobalConfigurationViewModel::applyUsageState(const app::OverlayUsageState& state) {
   m_usage = state;
@@ -46,22 +44,32 @@ GlobalConfigurationViewModel::Usage GlobalConfigurationViewModel::usage() const 
     if (result.stale) result.warningText = result.freshnessText;
     return result;
   }
-  const QLocale numbers(QLocale::English, QLocale::UnitedStates);
+  const QLocale numbers;
   const auto total = core::overlayTotalMb(enabled->runtime);
   const auto used = enabled->runtime.currentConsumptionMb;
   result.currentMb = used;
   result.warningMb = enabled->config.warningThresholdMb;
   result.criticalMb = enabled->config.criticalThresholdMb;
   result.totalMb = total;
-  result.valueText = QStringLiteral("%1 / %2 MB").arg(numbers.toString(used), numbers.toString(static_cast<qulonglong>(total)));
-  result.percentageText = total ? QStringLiteral("%1%").arg(qRound(static_cast<double>(used) * 100 / static_cast<double>(total))) : QStringLiteral("—");
+  result.valueText = formatOverlayUsageValue(used, total);
+  result.percentageText = formatOverlayUsagePercent(used, total);
   result.severity = core::overlayUsageSeverity(used, result.warningMb, result.criticalMb);
   if (result.severity == core::OverlayUsageSeverity::Critical)
-    result.warningText = PresentationText::tr("Overlay critical threshold reached. Save changes and safely restart.");
+    result.warningText =
+        m_preservesOverlayData
+            ? PresentationText::tr(
+                  "Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.")
+            : PresentationText::tr("Overlay critical threshold reached. Save changes and safely restart.");
   else if (result.severity == core::OverlayUsageSeverity::Warning)
-    result.warningText = PresentationText::tr("Overlay warning threshold reached. Save changes and safely restart.");
-  result.warningLegend = PresentationText::tr("Warning %1 MB").arg(numbers.toString(result.warningMb));
-  result.criticalLegend = PresentationText::tr("Critical %1 MB").arg(numbers.toString(result.criticalMb));
+    result.warningText =
+        m_preservesOverlayData
+            ? PresentationText::tr(
+                  "Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.")
+            : PresentationText::tr("Overlay warning threshold reached. Save changes and safely restart.");
+  result.warningLegend =
+      result.warningMb == 0 ? PresentationText::tr("Warning Off") : PresentationText::tr("Warning %1 MB").arg(numbers.toString(result.warningMb));
+  result.criticalLegend =
+      result.criticalMb == 0 ? PresentationText::tr("Critical Off") : PresentationText::tr("Critical %1 MB").arg(numbers.toString(result.criticalMb));
   if (result.stale) {
     result.valueText.prepend(QStringLiteral("~ "));
     result.percentageText.prepend(QStringLiteral("~ "));

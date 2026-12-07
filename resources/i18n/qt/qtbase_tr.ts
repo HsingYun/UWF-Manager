@@ -48,6 +48,61 @@
         </message>
     </context>
     <context>
+        <name>QScrollBar</name>
+        <message>
+            <source>Scroll here</source>
+            <translation>Buraya Sar</translation>
+        </message>
+        <message>
+            <source>Left edge</source>
+            <translation>Sol Kenar</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>Üst</translation>
+        </message>
+        <message>
+            <source>Right edge</source>
+            <translation>Sağ Kenar</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>Alt</translation>
+        </message>
+        <message>
+            <source>Page left</source>
+            <translation>Sayfa Sola</translation>
+        </message>
+        <message>
+            <source>Page up</source>
+            <translation>Sayfa Yukarı</translation>
+        </message>
+        <message>
+            <source>Page right</source>
+            <translation>Sayfa Sağa</translation>
+        </message>
+        <message>
+            <source>Page down</source>
+            <translation>Sayfa Aşağı</translation>
+        </message>
+        <message>
+            <source>Scroll left</source>
+            <translation>Sola Sar</translation>
+        </message>
+        <message>
+            <source>Scroll up</source>
+            <translation>Yukarı Sar</translation>
+        </message>
+        <message>
+            <source>Scroll right</source>
+            <translation>Sağa Sar</translation>
+        </message>
+        <message>
+            <source>Scroll down</source>
+            <translation>Aşağı Sar</translation>
+        </message>
+    </context>
+    <context>
         <name>QUnicodeControlCharacterMenu</name>
         <message>
             <source>LRM Left-to-right mark</source>

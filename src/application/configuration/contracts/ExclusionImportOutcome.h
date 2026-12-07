@@ -11,7 +11,8 @@ enum class ExclusionImportOutcome {
   RejectedForbidden,      // UWF forbids this exclusion.
   RejectedConflict,       // The path intersects staged files on this volume.
   RejectedMissingVolume,  // No Next registration or planned Protect creation.
-  RejectedRequired,       // Staging still requires this registry exclusion.
-  RejectedReadOnly,       // The current editing admission does not allow changes.
+  RejectedRequired,         // Staging still requires this registry exclusion.
+  RejectedReadOnly,         // The current editing admission does not allow changes.
+  RejectedUnknownBaseline,  // The volume's Next configuration baseline could not be confirmed.
 };
 }  // namespace uwf::app

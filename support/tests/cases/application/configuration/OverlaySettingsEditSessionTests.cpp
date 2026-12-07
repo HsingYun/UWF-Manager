@@ -22,20 +22,23 @@ struct Fixture {
     snapshot.uwfAvailable = snapshot.elevated = true;
     snapshot.current.overlay.type = snapshot.next.overlay.type = core::OverlayType::Disk;
     snapshot.current.overlay.maximumSizeMb = snapshot.next.overlay.maximumSizeMb = 2048;
-    baseline.current.filterEnabled.value = false;
-    policy->reset(baseline, snapshot, false);
-    observed.filterEnabled = observed.hormEnabled = observed.overlayCommit = false;
-    observed.currentOverlayType = observed.nextOverlayType = 1;
-    observed.currentFlags = observed.nextFlags = app::OverlayFlags{3};
-    observed.maximumOverlaySize = 2048;
-    observed.volumesReadable = true;
-    observed.swapCapability.support = app::OverlayMaintenanceSupport::Supported;
-    observed.volumes = {{storageVolume(), QStringLiteral("D:"), QStringLiteral("Storage"), std::uint64_t{8} * 1024 * 1024 * 1024, true, {}, {}}};
-    observed.allVolumesProtected = true;
+    baseline.current.filterEnabled.setValue(false);
+    policy->reset(baseline, snapshot);
+    observed.runtime.fullCommit = false;
+    observed.runtime.hormEnabled = false;
+    observed.policy.current.filterEnabled.setValue(false);
+    observed.policy.next.overlayType.setValue(1);
+    observed.policy.current.overlayType.setValue(1);
+    observed.policy.next.flags.setValue(app::OverlayFlags{3});
+    observed.policy.current.flags.setValue(app::OverlayFlags{3});
+    observed.storage.maximumOverlaySize = 2048;
+    observed.capabilities.swap.support = app::OverlayMaintenanceSupport::Supported;
+    observed.storage.volumes = std::vector<app::OverlaySwapVolume>{{storageVolume(), QStringLiteral("D:"), QStringLiteral("Storage"), std::uint64_t{8} * 1024 * 1024 * 1024, true, {}, {}}};
+    observed.horm.allVolumesProtected = true;
     maintenance->setInteractionContext(true, false);
     refresh();
   }
-  void refresh() { maintenance->finishObservation(*maintenance->beginObservation(), observed); }
+  void refresh() { maintenance->applySnapshot(observed); }
 };
 class OverlaySettingsEditSessionTests final : public QObject {
   Q_OBJECT
@@ -127,9 +130,9 @@ class OverlaySettingsEditSessionTests final : public QObject {
     if (restriction == 0) {
       QVERIFY(f.maintenance->stageAllVolumesProtection(false));
     } else if (restriction == 1) {
-      f.policy->reset(f.baseline, f.snapshot, false);
+      f.policy->reset(f.baseline, f.snapshot);
     } else {
-      f.observed.hormEnabled = true;
+      f.observed.runtime.hormEnabled = true;
       f.refresh();
     }
     const auto policy = f.policy->pendingChanges();
@@ -253,7 +256,8 @@ class OverlaySettingsEditSessionTests final : public QObject {
       ++publications;
       QCOMPARE(f.policy->pendingChanges().persistent, std::optional{true});
       QCOMPARE(f.maintenance->draft().storageVolume, std::optional{Fixture::storageVolume()});
-      const auto plan = app::planApplicationConfiguration({{}, f.policy->pendingChanges(), f.maintenance->draft()}, f.snapshot, f.baseline, {}, f.observed);
+      const auto plan =
+          app::planApplicationConfiguration({{{}, f.policy->pendingChanges(), f.maintenance->draft()}, f.snapshot, f.baseline, {}, f.observed});
       const auto target = app::configurationOverlayTarget(plan);
       QCOMPARE(target.overlay.type, core::OverlayType::Disk);
       QVERIFY(target.flags.has_value());
@@ -270,11 +274,11 @@ class OverlaySettingsEditSessionTests final : public QObject {
   void localStorageChangesRamToDiskBeforeFieldAdmission() {
     Fixture f;
     f.snapshot.next.overlay.type = core::OverlayType::RAM;
-    f.baseline.next.overlayType.value = 0;
-    f.baseline.next.flags.value = app::OverlayFlags{0};
-    f.policy->reset(f.baseline, f.snapshot, false);
-    f.observed.nextOverlayType = 0;
-    f.observed.nextFlags = app::OverlayFlags{0};
+    f.baseline.next.overlayType.setValue(0);
+    f.baseline.next.flags.setValue(app::OverlayFlags{0});
+    f.policy->reset(f.baseline, f.snapshot);
+    f.observed.policy.next.overlayType.setValue(0);
+    f.observed.policy.next.flags.setValue(app::OverlayFlags{0});
     f.refresh();
     Session session(f.policy, f.maintenance);
     QCOMPARE(f.policy->targetType(session.policyEdit()), core::OverlayType::RAM);
@@ -329,7 +333,8 @@ class OverlaySettingsEditSessionTests final : public QObject {
     QVERIFY(session.commit());
     QCOMPARE(f.policy->pendingChanges().persistent, std::optional{true});
     QCOMPARE(f.maintenance->draft().storageVolume, std::optional{Fixture::storageVolume()});
-    const auto plan = app::planApplicationConfiguration({{}, f.policy->pendingChanges(), f.maintenance->draft()}, f.snapshot, f.baseline, {}, f.observed);
+    const auto plan =
+        app::planApplicationConfiguration({{{}, f.policy->pendingChanges(), f.maintenance->draft()}, f.snapshot, f.baseline, {}, f.observed});
     const auto target = app::configurationOverlayTarget(plan);
     QVERIFY(target.flags.has_value());
     QVERIFY(target.flags->persistent());

@@ -8,6 +8,7 @@
 namespace uwf::ui {
 
 void setComboValue(QComboBox* combo, const QVariant& value) {
+  if (!combo) return;
   for (int i = 0; i < combo->count(); ++i) {
     if (combo->itemData(i) == value) {
       combo->setCurrentIndex(i);

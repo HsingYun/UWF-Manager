@@ -16,6 +16,7 @@
 #include "application/paths/PathPolicy.h"
 #include "infrastructure/windows/errors/WindowsSystemError.h"
 #include "infrastructure/windows/filesystem/WindowsFileSystem.h"
+#include "infrastructure/windows/filesystem/paths/VolumePaths.h"
 
 namespace uwf::windows {
 namespace {
@@ -36,7 +37,10 @@ class LocalFileBrowser final : public app::FileBrowser {
   QVector<app::FileBrowserEntry> list(const QString& path, const std::stop_token stop) const override {
     QVector<app::FileBrowserEntry> result;
     try {
-      winfs::enumerate(absolutePath(path), stop, [&](const auto& child, const auto& observed) { result.append(entry(child, observed)); });
+      winfs::enumerate(
+          absolutePath(path), stop, [&](const auto& child, const auto& observed) { result.append(entry(child, observed)); }, winfs::SymbolicLinkPolicy::Follow);
+    } catch (const std::invalid_argument&) {
+      throw app::FileBrowserError(app::FileBrowserErrorCode::MissingDirectory);
     } catch (const WindowsSystemError& error) {
       if (error.code().value() == ERROR_FILE_NOT_FOUND || error.code().value() == ERROR_PATH_NOT_FOUND || error.code().value() == ERROR_DIRECTORY)
         throw app::FileBrowserError(app::FileBrowserErrorCode::MissingDirectory);
@@ -61,18 +65,22 @@ class LocalFileBrowser final : public app::FileBrowser {
       const auto path = QStandardPaths::writableLocation(location);
       if (!path.isEmpty()) result.append({QStandardPaths::displayName(location), path, false, false, kind});
     }
-    const auto systemDrive = qEnvironmentVariable("SystemDrive");
+    const auto systemDrive = QString::fromStdString(drive::systemLetter());
     for (auto storages = QStorageInfo::mountedVolumes(); const auto& storage : std::as_const(storages)) {
       if (!storage.isValid() || !storage.isReady()) continue;
       const QString root = QDir::toNativeSeparators(storage.rootPath());
       const QString name = storage.name().isEmpty() ? root : storage.name() + QStringLiteral(" (") + root + u')';
-      result.append({name, storage.rootPath(), true, root.startsWith(systemDrive, Qt::CaseInsensitive)});
+      const bool isSystemDrive =
+          !systemDrive.isEmpty() && (root.compare(systemDrive, Qt::CaseInsensitive) == 0 || root.compare(systemDrive + u'\\', Qt::CaseInsensitive) == 0);
+      result.append({name, storage.rootPath(), true, isSystemDrive});
     }
     return result;
   }
   void createDirectory(const QString& path) const override {
     try {
       winfs::createDirectory(std::filesystem::path(path.toStdWString()));
+    } catch (const std::invalid_argument&) {
+      throw app::FileBrowserError(app::FileBrowserErrorCode::CreateDirectoryFailed);
     } catch (const WindowsSystemError& error) {
       throw app::FileBrowserError(error.code().value() == ERROR_ALREADY_EXISTS || error.code().value() == ERROR_FILE_EXISTS
                                       ? app::FileBrowserErrorCode::AlreadyExists
@@ -82,6 +90,8 @@ class LocalFileBrowser final : public app::FileBrowser {
   void renameEntry(const QString& path, const QString& destination) const override {
     try {
       winfs::rename(std::filesystem::path(path.toStdWString()), std::filesystem::path(destination.toStdWString()));
+    } catch (const std::invalid_argument&) {
+      throw app::FileBrowserError(app::FileBrowserErrorCode::RenameFailed);
     } catch (const WindowsSystemError& error) {
       throw app::FileBrowserError(error.code().value() == ERROR_ALREADY_EXISTS || error.code().value() == ERROR_FILE_EXISTS
                                       ? app::FileBrowserErrorCode::AlreadyExists

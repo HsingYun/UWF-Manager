@@ -2,7 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
-// Thread-safe in-memory logging; no file or standard-stream output.
+// Thread-safe in-memory logging with optional process-level sink hook.
 // Oldest lines are evicted when the byte budget is exceeded.
 
 #include <cstddef>
@@ -15,6 +15,12 @@
 
 namespace uwf {
 
+using LogSink = void (*)(std::string_view line) noexcept;
+
+// Install or clear a secondary line sink (for example headless service file logging).
+// The sink is invoked outside the in-memory ring mutex and must never re-enter logging.
+void setLogSink(LogSink sink) noexcept;
+
 void logLine(char level, std::string_view category, std::string_view message);
 
 // Return a thread-safe snapshot in chronological order.
@@ -25,44 +31,52 @@ std::vector<std::string> recentLogLines(std::size_t maxLines, std::size_t maxByt
 void clearLogLines();
 
 // Emit one line on destruction; allocation and formatting failures are contained.
-struct LogStream {
-  char level;
-  std::optional<std::string> category;
-  std::optional<std::ostringstream> oss;
-
-  LogStream(char lv, std::string_view cat) noexcept : level(lv) {
+class LogStream {
+ public:
+  LogStream(char lv, std::string_view cat) noexcept : m_level(lv) {
     try {
-      category.emplace(cat);
-      oss.emplace();
+      m_category.emplace(cat);
+      m_oss.emplace();
     } catch (...) {
       // Logging failure must not interrupt the caller.
-      category.reset();
-      oss.reset();
+      m_category.reset();
+      m_oss.reset();
     }
   }
+  LogStream(const LogStream&) = delete;
+  LogStream& operator=(const LogStream&) = delete;
+  LogStream(LogStream&&) = delete;
+  LogStream& operator=(LogStream&&) = delete;
   ~LogStream() noexcept {
     try {
-      if (category && oss) logLine(level, *category, oss->str());
+      if (m_category && m_oss) logLine(m_level, *m_category, m_oss->str());
     } catch (...) {
       // Destruction must remain safe during exception unwinding.
     }
   }
 
+  void discard() noexcept { m_oss.reset(); }
+
   template <typename T>
   LogStream& operator<<(const T& v) noexcept {
-    if (!oss) return *this;
+    if (!m_oss) return *this;
     try {
       if constexpr (std::is_same_v<T, bool>) {
-        *oss << (v ? "true" : "false");
+        *m_oss << (v ? "true" : "false");
       } else {
-        *oss << v;
+        *m_oss << v;
       }
     } catch (...) {
       // Discard the incomplete line rather than publish misleading partial text.
-      oss.reset();
+      m_oss.reset();
     }
     return *this;
   }
+
+ private:
+  char m_level;
+  std::optional<std::string> m_category;
+  std::optional<std::ostringstream> m_oss;
 };
 
 // Preserve diagnostic text on one physical line with quoted field boundaries.

@@ -22,10 +22,11 @@ class UiComponentLinkTests final : public QObject {
   Q_OBJECT
  private slots:
   void injectedViewsLinkAndRunWithoutBootstrap() {
-    auto exclusions = std::make_shared<uwf::presentation::ExclusionListViewModel>(uwf::presentation::ExclusionListViewModel::Kind::File);
+    auto exclusions = std::make_shared<uwf::presentation::ExclusionListViewModel>(
+        std::make_shared<uwf::app::ExclusionEditor>(uwf::app::ExclusionEditor::Kind::File));
     uwf::simulation::FileDialogStub files;
     uwf::ui::ExclusionListWidget view(exclusions, files);
-    exclusions->setBaseline({QStringLiteral("C:\\Data")}, {QStringLiteral("C:\\Data")});
+    exclusions->editor()->setBaseline({QStringLiteral("C:\\Data")}, {QStringLiteral("C:\\Data")});
     const auto* list = view.findChild<QListView*>();
     QVERIFY(list);
     QCOMPARE(list->model()->rowCount(), 1);

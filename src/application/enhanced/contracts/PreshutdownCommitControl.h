@@ -18,5 +18,8 @@ struct PreshutdownCommitControl {
   std::function<PreshutdownControlResult()> markHandled;
   std::function<PreshutdownControlResult()> markRequired;
 };
+// Resolve the current enhanced-mode session on its owning thread. The returned
+// commands own their transport and may be executed together on a worker.
+using PreshutdownControlSource = std::function<PreshutdownCommitControl()>;
 
 }  // namespace uwf::app

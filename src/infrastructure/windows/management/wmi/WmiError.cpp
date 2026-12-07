@@ -19,6 +19,7 @@ struct Entry {
 // clang-format off
 constexpr std::array kTable = {
     Entry{WmiErrorCode::None,                       "S_OK",                                 "Success."},
+    Entry{WmiErrorCode::RpcServerFault,             "RPC_E_SERVERFAULT",                    "The server threw an exception."},
     Entry{WmiErrorCode::Failed,                     "WBEM_E_FAILED",                        "Call failed."},
     Entry{WmiErrorCode::NotFound,                   "WBEM_E_NOT_FOUND",                     "Object cannot be found."},
     Entry{WmiErrorCode::AccessDenied,               "WBEM_E_ACCESS_DENIED",                 "Current user does not have permission to perform the action."},

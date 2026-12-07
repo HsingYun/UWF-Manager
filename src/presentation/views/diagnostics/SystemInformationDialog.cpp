@@ -6,15 +6,15 @@
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QPushButton>
-#include <QTextDocument>
 #include <QVBoxLayout>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/clipboard/ClipboardText.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
+#include "presentation/controls/feedback/ContentState.h"
 #include "presentation/controls/feedback/Notice.h"
 #include "presentation/controls/inputs/CodeEditor.h"
 #include "presentation/controls/layout/AlignedGraphic.h"
@@ -22,25 +22,48 @@
 #include "presentation/controls/navigation/TabView.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogLayout.h"
+#include "presentation/viewmodels/diagnostics/SystemInformationViewModel.h"
 
 namespace uwf::ui {
 
-SystemInformationDialog::SystemInformationDialog(presentation::DiagnosticReportViewModel model, QWidget* parent) : InformationDialog(parent) {
+SystemInformationDialog::SystemInformationDialog(Source source, QWidget* parent) : InformationDialog(parent) {
   setObjectName(QStringLiteral("systemInformationDialog"));
   setWindowTitle(I18n::tr("System information"));
   setDescription(I18n::tr("A diagnostic snapshot of the system, privileges, and UWF."));
-  auto* frame = new DialogLayout(this, DialogContent::Scrollable, QSize(1096, 754), QSize(720, 500));
+  m_frame = new DialogLayout(this, DialogContent::Scrollable, QSize(1096, 754), QSize(720, 500));
+  if (const auto* ready = std::get_if<presentation::DiagnosticReportViewModel>(&source)) {
+    display(*ready);
+    return;
+  }
+  auto& live = std::get<LiveRequest>(source);
+  auto* loading = new ContentState(this, ContentState::ScrollMode::HostManaged);
+  loading->setText(I18n::tr("Reading state…"), {});
+  loading->setLoading(true);
+  m_frame->body()->addWidget(loading, 1);
+  connect(
+      &live.system, &presentation::SystemInformationViewModel::diagnosticDocumentReady, this,
+      [this, loading](const auto& model) {
+        delete loading;
+        display(model);
+      },
+      Qt::SingleShotConnection);
+  connect(this, &QDialog::finished, &live.system, &presentation::SystemInformationViewModel::cancelDiagnosticDocument);
+  live.system.loadDiagnosticDocument(std::move(live.context));
+}
+
+void SystemInformationDialog::display(const presentation::DiagnosticReportViewModel& model) {
   auto* tabs = new TabView(this);
-  tabs->setMeasureCurrentPage(true);
+  tabs->setPageHeightMode(TabView::PageHeightMode::CurrentPage);
   tabs->setObjectName(QStringLiteral("systemInformationTabs"));
   const auto privacyNote = [](QWidget* parent) {
     auto* host = new QWidget(parent);
     auto* row = new QHBoxLayout(host);
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(9);
-    auto* icon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/info.svg")), 17, design::Color::Muted, host);
+    auto* icon = new IconView(QIcon(QStringLiteral(":/icons/info.svg")), 17, design::Color::Muted, host);
     auto* text = new TextLabel(I18n::tr("This report may contain account names, device identifiers, and file paths. Review it before sharing."),
                                TextStyle::Caption, host);
     text->setWordWrap(true);
@@ -72,7 +95,7 @@ SystemInformationDialog::SystemInformationDialog(presentation::DiagnosticReportV
     content->setSpacing(14);
     auto* heading = new QHBoxLayout();
     heading->setSpacing(9);
-    heading->addWidget(new IconView(ThemeManager::instance().icon(section.icon), 17, design::Color::Muted, card));
+    heading->addWidget(new IconView(QIcon(section.icon), 17, design::Color::Muted, card));
     heading->addWidget(new TextLabel(section.title, TextStyle::Section, card), 1);
     content->addLayout(heading);
     auto* fields = new QGridLayout();
@@ -119,7 +142,7 @@ SystemInformationDialog::SystemInformationDialog(presentation::DiagnosticReportV
   auto* editor = new CodeEditor(surface);
   editor->setLayoutDirection(Qt::LeftToRight);
   editor->setObjectName(QStringLiteral("systemInformationReport"));
-  editor->setProperty("accessibleName", I18n::tr("Raw report"));
+  setAccessibleLabel(editor, I18n::tr("Raw report"));
   editor->setReadOnly(true);
   editor->setLineNumbersVisible(false);
   editor->setLineHeight(23.4);
@@ -137,21 +160,21 @@ SystemInformationDialog::SystemInformationDialog(presentation::DiagnosticReportV
     tabs->setTabEnabled(0, false);
     tabs->setCurrentIndex(1);
   }
-  frame->body()->addWidget(tabs, 1);
+  m_frame->body()->addWidget(tabs, 1);
   auto* leading = new QDialogButtonBox(this);
   auto* copy = leading->addButton(I18n::tr("Copy full report"), QDialogButtonBox::ActionRole);
-  copy->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/copy.svg")));
+  copy->setIcon(QIcon(QStringLiteral(":/icons/copy.svg")));
   copy->setObjectName(QStringLiteral("systemInformationCopyButton"));
   connect(copy, &QPushButton::clicked, this, [text = model.report()] { static_cast<void>(writeClipboardText(text)); });
   auto* readOnly = new QWidget(this);
   auto* readOnlyLayout = new QHBoxLayout(readOnly);
   readOnlyLayout->setContentsMargins(0, 0, 0, 0);
   readOnlyLayout->setSpacing(8);
-  readOnlyLayout->addWidget(new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/lock.svg")), 16, design::Color::Muted, readOnly));
+  readOnlyLayout->addWidget(new IconView(QIcon(QStringLiteral(":/icons/lock.svg")), 16, design::Color::Muted, readOnly));
   auto* readOnlyText = new TextLabel(I18n::tr("Read only"), TextStyle::Caption, readOnly);
   readOnlyText->setColorRole(design::Color::Muted);
   readOnlyLayout->addWidget(readOnlyText);
-  frame->setActions(nullptr, leading, readOnly);
+  m_frame->setActions(nullptr, leading, readOnly);
 }
 }  // namespace uwf::ui
 #include "moc_SystemInformationDialog.cpp"

@@ -96,16 +96,18 @@ class ConsoleRendererTests final : public QObject {
     result.title = "Overlay configuration";
     result.sections = {{"Current session", {{"Reset on next boot", "N/A (persistent overlay is disabled)"}}, {}}};
     if (partialFailure) {
-      result.failure = uwf::compat::Failure{uwf::compat::ErrorKind::AccessDenied, uwf::compat::Effect::None, "Access denied", {}};
-      result.sections.front().fields.push_back({"Overlay options", {}, result.failure});
-      result.successfulReads = 1;
-      result.failedReads = 1;
-      result.exitCode = uwf::app::consoleFailureExitCode(result.failure->kind);
+      const auto failure = uwf::compat::Failure{uwf::compat::ErrorKind::AccessDenied, uwf::compat::Effect::None, "Access denied", {}};
+      result.failure = uwf::app::ConsoleFailureSummary{failure};
+      result.sections.front().fields.push_back({"Overlay options", {}, failure});
+      result.reads.succeeded = 1;
+      result.reads.failed = 1;
+      result.exitCode = uwf::app::consoleFailureExitCode(failure.kind);
       result.warnings = {"Some configuration fields could not be read"};
     }
     std::string output, error;
     const auto code =
-        uwf::console::publishConsoleResult(result, [&](const std::string_view text) { output = text; }, [&](const std::string_view text) { error = text; });
+        uwf::console::writeConsoleStreams(uwf::console::renderConsoleResult(result), [&](const std::string_view text) { output = text; },
+                                          [&](const std::string_view text) { error = text; });
     QCOMPARE(code, partialFailure ? 5 : 0);
     QVERIFY(has(output, "N/A (persistent overlay is disabled)"));
     QCOMPARE(has(output, "Error: Access denied"), partialFailure);
@@ -137,21 +139,21 @@ class ConsoleRendererTests final : public QObject {
     QFETCH(int, scenario);
     uwf::app::ConsoleCommandResult result;
     result.effect = static_cast<uwf::compat::Effect>(effect);
-    result.failure = privateFailure(result.effect);
-    result.failures.push_back({"GetFilterEnabled", *result.failure});
-    result.attempts.push_back({"private-backend", {uwf::compat::Support::Unknown, "private-detail"}, result.failure});
+    const auto failure = privateFailure(result.effect);
+    result.failure = uwf::app::ConsoleFailureSummary{failure, {{"GetFilterEnabled", failure}}, {}};
+    result.attempts.push_back({"private-backend", {uwf::compat::Support::Unknown, "private-detail"}, failure});
     if (scenario != 0) {
       result.title = "Configuration";
-      result.sections = {{"Current session", {{"UWF filter", "false", result.failure}}, {}}};
+      result.sections = {{"Current session", {{"UWF filter", "false", failure}}, {}}};
     }
     if (scenario == 2 || scenario == 3) {
-      result.failedReads = 3;
-      result.successfulReads = scenario == 2 ? 2U : 0U;
+      result.reads.failed = 3;
+      result.reads.succeeded = scenario == 2 ? 2U : 0U;
     }
-    if (scenario == 0) result.interrupted = true;
+    if (scenario == 0) result.reads.interrupted = true;
     if (scenario == 4) {
-      result.successfulReads = 2;
-      result.interrupted = true;
+      result.reads.succeeded = 2;
+      result.reads.interrupted = true;
     }
     if (scenario == 4) result.sections.front().fields = {{"UWF filter", "Enabled"}};
     const auto text = uwf::console::renderConsoleResult(result);
@@ -170,7 +172,7 @@ class ConsoleRendererTests final : public QObject {
       QVERIFY(text.output.starts_with("Configuration\nStatus: " + std::string(status) + " (3 failed observations)\n\nCurrent session\n"));
     } else if (scenario == 4) {
       QVERIFY(text.output.starts_with("Configuration\nStatus: Partially read (interrupted)\n\nCurrent session\n"));
-      QCOMPARE(result.failedReads, std::size_t{0});
+      QCOMPARE(result.reads.failed, std::size_t{0});
     } else {
       QVERIFY(!has(text.output, "Status:"));
     }
@@ -183,32 +185,33 @@ class ConsoleRendererTests final : public QObject {
       QVERIFY(has(text.output, "UWF filter : Enabled"));
       QVERIFY(!has(text.output, "failed observations"));
     }
-    QCOMPARE(result.failure->message, "private-provider-message");
-    QCOMPARE(result.failure->diagnostics.size(), std::size_t{3});
-    QCOMPARE(result.failure->diagnostics.front().backend, "private-backend");
-    QCOMPARE(result.failure->diagnostics.front().operation, "UwfCfgPrivateExport");
-    QCOMPARE(result.failure->diagnostics.front().detail, "SELECT * FROM PrivateClass");
-    QCOMPARE(result.failure->diagnostics[1].code, std::int64_t{0x80070005});
-    QCOMPARE(result.failure->diagnostics[1].detail, "<PrivateXml>private-detail</PrivateXml>");
+    QCOMPARE(result.failure->primary.message, "private-provider-message");
+    QCOMPARE(result.failure->primary.diagnostics.size(), std::size_t{3});
+    QCOMPARE(result.failure->primary.diagnostics.front().backend, "private-backend");
+    QCOMPARE(result.failure->primary.diagnostics.front().operation, "UwfCfgPrivateExport");
+    QCOMPARE(result.failure->primary.diagnostics.front().detail, "SELECT * FROM PrivateClass");
+    QCOMPARE(result.failure->primary.diagnostics[1].code, std::int64_t{0x80070005});
+    QCOMPARE(result.failure->primary.diagnostics[1].detail, "<PrivateXml>private-detail</PrivateXml>");
     QCOMPARE(result.attempts.front().failure->message, "private-provider-message");
     QCOMPARE(result.attempts.front().capability.reason, "private-detail");
-    QCOMPARE(result.failures.front().operation, "GetFilterEnabled");
-    QCOMPARE(result.failures.front().failure.diagnostics.front().detail, "SELECT * FROM PrivateClass");
+    QCOMPARE(result.failure->details.front().operation, "GetFilterEnabled");
+    QCOMPARE(result.failure->details.front().failure.diagnostics.front().detail, "SELECT * FROM PrivateClass");
   }
   void completedTargetAbsenceDoesNotBecomeAnInterruptedRead() {
     uwf::app::ConsoleCommandResult result;
     result.title = "Volume configuration";
     result.sections = {{"Current session", {{"Status", "Not configured"}}, {}}, {"Next session", {{"Status", "Not configured"}}, {}}};
-    result.successfulReads = 2;
-    result.failure = uwf::compat::Failure{uwf::compat::ErrorKind::NotFound, uwf::compat::Effect::None, "private-provider-message", {}};
+    result.reads.succeeded = 2;
+    result.failure = uwf::app::ConsoleFailureSummary{
+        uwf::compat::Failure{uwf::compat::ErrorKind::NotFound, uwf::compat::Effect::None, "private-provider-message", {}}};
     result.exitCode = 1168;
     const auto text = uwf::console::renderConsoleResult(result);
     QCOMPARE(text.output, "Volume configuration\n\nCurrent session\n  Status : Not configured\n\nNext session\n  Status : Not configured\n");
     QCOMPARE(text.error, "Error: Target not found\nEffect: None\n");
     QVERIFY(!has(text.output, "Partially read"));
     QVERIFY(!has(text.output, "interrupted"));
-    QVERIFY(!result.interrupted);
-    QCOMPARE(result.failedReads, std::size_t{0});
+    QVERIFY(!result.reads.interrupted);
+    QCOMPARE(result.reads.failed, std::size_t{0});
   }
   void interruptedReadKeepsItsActualFailureCount_data() {
     QTest::addColumn<bool>("hasSuccessfulReads");
@@ -219,17 +222,18 @@ class ConsoleRendererTests final : public QObject {
     QFETCH(bool, hasSuccessfulReads);
     uwf::app::ConsoleCommandResult result;
     result.title = "UWF configuration";
-    result.failure = privateFailure();
-    result.sections = {{"Current session", {{"Filter", {}, result.failure}}, {}}};
-    result.successfulReads = hasSuccessfulReads ? 1U : 0U;
-    result.failedReads = 2;
-    result.interrupted = true;
+    const auto failure = privateFailure();
+    result.failure = uwf::app::ConsoleFailureSummary{failure};
+    result.sections = {{"Current session", {{"Filter", {}, failure}}, {}}};
+    result.reads.succeeded = hasSuccessfulReads ? 1U : 0U;
+    result.reads.failed = 2;
+    result.reads.interrupted = true;
     const auto text = uwf::console::renderConsoleResult(result);
     const auto status = hasSuccessfulReads ? "Partially read" : "Read failed";
     QVERIFY(text.output.starts_with("UWF configuration\nStatus: " + std::string(status) + " (2 failed observations; interrupted)\n\n"));
     QVERIFY(has(text.output, "Filter : Error: Access denied (0x80070005)"));
-    QCOMPARE(result.failedReads, std::size_t{2});
-    QVERIFY(result.interrupted);
+    QCOMPARE(result.reads.failed, std::size_t{2});
+    QVERIFY(result.reads.interrupted);
   }
   void nestedReportsKeepSessionVolumeAndFileHierarchyAndGlobalAlignment() {
     uwf::app::ConsoleCommandResult result;
@@ -243,9 +247,9 @@ class ConsoleRendererTests final : public QObject {
     result.sections = {{"Runtime", {{"HORM", "Disabled"}}, {}},
                        {"Current session", {{"Filter", "Enabled"}}, {}, {overlay, volumes}},
                        {"Next session", {{"Filter", "Disabled"}}, {}}};
-    result.successfulReads = 4;
-    result.failedReads = 1;
-    result.failure = failure;
+    result.reads.succeeded = 4;
+    result.reads.failed = 1;
+    result.failure = uwf::app::ConsoleFailureSummary{failure};
     const auto text = uwf::console::renderConsoleResult(result);
     QCOMPARE(text.output,
              "UWF configuration\n"
@@ -302,13 +306,14 @@ class ConsoleRendererTests final : public QObject {
     QFETCH(qint64, code);
     QFETCH(QByteArray, suffix);
     uwf::app::ConsoleCommandResult result;
-    result.failure = uwf::compat::Failure{uwf::compat::ErrorKind::AccessDenied,
-                                          uwf::compat::Effect::None,
-                                          "private-provider-message",
-                                          {{"private-backend", "UwfCfgPrivateExport", 0, "private-detail"},
-                                           {"private-backend", "UwfCfgPrivateExport", code, "private-detail"},
-                                           {"private-backend", "UwfCfgPrivateExport", 0, "private-detail"}}};
-    result.sections = {{"Current session", {{"Filter", {}, result.failure}}, {}}};
+    const auto failure = uwf::compat::Failure{uwf::compat::ErrorKind::AccessDenied,
+                                              uwf::compat::Effect::None,
+                                              "private-provider-message",
+                                              {{"private-backend", "UwfCfgPrivateExport", 0, "private-detail"},
+                                               {"private-backend", "UwfCfgPrivateExport", code, "private-detail"},
+                                               {"private-backend", "UwfCfgPrivateExport", 0, "private-detail"}}};
+    result.failure = uwf::app::ConsoleFailureSummary{failure};
+    result.sections = {{"Current session", {{"Filter", {}, failure}}, {}}};
     const auto text = uwf::console::renderConsoleResult(result);
     QVERIFY(text.error.starts_with("Error: Access denied" + suffix.toStdString() + '\n'));
     QVERIFY(has(text.output, "Filter : Error: Access denied" + suffix.toStdString() + '\n'));
@@ -317,15 +322,15 @@ class ConsoleRendererTests final : public QObject {
   }
   void onlyExplicitPublicReasonIsShownAndControlsAreEscaped() {
     uwf::app::ConsoleCommandResult result;
-    result.failure = privateFailure();
+    result.failure = uwf::app::ConsoleFailureSummary{privateFailure()};
     QVERIFY(!has(uwf::console::renderConsoleResult(result).error, "Reason:"));
-    result.publicReason = "Invalid operand: C:\\\xE4\xB8\xAD\xE6\x96\x87\n\x1b[2J";
+    result.failure->publicReason = "Invalid operand: C:\\\xE4\xB8\xAD\xE6\x96\x87\n\x1b[2J";
     const auto text = uwf::console::renderConsoleResult(result);
     QVERIFY(has(text.error, "Reason: Invalid operand: C:\\\xE4\xB8\xAD\xE6\x96\x87\\x0A\\x1B[2J\n"));
     QVERIFY(!hasPrivateEvidence(text.output));
     QVERIFY(!hasPrivateEvidence(text.error));
     QVERIFY(text.error.find('\x1b') == std::string::npos);
-    QCOMPARE(result.failure->message, "private-provider-message");
+    QCOMPARE(result.failure->primary.message, "private-provider-message");
   }
   void operandControlsCannotBecomeConsoleInstructions() {
     uwf::app::ConsoleCommandResult result;
@@ -353,13 +358,13 @@ class ConsoleRendererTests final : public QObject {
     result.effect = static_cast<uwf::compat::Effect>(effect);
     result.warnings = {"Original warning"};
     if (originalFailure) {
-      result.failure = privateFailure(result.effect);
+      result.failure = uwf::app::ConsoleFailureSummary{privateFailure(result.effect)};
       result.exitCode = 5;
     }
     int writes = 0;
     std::string diagnostics;
-    const auto code = uwf::console::publishConsoleResult(
-        result,
+    const auto code = uwf::console::writeConsoleStreams(
+        uwf::console::renderConsoleResult(result),
         [&](std::string_view) {
           ++writes;
           throw std::runtime_error("Broken pipe");
@@ -379,7 +384,7 @@ class ConsoleRendererTests final : public QObject {
     QVERIFY(!has(diagnostics, "Broken pipe"));
     QVERIFY(!hasPrivateEvidence(diagnostics));
     QCOMPARE(result.effect, static_cast<uwf::compat::Effect>(effect));
-    if (originalFailure) QCOMPARE(result.failure->diagnostics[1].detail, "<PrivateXml>private-detail</PrivateXml>");
+    if (originalFailure) QCOMPARE(result.failure->primary.diagnostics[1].detail, "<PrivateXml>private-detail</PrivateXml>");
   }
   void stderrFailureCannotReportSuccess_data() {
     QTest::addColumn<int>("effect");
@@ -393,8 +398,8 @@ class ConsoleRendererTests final : public QObject {
     result.warnings = {"A warning"};
     std::string output;
     int errorWrites = 0;
-    QCOMPARE(uwf::console::publishConsoleResult(
-                 result, [&](const std::string_view text) { output = text; },
+    QCOMPARE(uwf::console::writeConsoleStreams(
+                 uwf::console::renderConsoleResult(result), [&](const std::string_view text) { output = text; },
                  [&](std::string_view) {
                    ++errorWrites;
                    throw std::runtime_error("Closed stderr");
@@ -407,16 +412,16 @@ class ConsoleRendererTests final : public QObject {
   void providerLocaleDoesNotChooseTheConsoleSummaryLanguage() {
     uwf::app::ConsoleCommandResult result;
     const auto original = QStringLiteral("拒绝访问。").toUtf8().toStdString();
-    result.failure = uwf::compat::Failure{
-        uwf::compat::ErrorKind::AccessDenied, uwf::compat::Effect::None, original, {{"WMI", "GetFilterEnabled", std::int64_t{0x80041003}, original}}};
+    result.failure = uwf::app::ConsoleFailureSummary{uwf::compat::Failure{
+        uwf::compat::ErrorKind::AccessDenied, uwf::compat::Effect::None, original, {{"WMI", "GetFilterEnabled", std::int64_t{0x80041003}, original}}}};
     const auto text = uwf::console::renderConsoleResult(result);
     QCOMPARE(text.error, "Error: Access denied (0x80041003)\nEffect: None\n");
     QVERIFY(!has(text.error, original));
     QVERIFY(!has(text.error, "Reason:"));
     QVERIFY(!has(text.error, "WMI"));
     QVERIFY(!has(text.error, "GetFilterEnabled"));
-    QCOMPARE(result.failure->message, original);
-    QCOMPARE(result.failure->diagnostics.front().detail, original);
+    QCOMPARE(result.failure->primary.message, original);
+    QCOMPARE(result.failure->primary.diagnostics.front().detail, original);
   }
   void everyFailureKindHidesRawTransportIdentity_data() {
     using uwf::compat::ErrorKind;
@@ -456,13 +461,12 @@ class ConsoleRendererTests final : public QObject {
                                        original,
                                        {{source, "UwfCfgPrivateExport", std::int64_t{0x80070005}, original}}};
     uwf::app::ConsoleCommandResult result;
-    result.failure = failure;
+    result.failure = uwf::app::ConsoleFailureSummary{failure, {{"UwfCfgPrivateExport", failure}}, {}};
     result.effect = failure.effect;
-    result.failedReads = 1;
+    result.reads.failed = 1;
     result.sections = {{"Current session", {{"State", "ignored failure placeholder", failure}}, {}}};
-    result.failures.push_back({"UwfCfgPrivateExport", failure});
     result.attempts.push_back({source, {uwf::compat::Support::Unknown, original}, failure});
-    QVERIFY(result.publicReason.empty());
+    QVERIFY(result.failure->publicReason.empty());
     const auto text = uwf::console::renderConsoleResult(result);
     const auto publicSummary = summary.toStdString() + " (0x80070005)";
     QVERIFY(has(text.output, "State : Error: " + publicSummary + '\n'));
@@ -476,15 +480,15 @@ class ConsoleRendererTests final : public QObject {
         QVERIFY2(!visible.contains(QString::fromLatin1(forbidden), Qt::CaseInsensitive), forbidden);
       QVERIFY(!has(stream, "Reason:"));
     }
-    QCOMPARE(result.failure->kind, failure.kind);
-    QCOMPARE(result.failure->effect, uwf::compat::Effect::Uncertain);
-    QCOMPARE(result.failure->message, original);
-    QCOMPARE(result.failure->diagnostics.front().backend, source);
-    QCOMPARE(result.failure->diagnostics.front().operation, "UwfCfgPrivateExport");
-    QCOMPARE(result.failure->diagnostics.front().code, std::int64_t{0x80070005});
-    QCOMPARE(result.failure->diagnostics.front().detail, original);
+    QCOMPARE(result.failure->primary.kind, failure.kind);
+    QCOMPARE(result.failure->primary.effect, uwf::compat::Effect::Uncertain);
+    QCOMPARE(result.failure->primary.message, original);
+    QCOMPARE(result.failure->primary.diagnostics.front().backend, source);
+    QCOMPARE(result.failure->primary.diagnostics.front().operation, "UwfCfgPrivateExport");
+    QCOMPARE(result.failure->primary.diagnostics.front().code, std::int64_t{0x80070005});
+    QCOMPARE(result.failure->primary.diagnostics.front().detail, original);
     QCOMPARE(result.sections.front().fields.front().failure->message, original);
-    QCOMPARE(result.failures.front().failure.diagnostics.front().detail, original);
+    QCOMPARE(result.failure->details.front().failure.diagnostics.front().detail, original);
     QCOMPARE(result.attempts.front().backend, source);
     QCOMPARE(result.attempts.front().capability.reason, original);
     QCOMPARE(result.attempts.front().failure->diagnostics.front().detail, original);

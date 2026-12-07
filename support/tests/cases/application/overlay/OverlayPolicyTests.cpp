@@ -1,87 +1,117 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
+#include <QScopeGuard>
 #include <QStringList>
 #include <QTest>
+#include <algorithm>
+#include <chrono>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
-#include <type_traits>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "application/configuration/execution/ConfigurationExecutor.h"
-#include "application/overlay/policy/OverlayPolicyRepository.h"
-#include "application/overlay/policy/OverlayPolicyService.h"
+#include "application/overlay/policy/OverlayPolicyConstraints.h"
 #include "application/state/ApplicationStateSession.h"
-#include "application/uwf/adapters/UwfOverlayOperations.h"
+#include "application/uwf/adapters/UwfConfigurationRepository.h"
 #include "foundation/logging/Log.h"
 
 namespace {
 using namespace uwf::app;
+using namespace uwf::compat;
 
-class MemoryOverlayOperations final : public OverlayPolicyOperations {
+class MemoryPolicyUwf final : public uwf::compat::Uwf {
  public:
   bool loaded = true;
   std::map<OverlayProperty, std::int64_t> values{{OverlayProperty::CurrentFilterEnabled, 0}, {OverlayProperty::CurrentOverlayType, 1},
                                                  {OverlayProperty::CurrentOverlayFlags, 0},  {OverlayProperty::NextFilterEnabled, 1},
                                                  {OverlayProperty::NextOverlayType, 1},      {OverlayProperty::NextOverlayFlags, 0},
                                                  {OverlayProperty::ResetPersistentState, 0}};
-  std::map<OverlayProperty, OverlayPolicyFailure> observationFailures;
+  std::map<OverlayProperty, Failure> observationFailures;
   std::vector<std::pair<OverlayProperty, std::int64_t>> writes;
   std::vector<std::pair<OverlayOption, bool>> optionWrites;
-  std::function<void(OverlayProperty, std::int64_t)> onWrite;
-  std::optional<WriteEffect> returnedEffect;
-  OverlayPolicySnapshot snapshot() const override {
-    OverlayPolicySnapshot result;
-    result.transportAvailable = loaded;
-    if (!loaded) return result;
-    const auto field = [&]<class T>(const OverlayProperty node) -> PolicyObservation<T> {
-      if (const auto failed = observationFailures.find(node); failed != observationFailures.end())
-        return {.status = failed->second.kind == OperationFailureKind::Unsupported ? PolicyObservationStatus::Unsupported : PolicyObservationStatus::Failed,
-                .failure = failed->second};
-      const auto value = values.at(node);
-      if constexpr (std::is_same_v<T, OverlayFlags>)
-        return {.status = PolicyObservationStatus::Available, .value = OverlayFlags{static_cast<std::uint32_t>(value)}};
-      else
-        return {.status = PolicyObservationStatus::Available, .value = static_cast<T>(value)};
+  std::function<std::optional<Response>(OverlayProperty, std::int64_t)> onWrite;
+  std::optional<Effect> returnedEffect;
+
+  UwfStateSnapshot stateSnapshot() const override {
+    auto facts = std::make_shared<UwfStateFacts>();
+    if (!loaded) {
+      facts->refreshFailure = Failure{ErrorKind::Unavailable, Effect::None, "UWF state unavailable", {}};
+      return facts;
+    }
+    const auto scalar = [&](const OverlayProperty node) -> std::optional<std::int64_t> {
+      if (observationFailures.contains(node)) return std::nullopt;
+      return values.at(node);
     };
-    result.current.filterEnabled = field.template operator()<bool>(OverlayProperty::CurrentFilterEnabled);
-    result.next.filterEnabled = field.template operator()<bool>(OverlayProperty::NextFilterEnabled);
-    result.current.overlayType = field.template operator()<std::int64_t>(OverlayProperty::CurrentOverlayType);
-    result.next.overlayType = field.template operator()<std::int64_t>(OverlayProperty::NextOverlayType);
-    result.current.flags = field.template operator()<OverlayFlags>(OverlayProperty::CurrentOverlayFlags);
-    result.next.flags = field.template operator()<OverlayFlags>(OverlayProperty::NextOverlayFlags);
-    result.resetPersistentState = field.template operator()<std::int64_t>(OverlayProperty::ResetPersistentState);
-    return result;
+    const auto flagsFor = [&](const OverlayProperty node, ObservedBitFacts& bits) {
+      if (const auto failed = observationFailures.find(node); failed != observationFailures.end()) {
+        bits = failed->second.kind == ErrorKind::Unsupported ? ObservedBitFacts::unsupported() : ObservedBitFacts::failed(failed->second);
+        return;
+      }
+      bits = ObservedBitFacts::known(static_cast<std::uint32_t>(values.at(node)));
+    };
+    if (const auto v = scalar(OverlayProperty::CurrentFilterEnabled)) facts->current.filterEnabled = *v != 0;
+    if (const auto v = scalar(OverlayProperty::NextFilterEnabled)) facts->next.filterEnabled = *v != 0;
+    if (const auto v = scalar(OverlayProperty::CurrentOverlayType)) facts->current.overlayType = static_cast<std::uint32_t>(*v);
+    if (const auto v = scalar(OverlayProperty::NextOverlayType)) facts->next.overlayType = static_cast<std::uint32_t>(*v);
+    flagsFor(OverlayProperty::CurrentOverlayFlags, facts->current.overlayFlags);
+    flagsFor(OverlayProperty::NextOverlayFlags, facts->next.overlayFlags);
+    if (const auto failed = observationFailures.find(OverlayProperty::ResetPersistentState); failed != observationFailures.end()) {
+      facts->runtime.resetState = failed->second.kind == ErrorKind::Unsupported ? uwf::core::Observed<std::uint32_t, Failure>::unsupported()
+                                                                                : uwf::core::Observed<std::uint32_t, Failure>::failed(failed->second);
+    } else {
+      facts->runtime.resetState.set(static_cast<std::uint32_t>(values.at(OverlayProperty::ResetPersistentState)));
+    }
+    return facts;
   }
-  WriteEffect setOption(const OverlayOption option, const bool enabled) override {
-    optionWrites.emplace_back(option, enabled);
-    const auto mask = option == OverlayOption::Passthrough  ? OverlayFlags::Passthrough
-                      : option == OverlayOption::Persistent ? OverlayFlags::Persistent
-                                                            : OverlayFlags::ReadOnlyMedia;
-    const auto prior = static_cast<std::uint32_t>(values.at(OverlayProperty::NextOverlayFlags));
-    return replace(OverlayProperty::NextOverlayFlags, enabled ? prior | mask : prior & ~mask);
-  }
-  WriteEffect replace(OverlayProperty node, std::int64_t value) override {
-    const auto previous = values.at(node);
-    writes.emplace_back(node, value);
-    if (onWrite)
-      onWrite(node, value);
-    else
-      values.at(node) = value;
-    return returnedEffect.value_or(previous == value ? WriteEffect::None : WriteEffect::Confirmed);
+  void updateState(UwfStateFacts) const override {}
+  void synchronize(const std::function<void()>& action) const override { action(); }
+  Response refreshState(const Context&) const override { return Response::success(std::monostate{}, Effect::None); }
+  Capability probeImpl(const Request&) const override { return {Support::Supported, {}}; }
+  Response dispatch(const Request& request, const Context&) const override {
+    auto* self = const_cast<MemoryPolicyUwf*>(this);
+    OverlayProperty node = OverlayProperty::NextOverlayFlags;
+    std::int64_t nextValue = 0;
+    if (const auto* option = std::get_if<SetOverlayOption>(&request)) {
+      self->optionWrites.emplace_back(option->option, option->value);
+      const auto mask = option->option == OverlayOption::Passthrough  ? OverlayFlags::Passthrough
+                        : option->option == OverlayOption::Persistent ? OverlayFlags::Persistent
+                                                                      : OverlayFlags::ReadOnlyMedia;
+      const auto prior = static_cast<std::uint32_t>(self->values.at(OverlayProperty::NextOverlayFlags));
+      nextValue = option->value ? prior | mask : prior & ~mask;
+    } else if (const auto* number = std::get_if<SetNumber>(&request); number && number->property == NumberProperty::ResetPersistentState) {
+      node = OverlayProperty::ResetPersistentState;
+      nextValue = number->value;
+    } else {
+      return Response::fail(ErrorKind::Unsupported, "Unexpected policy request");
+    }
+    const auto previous = self->values.at(node);
+    self->writes.emplace_back(node, nextValue);
+    if (self->onWrite) {
+      if (auto overridden = self->onWrite(node, nextValue)) return std::move(*overridden);
+    } else {
+      self->values.at(node) = nextValue;
+    }
+    const auto effect = self->returnedEffect.value_or(previous == nextValue ? Effect::None : Effect::Confirmed);
+    return Response::success(std::monostate{}, effect);
   }
 };
 
-class EffectUwf final : public uwf::compat::Uwf {
- public:
-  uwf::compat::Effect effect = uwf::compat::Effect::None;
-  mutable std::vector<uwf::compat::Request> requests;
-  uwf::compat::Capability probe(const uwf::compat::Request&) const override { return {uwf::compat::Support::Supported, {}}; }
-  uwf::compat::Response execute(const uwf::compat::Request& request, const uwf::compat::Context&) const override {
-    requests.push_back(request);
-    return uwf::compat::Response::success(std::monostate{}, effect);
-  }
-};
+OverlayPolicySnapshot expectedBaseline(const std::optional<std::uint32_t> flags = {}, const std::optional<std::int64_t> reset = {}) {
+  OverlayPolicySnapshot baseline;
+  if (flags) baseline.next.flags = PolicyObservation<OverlayFlags>::available(OverlayFlags{*flags});
+  if (reset) baseline.resetPersistentState = PolicyObservation<std::int64_t>::available(*reset);
+  return baseline;
+}
+
+const OverlayPolicyFailure* firstPolicyFailure(const ConfigurationApplyResult& result) {
+  for (const auto& step : result.steps)
+    if (const auto* failure = step.policyFailure()) return failure;
+  return nullptr;
+}
 
 QStringList logRecords(const char level) {
   QStringList result;
@@ -91,94 +121,127 @@ QStringList logRecords(const char level) {
   return result;
 }
 
-OverlayPolicyFailure diagnosticFailure(const OverlayProperty node) {
-  return {.origin = OverlayPolicyFailureOrigin::Provider,
-          .kind = OperationFailureKind::AccessDenied,
-          .node = node,
-          .operation = "Replace",
+Failure diagnosticFailure() {
+  return {.kind = ErrorKind::AccessDenied,
+          .effect = Effect::None,
           .message = "provider rejected the change\n节点错误详情",
-          .diagnostics = "backend=CSP code=0x80070005\nCOM diagnostic 完整 UTF-8 原始详情\n<wap-provisioningdoc>拒绝写入</wap-provisioningdoc>",
-          .effect = WriteEffect::None};
+          .diagnostics = {{"CSP", "Replace", 0x80070005u, "COM diagnostic 完整 UTF-8 原始详情\n<wap-provisioningdoc>拒绝写入</wap-provisioningdoc>"}}};
+}
+
+Response failureResponse(Failure detail) {
+  Response response;
+  response.effect = detail.effect;
+  response.failure = std::move(detail);
+  return response;
 }
 
 class OverlayPolicyTests final : public QObject {
   Q_OBJECT
  private slots:
+  void failedObservationsDoNotEstablishPersistenceOrResetMode() {
+    OverlayPolicySnapshot state;
+    state.current.overlayType.setValue(1);
+    state.current.flags.setValue(OverlayFlags{OverlayFlags::Persistent});
+    state.resetPersistentState.setValue(1);
+    QCOMPARE(state.currentPersistentDisk(), std::optional{true});
+    QCOMPARE(state.resetMode(), std::optional{PersistentReset::Clear});
+    state.current.overlayType = PolicyObservation<std::int64_t>::failed({});
+    state.resetPersistentState = PolicyObservation<std::int64_t>::failed({});
+    QVERIFY(!state.currentPersistentDisk());
+    QVERIFY(!state.resetMode());
+    state.current.overlayType.setValue(1);
+    state.current.flags = PolicyObservation<OverlayFlags>::failed({});
+    QVERIFY(!state.currentPersistentDisk());
+  }
+
   void compatibilityEffectsCrossTheOverlayPortUnchanged_data() {
     QTest::addColumn<int>("effect");
     QTest::addColumn<bool>("option");
-    for (const auto effect : {uwf::compat::Effect::None, uwf::compat::Effect::Confirmed, uwf::compat::Effect::Uncertain})
+    for (const auto effect : {Effect::None, Effect::Confirmed, Effect::Uncertain})
       for (const bool option : {false, true})
         QTest::newRow(qUtf8Printable(QStringLiteral("effect-%1-option-%2").arg(static_cast<int>(effect)).arg(option))) << static_cast<int>(effect) << option;
   }
   void compatibilityEffectsCrossTheOverlayPortUnchanged() {
     QFETCH(int, effect);
     QFETCH(bool, option);
-    const auto system = std::make_shared<EffectUwf>();
-    system->effect = static_cast<uwf::compat::Effect>(effect);
-    UwfOverlayOperations operations(system);
-    const auto invoke = [&] {
-      return option ? operations.setOption(OverlayOption::Passthrough, true) : operations.replace(OverlayProperty::ResetPersistentState, 1);
-    };
-    if (system->effect == uwf::compat::Effect::Uncertain) {
-      try {
-        (void)invoke();
-        QFAIL("An uncertain compatibility outcome must fail");
-      } catch (const OverlayPolicyError& error) {
-        QCOMPARE(error.writeEffect(), WriteEffect::Uncertain);
-        QCOMPARE(error.failure().kind, OperationFailureKind::Failed);
-      }
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->values[OverlayProperty::CurrentFilterEnabled] = option ? 0 : 1;
+    port->values[OverlayProperty::CurrentOverlayType] = 1;
+    port->values[OverlayProperty::CurrentOverlayFlags] = OverlayFlags::Persistent;
+    port->values[OverlayProperty::NextOverlayFlags] = option ? 0 : OverlayFlags::Persistent;
+    port->returnedEffect = static_cast<Effect>(effect);
+    const auto repository = uwfConfigurationRepository(port);
+    OverlayPolicyDelta changes;
+    if (option)
+      changes.passthrough = true;
+    else
+      changes.reset = PersistentReset::Clear;
+    const auto result = repository->applyOverlayPolicy(changes, {});
+    if (static_cast<Effect>(effect) == Effect::Uncertain) {
+      QVERIFY(result.failed());
+      QCOMPARE(result.writeEffect(), WriteEffect::Uncertain);
+      QVERIFY(firstPolicyFailure(result) != nullptr);
+      QCOMPARE(firstPolicyFailure(result)->kind, OperationFailureKind::Failed);
     } else {
-      QCOMPARE(invoke(), system->effect == uwf::compat::Effect::None ? WriteEffect::None : WriteEffect::Confirmed);
+      QVERIFY(!result.failed());
+      QCOMPARE(result.writeEffect(), static_cast<Effect>(effect) == Effect::None ? WriteEffect::None : WriteEffect::Confirmed);
     }
-    QCOMPARE(system->requests.size(), std::size_t{1});
-    QVERIFY(uwf::compat::isWrite(system->requests.front()));
+    QCOMPARE(port->writes.size(), std::size_t{1});
   }
 
   void unsupportedObservationsUseSemanticKindsOnly() {
     for (const bool unsupported : {false, true}) {
-      const auto port = std::make_shared<MemoryOverlayOperations>();
+      const auto port = std::make_shared<MemoryPolicyUwf>();
       port->observationFailures[OverlayProperty::ResetPersistentState] = {
-          .origin = OverlayPolicyFailureOrigin::Provider,
-          .kind = unsupported ? OperationFailureKind::Unsupported : OperationFailureKind::AccessDenied,
+          .kind = unsupported ? ErrorKind::Unsupported : ErrorKind::AccessDenied,
+          .effect = Effect::None,
           .message = "Original backend message",
           // Contradict the semantic kind to verify diagnostics cannot reclassify it.
-          .diagnostics = unsupported ? "opaque code=0x80070005" : "opaque code=0x80004001"};
-      const auto state = OverlayPolicyService(port).snapshot();
-      QCOMPARE(state.resetPersistentState.status, unsupported ? PolicyObservationStatus::Unsupported : PolicyObservationStatus::Failed);
-      QCOMPARE(state.resetPersistentState.failure->diagnostics, port->observationFailures.begin()->second.diagnostics);
+          .diagnostics = {{"CSP", "Get", unsupported ? 0x80070005u : 0x80004001u, "opaque detail"}}};
+      const auto state = uwfConfigurationRepository(port)->publishedOverlayPolicy();
+      QCOMPARE(state.resetPersistentState.isUnsupported(), unsupported);
+      QCOMPARE(state.resetPersistentState.isFailed(), !unsupported);
+      if (!unsupported) {
+        QVERIFY(state.resetPersistentState.failure() != nullptr);
+        QVERIFY(state.resetPersistentState.failure()->diagnostics.find("0x80004001") != std::string::npos);
+      }
     }
   }
 
   void commandReceiptDoesNotRequireASecondObservation_data() {
     QTest::addColumn<int>("effect");
     QTest::addColumn<bool>("matches");
-    for (const auto effect : {WriteEffect::None, WriteEffect::Confirmed, WriteEffect::Uncertain})
+    for (const auto effect : {Effect::None, Effect::Confirmed, Effect::Uncertain})
       for (const bool matches : {false, true})
         QTest::newRow(qUtf8Printable(QStringLiteral("effect-%1-matches-%2").arg(static_cast<int>(effect)).arg(matches))) << static_cast<int>(effect) << matches;
   }
   void commandReceiptDoesNotRequireASecondObservation() {
     QFETCH(int, effect);
     QFETCH(bool, matches);
-    const auto confirmed = static_cast<WriteEffect>(effect);
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->values[OverlayProperty::NextOverlayFlags] = matches && confirmed == WriteEffect::None ? OverlayFlags::Passthrough : 0;
-    port->returnedEffect = confirmed;
-    port->onWrite = [&](const auto node, const auto value) {
+    const auto compatEffect = static_cast<Effect>(effect);
+    const auto expectedWriteEffect =
+        compatEffect == Effect::None ? WriteEffect::None : compatEffect == Effect::Confirmed ? WriteEffect::Confirmed : WriteEffect::Uncertain;
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->values[OverlayProperty::NextOverlayFlags] = matches && compatEffect == Effect::None ? OverlayFlags::Passthrough : 0;
+    port->returnedEffect = compatEffect;
+    port->onWrite = [&](const auto node, const auto value) -> std::optional<Response> {
       if (matches) port->values[node] = value;
+      return std::nullopt;
     };
-    OverlayPolicyService service(port);
-    const auto result = service.apply({.changes = {.passthrough = true}});
-    const bool success = confirmed != WriteEffect::Uncertain;
-    QCOMPARE(result.succeeded(), success);
-    QCOMPARE(result.effect, confirmed);
-    QCOMPARE(result.steps.front().outcome, confirmed == WriteEffect::None        ? PolicyStepOutcome::Unchanged
-                                           : confirmed == WriteEffect::Confirmed ? PolicyStepOutcome::Confirmed
-                                                                                 : PolicyStepOutcome::Uncertain);
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true}, {});
+    const bool success = compatEffect != Effect::Uncertain;
+    QCOMPARE(!result.failed(), success);
+    QCOMPARE(result.writeEffect(), expectedWriteEffect);
+    QCOMPARE(result.steps.front().writeEffect, expectedWriteEffect);
+    QCOMPARE(result.steps.front().outcome, success ? ConfigurationStepOutcome::Succeeded : ConfigurationStepOutcome::Failed);
     QCOMPARE(port->optionWrites.size(), std::size_t{1});
 
-    if (success) QVERIFY(result.snapshot.next.flags.value->passthrough());
-    if (!success) QCOMPARE(result.failure->effect, result.effect);
+    if (success) QVERIFY(result.observedOverlayPolicy->next.flags.observedValue()->passthrough());
+    if (!success) {
+      QVERIFY(firstPolicyFailure(result) != nullptr);
+      QCOMPARE(firstPolicyFailure(result)->effect, result.writeEffect());
+    }
   }
 
   void failedPolicyOperationsLogOneCompleteError_data() {
@@ -191,38 +254,38 @@ class OverlayPolicyTests final : public QObject {
   }
   void failedPolicyOperationsLogOneCompleteError() {
     QFETCH(int, kind);
-    const auto port = std::make_shared<MemoryOverlayOperations>();
+    const auto port = std::make_shared<MemoryPolicyUwf>();
     port->values[OverlayProperty::CurrentOverlayFlags] = port->values[OverlayProperty::NextOverlayFlags] = OverlayFlags::Persistent;
-    auto detail = diagnosticFailure(kind == 3 ? OverlayProperty::ResetPersistentState : OverlayProperty::NextOverlayFlags);
+    auto detail = diagnosticFailure();
     if (kind == 1 || kind == 2) {
-      detail.origin = OverlayPolicyFailureOrigin::Transport;
-      detail.kind = OperationFailureKind::Unavailable;
-      detail.diagnostics = "backend=CSP code=0x80004005\nlost transport reply";
-      detail.effect = WriteEffect::Uncertain;
+      detail.kind = ErrorKind::Unavailable;
+      detail.effect = Effect::Uncertain;
+      detail.diagnostics = {{"CSP", "Replace", 0x80004005u, "lost transport reply"}};
     }
     if (kind == 4) {
-      detail.operation = "Get";
-      port->observationFailures[detail.node] = detail;
+      port->observationFailures[OverlayProperty::NextOverlayFlags] = detail;
     } else {
-      port->onWrite = [&](const OverlayProperty node, const std::int64_t value) {
-        if (node != detail.node || kind == 2) port->values[node] = value;
-        if (node == detail.node) throw OverlayPolicyError(detail);
+      port->onWrite = [&](const OverlayProperty node, const std::int64_t value) -> std::optional<Response> {
+        const bool fail = kind != 3 || port->writes.size() == 2;
+        if (!fail || kind == 2) port->values[node] = value;
+        if (fail) return failureResponse(detail);
+        return std::nullopt;
       };
     }
-    OverlayPolicyUpdate update;
-    update.changes.passthrough = true;
-    if (kind == 3) update.changes.reset = PersistentReset::Clear;
-    uwf::app::OverlayPolicyService policy(port);
+    OverlayPolicyDelta changes;
+    changes.passthrough = true;
+    if (kind == 3) changes.persistent = false;
+    const auto repository = uwfConfigurationRepository(port);
     uwf::clearLogLines();
-    const auto result = policy.apply(update);
-    QVERIFY(!result.succeeded());
+    const auto result = repository->applyOverlayPolicy(changes, {});
+    QVERIFY(result.failed());
     const auto errors = logRecords('E');
     QCOMPARE(errors.size(), 1);
     const auto& record = errors.front();
     QVERIFY(record.contains(QString::fromStdString(detail.message)));
-    QVERIFY(record.contains(QString::fromStdString(detail.diagnostics)));
+    QVERIFY(record.contains(QString::fromStdString(detail.diagnostics.front().detail)));
     QVERIFY(record.contains(kind == 1 || kind == 2 ? QStringLiteral("code=0x80004005") : QStringLiteral("code=0x80070005")));
-    QVERIFY(record.contains(QString::fromStdString(std::string(overlayPropertyName(detail.node)))));
+    QVERIFY(record.contains(QString::fromStdString(std::string(overlayPropertyName(OverlayProperty::NextOverlayFlags)))));
     if (kind == 4) {
       QVERIFY(port->writes.empty());
       QVERIFY(record.contains(QStringLiteral("writeAttempted=false")));
@@ -231,69 +294,72 @@ class OverlayPolicyTests final : public QObject {
       QVERIFY(record.contains(QStringLiteral("before=0 requested=1")));
     }
     const auto effect = kind == 1 || kind == 2 ? WriteEffect::Uncertain : kind == 3 ? WriteEffect::Confirmed : WriteEffect::None;
-    QCOMPARE(result.effect, effect);
+    QCOMPARE(result.writeEffect(), effect);
     QVERIFY(record.contains(effect == WriteEffect::Uncertain   ? QStringLiteral("effect=uncertain")
                             : effect == WriteEffect::Confirmed ? QStringLiteral("effect=confirmed")
                                                                : QStringLiteral("effect=none")));
     QCOMPARE(port->writes.size(), kind == 4 ? std::size_t{0} : kind == 3 ? std::size_t{2} : std::size_t{1});
   }
+
   void policyAndBaselineBlocksAreWarningsWithoutWrites() {
     for (const bool stale : {false, true}) {
-      const auto port = std::make_shared<MemoryOverlayOperations>();
+      const auto port = std::make_shared<MemoryPolicyUwf>();
       port->values[OverlayProperty::CurrentFilterEnabled] = stale ? 0 : 1;
-      OverlayPolicyUpdate update;
-      update.changes.passthrough = true;
-      if (stale) update.expectedFlags = 0x80;
-      uwf::app::OverlayPolicyService policy(port);
+      const auto repository = uwfConfigurationRepository(port);
+      const auto baseline = stale ? expectedBaseline(OverlayFlags::Passthrough) : OverlayPolicySnapshot{};
       uwf::clearLogLines();
-      const auto result = policy.apply(update);
-      QVERIFY(!result.succeeded());
+      const auto result = repository->applyOverlayPolicy({.passthrough = true}, baseline);
+      QVERIFY(result.failed());
       QVERIFY(port->writes.empty());
       QVERIFY(logRecords('E').isEmpty());
       QCOMPARE(logRecords('W').size(), 1);
       QVERIFY(logRecords('W').constFirst().contains(QStringLiteral("apply blocked:")));
     }
   }
+
   void configurationExecutionDoesNotRepeatThePolicyError() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    const auto detail = diagnosticFailure(OverlayProperty::NextOverlayFlags);
-    port->onWrite = [detail](OverlayProperty, std::int64_t) { throw OverlayPolicyError(detail); };
-    const auto policy = std::make_shared<uwf::app::OverlayPolicyService>(port);
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    const auto detail = diagnosticFailure();
+    port->onWrite = [detail](OverlayProperty, std::int64_t) -> std::optional<Response> { return failureResponse(detail); };
+    const auto repository = uwfConfigurationRepository(port);
     uwf::core::UwfSnapshot settings;
     settings.uwfAvailable = settings.elevated = true;
     settings.next.overlay = {.type = uwf::core::OverlayType::Disk, .maximumSizeMb = 2048, .warningThresholdMb = 512, .criticalThresholdMb = 1024};
     ConfigurationChanges changes;
     changes.overlayPolicy.passthrough = true;
-    const auto plan = planApplicationConfiguration(changes, settings, policy->snapshot());
+    const auto plan = planApplicationConfiguration({.changes = changes, .snapshot = settings, .policy = repository->publishedOverlayPolicy()});
     uwf::clearLogLines();
-    const auto result = ConfigurationExecutor(overlayPolicyRepository(policy)).apply(plan);
+    const auto result = ConfigurationExecutor(repository).apply(plan);
     QVERIFY(result.failed());
     QCOMPARE(logRecords('E').size(), 1);
-    QCOMPARE(std::ranges::count_if(result.steps, [](const auto& step) { return step.policyFailure.has_value(); }), std::ptrdiff_t{1});
-    QCOMPARE(result.steps.front().policyFailure->diagnostics, detail.diagnostics);
-    QCOMPARE(result.steps.front().policyFailure->kind, detail.kind);
+    QCOMPARE(std::ranges::count_if(result.steps, [](const auto& step) { return step.policyFailure() != nullptr; }), std::ptrdiff_t{1});
+    QVERIFY(result.steps.front().policyFailure()->diagnostics.find("0x80070005") != std::string::npos);
+    QCOMPARE(result.steps.front().policyFailure()->kind, OperationFailureKind::AccessDenied);
     for (const auto& step : result.steps) {
       QVERIFY(step.description.find("<wap-provisioningdoc>") == std::string::npos);
       QVERIFY(step.description.find("backend=CSP") == std::string::npos);
     }
   }
-  void providerNormalizationOfUneditedFlagsIsAnObservation() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->values[OverlayProperty::NextOverlayFlags] = 0x80;
-    port->onWrite = [&](OverlayProperty node, std::int64_t value) { port->values[node] = value | 0x101; };
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update;
-    update.changes.persistent = true;
-    update.expectedFlags = 0x80;
-    const auto result = service.apply(update);
-    QVERIFY(result.succeeded());
-    QCOMPARE(result.snapshot.next.flags.value->raw, 0x82u);
 
-    QCOMPARE(service.snapshot().next.flags.value->raw, 0x183u);
-    QCOMPARE(result.steps.front().requested, 1);
-    QCOMPARE(result.steps.front().observed, std::optional<std::int64_t>{1});
+  void providerNormalizationOfUneditedFlagsIsAnObservation() {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->values[OverlayProperty::NextOverlayFlags] = 0x80;
+    port->onWrite = [&](OverlayProperty node, std::int64_t value) -> std::optional<Response> {
+      port->values[node] = value | 0x101;
+      return std::nullopt;
+    };
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.persistent = true}, expectedBaseline(0x80));
+    QVERIFY(!result.failed());
+    QCOMPARE(result.observedOverlayPolicy->next.flags.observedValue()->raw, 0x82u);
+
+    QCOMPARE(repository->publishedOverlayPolicy().next.flags.observedValue()->raw, 0x183u);
+    QCOMPARE(result.steps.front().outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(result.steps.front().message->overlayOption, std::optional{OverlayOption::Persistent});
+    QCOMPARE(result.steps.front().message->flagValue, std::optional{true});
     QCOMPARE(port->writes.size(), std::size_t{1});
   }
+
   void configurationReceiptsUseOnlyTheirWriteOutcomes_data() {
     QTest::addColumn<int>("boundary");
     QTest::newRow("first-step-rejected") << 0;
@@ -302,23 +368,23 @@ class OverlayPolicyTests final : public QObject {
   }
   void configurationReceiptsUseOnlyTheirWriteOutcomes() {
     QFETCH(int, boundary);
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    const auto policy = std::make_shared<OverlayPolicyService>(port);
-    const auto baseline = policy->snapshot();
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    const auto repository = uwfConfigurationRepository(port);
+    const auto baseline = repository->publishedOverlayPolicy();
     int writes = 0;
-    port->onWrite = [&, boundary](const OverlayProperty node, const std::int64_t value) {
+    port->onWrite = [&, boundary](const OverlayProperty node, const std::int64_t value) -> std::optional<Response> {
       ++writes;
       if (boundary == 0 || (boundary == 1 && writes == 2)) {
-        auto failure = diagnosticFailure(node);
-        failure.effect = boundary == 0 ? WriteEffect::None : WriteEffect::Uncertain;
-        throw OverlayPolicyError(failure);
+        auto failure = diagnosticFailure();
+        failure.effect = boundary == 0 ? Effect::None : Effect::Uncertain;
+        return failureResponse(std::move(failure));
       }
       port->values[node] = value;
-      if (boundary == 2 && writes == 2) port->observationFailures[node] = diagnosticFailure(node);
+      if (boundary == 2 && writes == 2) port->observationFailures[node] = diagnosticFailure();
+      return std::nullopt;
     };
     const OverlayPolicyDelta changes{.passthrough = true, .persistent = true};
-    const auto repository = overlayPolicyRepository(policy);
-    const auto result = repository->prepareWrite(ConfigurationOverlayPolicyPhase{changes}, {})(baseline);
+    const auto result = repository->applyOverlayPolicy(changes, baseline);
     QCOMPARE(result.steps.size(), std::size_t{2});
     QCOMPARE(result.succeededOperations(), boundary == 0 ? 0 : boundary == 1 ? 1 : 2);
     QCOMPARE(result.failedOperations(), boundary == 2 ? 0 : 1);
@@ -334,65 +400,82 @@ class OverlayPolicyTests final : public QObject {
       QCOMPARE(result.steps[1].outcome, ConfigurationStepOutcome::Succeeded);
     }
   }
+
   void successfulReceiptNeedsNoFinalFlagObservation() {
     uwf::clearLogLines();
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->onWrite = [&](OverlayProperty node, std::int64_t) { port->values[node] = 0x80; };
-    uwf::app::OverlayPolicyService service(port);
-    const auto result = service.apply({.changes = {.persistent = true}});
-    QVERIFY(result.succeeded());
-    QCOMPARE(result.effect, WriteEffect::Confirmed);
-    QCOMPARE(result.steps.front().observed, std::optional<std::int64_t>{1});
-    QCOMPARE(result.steps.front().outcome, PolicyStepOutcome::Confirmed);
-    QCOMPARE(result.snapshot.next.flags.value->raw, OverlayFlags::Persistent);
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->onWrite = [&](OverlayProperty node, std::int64_t) -> std::optional<Response> {
+      port->values[node] = 0x80;
+      return std::nullopt;
+    };
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.persistent = true}, {});
+    QVERIFY(!result.failed());
+    QCOMPARE(result.writeEffect(), WriteEffect::Confirmed);
+    QCOMPARE(result.steps.front().outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(result.steps.front().writeEffect, WriteEffect::Confirmed);
+    QCOMPARE(result.observedOverlayPolicy->next.flags.observedValue()->raw, OverlayFlags::Persistent);
     QCOMPARE(port->writes.size(), std::size_t{1});
 
     QVERIFY(logRecords('E').isEmpty());
-    QCOMPARE(service.snapshot().next.flags.value->raw, std::uint32_t{0x80});
+    QCOMPARE(repository->publishedOverlayPolicy().next.flags.observedValue()->raw, std::uint32_t{0x80});
   }
-  void malformedLaterObservationCannotEraseASuccessfulReceipt() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->onWrite = [&](OverlayProperty node, std::int64_t) {
-      port->observationFailures[node] = {.origin = OverlayPolicyFailureOrigin::Protocol,
-                                         .kind = OperationFailureKind::Protocol,
-                                         .node = node,
-                                         .message = "Published observation is malformed"};
-    };
-    uwf::app::OverlayPolicyService service(port);
-    const auto result = service.apply({.changes = {.passthrough = true}});
-    QVERIFY(result.succeeded());
-    QCOMPARE(result.steps.front().outcome, PolicyStepOutcome::Confirmed);
-    QCOMPARE(result.effect, WriteEffect::Confirmed);
-    QCOMPARE(result.snapshot.next.flags.value->raw, OverlayFlags::Passthrough);
 
-    QCOMPARE(service.snapshot().next.flags.status, PolicyObservationStatus::Failed);
+  void confirmedEffectSurvivesAnOperationsFailure() {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->onWrite = [](const OverlayProperty, const std::int64_t) -> std::optional<Response> {
+      auto detail = diagnosticFailure();
+      detail.effect = Effect::Confirmed;
+      return failureResponse(std::move(detail));
+    };
+    const auto result = uwfConfigurationRepository(port)->applyOverlayPolicy({.persistent = true}, {});
+    QVERIFY(result.failed());
+    QCOMPARE(result.steps.front().writeEffect, WriteEffect::Confirmed);
+    QCOMPARE(result.writeEffect(), WriteEffect::Confirmed);
   }
+
+  void malformedLaterObservationCannotEraseASuccessfulReceipt() {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->onWrite = [&](OverlayProperty node, std::int64_t) -> std::optional<Response> {
+      port->observationFailures[node] = {.kind = ErrorKind::Protocol, .effect = Effect::None, .message = "Published observation is malformed", .diagnostics = {}};
+      return std::nullopt;
+    };
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true}, {});
+    QVERIFY(!result.failed());
+    QCOMPARE(result.steps.front().outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(result.steps.front().writeEffect, WriteEffect::Confirmed);
+    QCOMPARE(result.writeEffect(), WriteEffect::Confirmed);
+    QCOMPARE(result.observedOverlayPolicy->next.flags.observedValue()->raw, OverlayFlags::Passthrough);
+
+    QVERIFY(repository->publishedOverlayPolicy().next.flags.isFailed());
+  }
+
   void unavailableTransportIsDistinctFromUnreadableNodes() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
+    const auto port = std::make_shared<MemoryPolicyUwf>();
     port->loaded = false;
-    uwf::app::OverlayPolicyService service(port);
-    const auto missing = service.snapshot();
+    const auto repository = uwfConfigurationRepository(port);
+    const auto missing = repository->publishedOverlayPolicy();
     QVERIFY(!missing.transportAvailable);
 
-    QCOMPARE(missing.next.flags.status, PolicyObservationStatus::Unobserved);
+    QVERIFY(missing.next.flags.isUnobserved());
     port->loaded = true;
-    port->observationFailures[OverlayProperty::NextOverlayFlags] = {
-        .origin = OverlayPolicyFailureOrigin::Provider, .kind = OperationFailureKind::AccessDenied, .message = "Denied"};
-    const auto unreadable = service.snapshot();
+    port->observationFailures[OverlayProperty::NextOverlayFlags] = {.kind = ErrorKind::AccessDenied, .effect = Effect::None, .message = "Denied", .diagnostics = {}};
+    const auto unreadable = repository->publishedOverlayPolicy();
     QVERIFY(unreadable.transportAvailable);
-    QCOMPARE(unreadable.next.flags.status, PolicyObservationStatus::Failed);
-    QVERIFY(unreadable.current.flags.value.has_value());
+    QVERIFY(unreadable.next.flags.isFailed());
+    QVERIFY(unreadable.current.flags.isAvailable());
   }
+
   void independentObservationsAndCoreComposition() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
+    const auto port = std::make_shared<MemoryPolicyUwf>();
     port->values[OverlayProperty::NextOverlayFlags] = 0x80000001;
-    port->observationFailures[OverlayProperty::ResetPersistentState] = {
-        .origin = OverlayPolicyFailureOrigin::Provider, .kind = OperationFailureKind::AccessDenied, .message = "Access denied"};
-    uwf::app::OverlayPolicyService service(port);
-    const auto state = service.snapshot();
-    QCOMPARE(state.next.flags.value->raw, std::uint32_t{0x80000001});
-    QCOMPARE(state.resetPersistentState.status, PolicyObservationStatus::Failed);
-    QVERIFY(!state.resetPersistentState.value);
+    port->observationFailures[OverlayProperty::ResetPersistentState] = {.kind = ErrorKind::AccessDenied, .effect = Effect::None, .message = "Access denied", .diagnostics = {}};
+    const auto repository = uwfConfigurationRepository(port);
+    const auto state = repository->publishedOverlayPolicy();
+    QCOMPARE(state.next.flags.observedValue()->raw, std::uint32_t{0x80000001});
+    QVERIFY(state.resetPersistentState.isFailed());
+    QVERIFY(!state.resetPersistentState.isAvailable());
     QVERIFY(port->writes.empty());
     ApplicationState application;
     application.snapshot.uwfAvailable = true;
@@ -401,69 +484,67 @@ class OverlayPolicyTests final : public QObject {
     ApplicationStateSession session;
     session.commit(application);
     QVERIFY(session.configurationWritesAllowed());
-    QCOMPARE(session.overlayPolicy().resetPersistentState.status, PolicyObservationStatus::Failed);
-    port->observationFailures[OverlayProperty::ResetPersistentState].kind = OperationFailureKind::Unsupported;
-    QCOMPARE(service.snapshot().resetPersistentState.status, PolicyObservationStatus::Unsupported);
-    port->observationFailures[OverlayProperty::ResetPersistentState].origin = OverlayPolicyFailureOrigin::Transport;
-    QCOMPARE(service.snapshot().resetPersistentState.status, PolicyObservationStatus::Unsupported);
-    port->observationFailures[OverlayProperty::ResetPersistentState].kind = OperationFailureKind::Unavailable;
-    QCOMPARE(service.snapshot().resetPersistentState.status, PolicyObservationStatus::Failed);
+    QVERIFY(session.overlayPolicy().resetPersistentState.isFailed());
+    port->observationFailures[OverlayProperty::ResetPersistentState].kind = ErrorKind::Unsupported;
+    QVERIFY(repository->publishedOverlayPolicy().resetPersistentState.isUnsupported());
+    port->observationFailures[OverlayProperty::ResetPersistentState].kind = ErrorKind::Unavailable;
+    QVERIFY(repository->publishedOverlayPolicy().resetPersistentState.isFailed());
   }
 
   void preservesAllUneditedFlagBits() {
     for (const std::uint32_t initial : {0u, 1u, 2u, 3u, 0x40u, 0x80000000u, 0xFFFFFFFBu}) {
       for (const bool enable : {false, true}) {
-        const auto port = std::make_shared<MemoryOverlayOperations>();
+        const auto port = std::make_shared<MemoryPolicyUwf>();
         port->values[OverlayProperty::NextOverlayFlags] = initial;
-        uwf::app::OverlayPolicyService service(port);
-        OverlayPolicyUpdate update;
-        update.changes.passthrough = enable;
-        update.expectedFlags = initial;
-        const auto result = service.apply(update);
-        QVERIFY(result.succeeded());
-        const auto actual = result.snapshot.next.flags.value->raw;
+        const auto repository = uwfConfigurationRepository(port);
+        const auto result = repository->applyOverlayPolicy({.passthrough = enable}, expectedBaseline(initial));
+        QVERIFY(!result.failed());
+        const auto actual = result.observedOverlayPolicy->next.flags.observedValue()->raw;
         QCOMPARE(actual & ~OverlayFlags::Passthrough, initial & ~OverlayFlags::Passthrough);
         QCOMPARE((actual & OverlayFlags::Passthrough) != 0, enable);
         QCOMPARE(port->writes.size(), std::size_t{1});
-        QCOMPARE(result.effect, initial == actual ? WriteEffect::None : WriteEffect::Confirmed);
+        QCOMPARE(result.writeEffect(), initial == actual ? WriteEffect::None : WriteEffect::Confirmed);
       }
     }
   }
 
   void optionsUseSeparateDomainCommandsAndObserveOpaqueProviderChanges() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
+    const auto port = std::make_shared<MemoryPolicyUwf>();
     port->values[OverlayProperty::NextOverlayType] = 0;
     port->values[OverlayProperty::NextOverlayFlags] = 0x82;
-    port->onWrite = [&](const OverlayProperty node, const std::int64_t value) { port->values[node] = value | 0x100; };
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update{.changes = {.passthrough = true, .persistent = false, .readOnlyMedia = true}, .expectedFlags = 0x82};
-    const auto result = service.apply(update);
-    QVERIFY(result.succeeded());
+    port->onWrite = [&](const OverlayProperty node, const std::int64_t value) -> std::optional<Response> {
+      port->values[node] = value | 0x100;
+      return std::nullopt;
+    };
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true, .persistent = false, .readOnlyMedia = true}, expectedBaseline(0x82));
+    QVERIFY(!result.failed());
     QCOMPARE(port->optionWrites, (std::vector<std::pair<OverlayOption, bool>>{
                                      {OverlayOption::Passthrough, true}, {OverlayOption::Persistent, false}, {OverlayOption::ReadOnlyMedia, true}}));
-    QCOMPARE(result.snapshot.next.flags.value->raw, std::uint32_t{0x85});
+    QCOMPARE(result.observedOverlayPolicy->next.flags.observedValue()->raw, std::uint32_t{0x85});
 
-    QCOMPARE(service.snapshot().next.flags.value->raw, std::uint32_t{0x185});
+    QCOMPARE(repository->publishedOverlayPolicy().next.flags.observedValue()->raw, std::uint32_t{0x185});
     QCOMPARE(result.steps.size(), std::size_t{3});
-    QCOMPARE(result.steps[0].option, std::optional{OverlayOption::Passthrough});
-    QCOMPARE(result.steps[1].option, std::optional{OverlayOption::Persistent});
-    QCOMPARE(result.steps[2].option, std::optional{OverlayOption::ReadOnlyMedia});
+    QCOMPARE(result.steps[0].message->overlayOption, std::optional{OverlayOption::Passthrough});
+    QCOMPARE(result.steps[1].message->overlayOption, std::optional{OverlayOption::Persistent});
+    QCOMPARE(result.steps[2].message->overlayOption, std::optional{OverlayOption::ReadOnlyMedia});
   }
 
   void ramPassthroughAndDiskPersistentAreDifferent() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
+    const auto port = std::make_shared<MemoryPolicyUwf>();
     port->values[OverlayProperty::NextOverlayType] = 0;
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update;
-    update.changes.passthrough = true;
-    QVERIFY(service.apply(update).succeeded());
-    update.changes.persistent = true;
-    const auto rejected = service.apply(update);
-    QVERIFY(rejected.failure);
-    QCOMPARE(rejected.failure->origin, OverlayPolicyFailureOrigin::Policy);
+    const auto repository = uwfConfigurationRepository(port);
+    OverlayPolicyDelta changes;
+    changes.passthrough = true;
+    QVERIFY(!repository->applyOverlayPolicy(changes, {}).failed());
+    changes.persistent = true;
+    const auto rejected = repository->applyOverlayPolicy(changes, {});
+    QVERIFY(rejected.failed());
+    QVERIFY(firstPolicyFailure(rejected) != nullptr);
+    QCOMPARE(firstPolicyFailure(rejected)->origin, OverlayPolicyFailureOrigin::Policy);
     QCOMPARE(port->writes.size(), std::size_t{1});
     port->values[OverlayProperty::NextOverlayType] = 1;
-    QVERIFY(service.apply(update).succeeded());
+    QVERIFY(!repository->applyOverlayPolicy(changes, {}).failed());
     QCOMPARE(port->values[OverlayProperty::NextOverlayFlags], 3);
   }
 
@@ -492,63 +573,59 @@ class OverlayPolicyTests final : public QObject {
     QFETCH(std::uint32_t, initialFlags);
     QFETCH(bool, persistent);
     QFETCH(bool, allowed);
-    const auto port = std::make_shared<MemoryOverlayOperations>();
+    const auto port = std::make_shared<MemoryPolicyUwf>();
     port->values[OverlayProperty::CurrentFilterEnabled] = currentEnabled;
     port->values[OverlayProperty::NextFilterEnabled] = nextEnabled;
     port->values[OverlayProperty::NextOverlayType] = nextType;
     port->values[OverlayProperty::NextOverlayFlags] = initialFlags;
-    uwf::app::OverlayPolicyService service(port);
+    const auto repository = uwfConfigurationRepository(port);
     const auto mask = persistent ? OverlayFlags::Persistent : OverlayFlags::Passthrough;
     const bool original = (initialFlags & mask) != 0;
-    OverlayPolicyUpdate update;
+    OverlayPolicyDelta changes;
     if (persistent)
-      update.changes.persistent = !original;
+      changes.persistent = !original;
     else
-      update.changes.passthrough = !original;
-    update.expectedFlags = initialFlags;
-    const auto result = service.apply(update);
-    QCOMPARE(result.succeeded(), allowed);
+      changes.passthrough = !original;
+    const auto result = repository->applyOverlayPolicy(changes, expectedBaseline(initialFlags));
+    QCOMPARE(!result.failed(), allowed);
     if (!allowed) {
-      QVERIFY(result.failure);
-      QCOMPARE(result.failure->origin, OverlayPolicyFailureOrigin::Policy);
-      QCOMPARE(result.effect, WriteEffect::None);
-      QVERIFY(result.steps.empty());
+      QVERIFY(firstPolicyFailure(result) != nullptr);
+      QCOMPARE(firstPolicyFailure(result)->origin, OverlayPolicyFailureOrigin::Policy);
+      QCOMPARE(result.writeEffect(), WriteEffect::None);
+      QCOMPARE(result.notAttemptedOperations(), 1);
+      QCOMPARE(result.batchFailures(), 1);
       QVERIFY(port->writes.empty());
       return;
     }
     QCOMPARE(port->writes, (std::vector<std::pair<OverlayProperty, std::int64_t>>{{OverlayProperty::NextOverlayFlags, initialFlags ^ mask}}));
     if (persistent)
-      update.changes.persistent = original;
+      changes.persistent = original;
     else
-      update.changes.passthrough = original;
-    update.expectedFlags = initialFlags ^ mask;
-    QVERIFY(service.apply(update).succeeded());
+      changes.passthrough = original;
+    QVERIFY(!repository->applyOverlayPolicy(changes, expectedBaseline(initialFlags ^ mask)).failed());
     QCOMPARE(port->values[OverlayProperty::NextOverlayFlags], std::int64_t{initialFlags});
     QCOMPARE(port->writes.size(), std::size_t{2});
   }
 
   void unreadableCurrentSessionPreventsFlagWrites() {
     for (const auto mask : {OverlayFlags::Passthrough, OverlayFlags::Persistent, OverlayFlags::ReadOnlyMedia}) {
-      const auto port = std::make_shared<MemoryOverlayOperations>();
-      port->observationFailures[OverlayProperty::CurrentFilterEnabled] = {.origin = OverlayPolicyFailureOrigin::Transport,
-                                                                          .kind = OperationFailureKind::Unavailable,
-                                                                          .node = OverlayProperty::CurrentFilterEnabled,
-                                                                          .message = "Current session unavailable"};
-      uwf::app::OverlayPolicyService service(port);
-      OverlayPolicyUpdate update;
+      const auto port = std::make_shared<MemoryPolicyUwf>();
+      port->observationFailures[OverlayProperty::CurrentFilterEnabled] = {.kind = ErrorKind::Unavailable, .effect = Effect::None, .message = "Unavailable", .diagnostics = {}};
+      const auto repository = uwfConfigurationRepository(port);
+      OverlayPolicyDelta changes;
       if (mask == OverlayFlags::Persistent)
-        update.changes.persistent = true;
+        changes.persistent = true;
       else if (mask == OverlayFlags::Passthrough)
-        update.changes.passthrough = true;
+        changes.passthrough = true;
       else {
         port->values[OverlayProperty::NextOverlayFlags] = OverlayFlags::ReadOnlyMedia;
-        update.changes.readOnlyMedia = false;
+        changes.readOnlyMedia = false;
       }
-      const auto result = service.apply(update);
-      QVERIFY(!result.succeeded());
-      QCOMPARE(result.failure->node, OverlayProperty::CurrentFilterEnabled);
-      QCOMPARE(result.failure->kind, OperationFailureKind::Unavailable);
-      QCOMPARE(result.effect, WriteEffect::None);
+      const auto result = repository->applyOverlayPolicy(changes, {});
+      QVERIFY(result.failed());
+      QVERIFY(firstPolicyFailure(result) != nullptr);
+      QCOMPARE(firstPolicyFailure(result)->node, OverlayProperty::CurrentFilterEnabled);
+      QCOMPARE(result.writeEffect(), WriteEffect::None);
       QVERIFY(port->writes.empty());
     }
   }
@@ -563,226 +640,370 @@ class OverlayPolicyTests final : public QObject {
   void explicitUnchangedOptionsStillRequireAStoppedCurrentSession() {
     QFETCH(bool, persistent);
     QFETCH(bool, current);
-    const auto port = std::make_shared<MemoryOverlayOperations>();
+    const auto port = std::make_shared<MemoryPolicyUwf>();
     port->values[OverlayProperty::CurrentFilterEnabled] = current;
     port->values[OverlayProperty::NextOverlayFlags] = OverlayFlags::Passthrough | OverlayFlags::Persistent;
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update;
+    const auto repository = uwfConfigurationRepository(port);
+    OverlayPolicyDelta changes;
     if (persistent)
-      update.changes.persistent = true;
+      changes.persistent = true;
     else
-      update.changes.passthrough = true;
-    const auto result = service.apply(update);
-    QCOMPARE(result.succeeded(), !current);
-    QCOMPARE(result.effect, WriteEffect::None);
+      changes.passthrough = true;
+    const auto result = repository->applyOverlayPolicy(changes, {});
+    QCOMPARE(!result.failed(), !current);
+    QCOMPARE(result.writeEffect(), WriteEffect::None);
     QCOMPARE(port->writes.size(), current ? std::size_t{0} : std::size_t{1});
-    if (!current) QCOMPARE(result.steps.front().outcome, PolicyStepOutcome::Unchanged);
+    if (!current) {
+      QCOMPARE(result.steps.front().outcome, ConfigurationStepOutcome::Succeeded);
+      QCOMPARE(result.steps.front().writeEffect, WriteEffect::None);
+    }
+  }
+
+  void explicitUnchangedResetStillDispatchesAndRequiresActivePersistentDisk() {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->values[OverlayProperty::CurrentFilterEnabled] = 0;
+    port->values[OverlayProperty::CurrentOverlayType] = 1;
+    port->values[OverlayProperty::CurrentOverlayFlags] = OverlayFlags::Persistent;
+    port->values[OverlayProperty::NextOverlayFlags] = OverlayFlags::Persistent;
+    port->values[OverlayProperty::ResetPersistentState] = 0;
+    const auto repository = uwfConfigurationRepository(port);
+
+    // Same-value Preserve when Current UWF is disabled must fail policy admission without writing.
+    const auto rejected = repository->applyOverlayPolicy({.reset = PersistentReset::Preserve}, {});
+    QVERIFY(rejected.failed());
+    QVERIFY(firstPolicyFailure(rejected) != nullptr);
+    QCOMPARE(firstPolicyFailure(rejected)->origin, OverlayPolicyFailureOrigin::Policy);
+    QVERIFY(port->writes.empty());
+
+    // When Current persistent Disk overlay is active, same-value Preserve dispatches without a shortcut.
+    port->values[OverlayProperty::CurrentFilterEnabled] = 1;
+    const auto accepted = repository->applyOverlayPolicy({.reset = PersistentReset::Preserve}, {});
+    QVERIFY(!accepted.failed());
+    QCOMPARE(accepted.writeEffect(), WriteEffect::None);
+    QCOMPARE(port->writes, (std::vector<std::pair<OverlayProperty, std::int64_t>>{{OverlayProperty::ResetPersistentState, 0}}));
   }
 
   void romChangesInEitherDirectionRequireCurrentFilterOff() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update;
-    update.changes.readOnlyMedia = true;
-    QVERIFY(!service.apply(update).succeeded());  // Disk cannot enable ROM.
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    const auto repository = uwfConfigurationRepository(port);
+    OverlayPolicyDelta changes;
+    changes.readOnlyMedia = true;
+    QVERIFY(repository->applyOverlayPolicy(changes, {}).failed());  // Disk cannot enable ROM.
     port->values[OverlayProperty::NextOverlayType] = 0;
     port->values[OverlayProperty::CurrentFilterEnabled] = 1;
-    QVERIFY(!service.apply(update).succeeded());
+    QVERIFY(repository->applyOverlayPolicy(changes, {}).failed());
     port->values[OverlayProperty::CurrentFilterEnabled] = 0;
-    QVERIFY(service.apply(update).succeeded());
+    QVERIFY(!repository->applyOverlayPolicy(changes, {}).failed());
     port->values[OverlayProperty::CurrentFilterEnabled] = 1;
     port->values[OverlayProperty::CurrentOverlayFlags] = 4;
-    QVERIFY(service.snapshot().current.flags.value->readOnlyMedia());
-    update.changes.readOnlyMedia = false;
-    QVERIFY(!service.apply(update).succeeded());
+    QVERIFY(repository->publishedOverlayPolicy().current.flags.observedValue()->readOnlyMedia());
+    QVERIFY(repository->applyOverlayPolicy(changes, {}).failed());
+    QCOMPARE(port->writes.size(), std::size_t{1});
+    changes.readOnlyMedia = false;
+    QVERIFY(repository->applyOverlayPolicy(changes, {}).failed());
     QCOMPARE(port->writes.size(), std::size_t{1});
     port->values[OverlayProperty::CurrentFilterEnabled] = 0;
-    QVERIFY(service.apply(update).succeeded());
+    QVERIFY(!repository->applyOverlayPolicy(changes, {}).failed());
     QCOMPARE(port->values[OverlayProperty::NextOverlayFlags], 0);
     QCOMPARE(port->writes.size(), std::size_t{2});
-    QVERIFY(service.snapshot().current.flags.value->readOnlyMedia());  // Next changes do not alter loaded Current flags.
+    QVERIFY(repository->publishedOverlayPolicy().current.flags.observedValue()->readOnlyMedia());  // Next changes do not alter loaded Current flags.
   }
 
-  void resetSelectionDoesNotInventOneShotSemanticsOrDiagnosticGuards() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
+  void resetRequiresTheLoadedAndScheduledPersistentDisk() {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
     port->values[OverlayProperty::CurrentFilterEnabled] = 1;
     port->values[OverlayProperty::CurrentOverlayType] = 0;
     port->values[OverlayProperty::NextOverlayType] = 0;
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update;
-    update.changes.reset = PersistentReset::UseSavedMode;
-    QVERIFY(!service.apply(update).succeeded());
+    const auto repository = uwfConfigurationRepository(port);
+    OverlayPolicyDelta changes;
+    changes.reset = PersistentReset::UseSavedMode;
+    QVERIFY(repository->applyOverlayPolicy(changes, {}).failed());
     QVERIFY(port->writes.empty());
     port->values[OverlayProperty::ResetPersistentState] = 255;
-    QCOMPARE(service.snapshot().resetMode(), PersistentReset::UseSavedMode);
-    QCOMPARE(service.snapshot().currentPersistentDisk(), false);
-    update.changes.reset = PersistentReset::Clear;
-    QVERIFY(service.apply(update).succeeded());
-    QCOMPARE(service.snapshot().resetMode(), PersistentReset::Clear);
+    QCOMPARE(repository->publishedOverlayPolicy().resetMode(), PersistentReset::UseSavedMode);
+    QCOMPARE(repository->publishedOverlayPolicy().currentPersistentDisk(), false);
+    changes.reset = PersistentReset::Clear;
+    QVERIFY(repository->applyOverlayPolicy(changes, {}).failed());
+    port->values[OverlayProperty::CurrentOverlayType] = 1;
+    port->values[OverlayProperty::CurrentOverlayFlags] = OverlayFlags::Persistent;
+    QVERIFY(repository->applyOverlayPolicy(changes, {}).failed());
+    port->values[OverlayProperty::NextOverlayType] = 1;
+    QVERIFY(repository->applyOverlayPolicy(changes, {}).failed());
+    QVERIFY(port->writes.empty());
+    port->values[OverlayProperty::NextOverlayFlags] = OverlayFlags::Persistent;
+    QVERIFY(!repository->applyOverlayPolicy(changes, {}).failed());
+    QCOMPARE(repository->publishedOverlayPolicy().resetMode(), PersistentReset::Clear);
     QCOMPARE(port->values[OverlayProperty::ResetPersistentState], 1);
     port->values[OverlayProperty::ResetPersistentState] = 17;
-    QVERIFY(!service.snapshot().resetMode());
+    QVERIFY(!repository->publishedOverlayPolicy().resetMode());
   }
 
   void conflictsAndAllValidationPrecedeWrites() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update;
-    update.changes.passthrough = true;
-    update.expectedFlags = 1;
-    QCOMPARE(service.apply(update).failure->origin, OverlayPolicyFailureOrigin::Conflict);
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    const auto repository = uwfConfigurationRepository(port);
+    OverlayPolicyDelta changes;
+    changes.passthrough = true;
+    const auto conflict = repository->applyOverlayPolicy(changes, expectedBaseline(0x40));
+    QVERIFY(firstPolicyFailure(conflict) != nullptr);
+    QCOMPARE(firstPolicyFailure(conflict)->origin, OverlayPolicyFailureOrigin::Conflict);
     QVERIFY(port->writes.empty());
-    update.expectedFlags = 0;
-    update.changes.reset = static_cast<PersistentReset>(2);
-    QCOMPARE(service.apply(update).failure->origin, OverlayPolicyFailureOrigin::Policy);
+
+    changes.reset = static_cast<PersistentReset>(2);
+    const auto invalid = repository->applyOverlayPolicy(changes, expectedBaseline(0));
+    QVERIFY(firstPolicyFailure(invalid) != nullptr);
+    QCOMPARE(firstPolicyFailure(invalid)->origin, OverlayPolicyFailureOrigin::Policy);
     QVERIFY(port->writes.empty());
-    update.changes.reset = PersistentReset::Clear;
-    port->observationFailures[OverlayProperty::ResetPersistentState] = {.origin = OverlayPolicyFailureOrigin::Provider,
-                                                                        .kind = OperationFailureKind::AccessDenied};
-    QVERIFY(!service.apply(update).succeeded());
+
+    changes.reset = PersistentReset::Clear;
+    port->observationFailures[OverlayProperty::ResetPersistentState] = {.kind = ErrorKind::AccessDenied, .effect = Effect::None, .message = "denied", .diagnostics = {}};
+    QVERIFY(repository->applyOverlayPolicy(changes, expectedBaseline(0)).failed());
     QVERIFY(port->writes.empty());
   }
 
   void partialFailureRetainsEarlierEffectsAndNeverReplays() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->onWrite = [&](OverlayProperty node, std::int64_t value) {
-      if (node == OverlayProperty::ResetPersistentState)
-        throw OverlayPolicyError(
-            {.origin = OverlayPolicyFailureOrigin::Provider, .kind = OperationFailureKind::AccessDenied, .node = node, .message = "denied"});
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->onWrite = [&](OverlayProperty node, std::int64_t value) -> std::optional<Response> {
+      if (port->writes.size() == 2) return failureResponse({.kind = ErrorKind::AccessDenied, .effect = Effect::None, .message = "denied", .diagnostics = {}});
       port->values.at(node) = value;
+      return std::nullopt;
     };
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update;
-    update.changes.passthrough = true;
-    update.changes.reset = PersistentReset::Clear;
-    const auto result = service.apply(update);
-    QVERIFY(!result.succeeded());
-    QCOMPARE(result.effect, WriteEffect::Confirmed);
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true, .persistent = true}, {});
+    QVERIFY(result.failed());
+    QCOMPARE(result.writeEffect(), WriteEffect::Confirmed);
     QVERIFY(result.reconciliationRequired());
-    QCOMPARE(result.steps[0].outcome, PolicyStepOutcome::Confirmed);
-    QCOMPARE(result.steps[1].outcome, PolicyStepOutcome::Failed);
+    QCOMPARE(result.steps[0].outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(result.steps[0].writeEffect, WriteEffect::Confirmed);
+    QCOMPARE(result.steps[1].outcome, ConfigurationStepOutcome::Failed);
+    QCOMPARE(result.steps[1].writeEffect, WriteEffect::None);
+    QVERIFY(firstPolicyFailure(result) != nullptr);
+    QCOMPARE(firstPolicyFailure(result)->effect, WriteEffect::None);
     QCOMPARE(port->writes.size(), std::size_t{2});
     QCOMPARE(port->values[OverlayProperty::NextOverlayFlags], 1);  // No rollback.
-    QCOMPARE(port->values[OverlayProperty::ResetPersistentState], 0);
+    QVERIFY(!result.observedOverlayPolicy->next.flags.observedValue()->persistent());
   }
 
   void ambiguousWriteIsNeitherReadBackNorRetried() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    uwf::app::OverlayPolicyService service(port);
-    port->onWrite = [&](OverlayProperty node, std::int64_t value) {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    const auto repository = uwfConfigurationRepository(port);
+    port->onWrite = [&](OverlayProperty node, std::int64_t value) -> std::optional<Response> {
       port->values.at(node) = value;
-      throw OverlayPolicyError({.origin = OverlayPolicyFailureOrigin::Transport,
-                                .kind = OperationFailureKind::Unavailable,
-                                .node = node,
-                                .message = "lost reply",
-                                .effect = WriteEffect::Uncertain});
+      return failureResponse({.kind = ErrorKind::Unavailable, .effect = Effect::Uncertain, .message = "lost reply", .diagnostics = {}});
     };
-    const auto failed = service.apply({.changes = {.passthrough = true}});
-    QVERIFY(!failed.succeeded());
-    QCOMPARE(failed.effect, WriteEffect::Uncertain);
-    QCOMPARE(failed.steps[0].outcome, PolicyStepOutcome::Uncertain);
-    QVERIFY(!failed.steps[0].observed);
-    QVERIFY(!failed.snapshot.next.flags.value);
+    const auto failed = repository->applyOverlayPolicy({.passthrough = true}, {});
+    QVERIFY(failed.failed());
+    QCOMPARE(failed.writeEffect(), WriteEffect::Uncertain);
+    QCOMPARE(failed.steps[0].outcome, ConfigurationStepOutcome::Failed);
+    QVERIFY(!failed.observedOverlayPolicy->next.flags.isAvailable());
     QCOMPARE(port->writes.size(), std::size_t{1});
   }
+
   void failedSetterDoesNotReadOrUpgradeWriteEvidence_data() {
     QTest::addColumn<int>("writeEffect");
     QTest::addColumn<bool>("matches");
-    for (const auto effect : {WriteEffect::None, WriteEffect::Confirmed, WriteEffect::Uncertain})
+    for (const auto effect : {Effect::None, Effect::Confirmed, Effect::Uncertain})
       for (const bool matches : {false, true})
         QTest::newRow(qUtf8Printable(QStringLiteral("effect-%1-match-%2").arg(static_cast<int>(effect)).arg(matches))) << static_cast<int>(effect) << matches;
   }
   void failedSetterDoesNotReadOrUpgradeWriteEvidence() {
     QFETCH(int, writeEffect);
     QFETCH(bool, matches);
-    const auto effect = static_cast<WriteEffect>(writeEffect);
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->onWrite = [&](const OverlayProperty node, const std::int64_t value) {
+    const auto compatEffect = static_cast<Effect>(writeEffect);
+    const auto expectedWriteEffect =
+        compatEffect == Effect::None ? WriteEffect::None : compatEffect == Effect::Confirmed ? WriteEffect::Confirmed : WriteEffect::Uncertain;
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->onWrite = [&](const OverlayProperty node, const std::int64_t value) -> std::optional<Response> {
       if (matches) port->values[node] = value;
-      throw OverlayPolicyError({.origin = OverlayPolicyFailureOrigin::Provider, .node = node, .message = "incomplete side effect", .effect = effect});
+      return failureResponse({.kind = ErrorKind::Failed, .effect = compatEffect, .message = "incomplete side effect", .diagnostics = {}});
     };
-    uwf::app::OverlayPolicyService service(port);
-    OverlayPolicyUpdate update;
-    update.changes.passthrough = true;
-    update.changes.reset = PersistentReset::Clear;
-    const auto result = service.apply(update);
-    QVERIFY(!result.succeeded());
-    QCOMPARE(result.effect, effect == WriteEffect::None ? WriteEffect::None : WriteEffect::Uncertain);
-    QCOMPARE(result.steps.front().outcome, effect == WriteEffect::None ? PolicyStepOutcome::Failed : PolicyStepOutcome::Uncertain);
-    QVERIFY(!result.steps.front().observed);
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true, .persistent = true}, {});
+    QVERIFY(result.failed());
+    QCOMPARE(result.writeEffect(), expectedWriteEffect);
+    QVERIFY(firstPolicyFailure(result) != nullptr);
+    QCOMPARE(firstPolicyFailure(result)->effect, expectedWriteEffect);
+    QCOMPARE(result.steps.front().writeEffect, expectedWriteEffect);
+    QCOMPARE(result.steps.front().outcome, ConfigurationStepOutcome::Failed);
 
-    QCOMPARE(result.steps.back().outcome, PolicyStepOutcome::NotAttempted);
-    QCOMPARE(result.failure->message, std::string("incomplete side effect"));
+    QCOMPARE(result.steps.back().outcome, ConfigurationStepOutcome::NotAttempted);
+    QCOMPARE(firstPolicyFailure(result)->message, std::string("incomplete side effect"));
     QCOMPARE(port->writes.size(), std::size_t{1});
   }
 
   void batchUsesOnlyPublishedStateAndWriteReceipts() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    uwf::app::OverlayPolicyService service(port);
-    const auto result = service.apply({.changes = {.passthrough = true, .reset = PersistentReset::Clear}});
-    QVERIFY(result.succeeded());
-    QCOMPARE(result.effect, WriteEffect::Confirmed);
-    QCOMPARE(result.steps[1].outcome, PolicyStepOutcome::Confirmed);
-    QCOMPARE(result.snapshot.next.flags.value->raw, OverlayFlags::Passthrough);
-    QCOMPARE(result.snapshot.resetPersistentState.value, std::optional<std::int64_t>{1});
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true, .persistent = true}, {});
+    QVERIFY(!result.failed());
+    QCOMPARE(result.writeEffect(), WriteEffect::Confirmed);
+    QCOMPARE(result.steps[1].outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(result.steps[1].writeEffect, WriteEffect::Confirmed);
+    QCOMPARE(result.observedOverlayPolicy->next.flags.observedValue()->raw, OverlayFlags::Passthrough | OverlayFlags::Persistent);
     QCOMPARE(port->writes.size(), std::size_t{2});
   }
+
   void laterReadFailureDoesNotTurnAConfirmedCommandIntoFailure() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->onWrite = [&](OverlayProperty node, std::int64_t value) {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->onWrite = [&](OverlayProperty node, std::int64_t value) -> std::optional<Response> {
       port->values.at(node) = value;
-      port->observationFailures[node] = {.origin = OverlayPolicyFailureOrigin::Provider, .kind = OperationFailureKind::AccessDenied, .node = node};
+      port->observationFailures[node] = {.kind = ErrorKind::AccessDenied, .effect = Effect::None, .message = "denied", .diagnostics = {}};
+      return std::nullopt;
     };
-    uwf::app::OverlayPolicyService service(port);
-    const auto result = service.apply({.changes = {.passthrough = true}});
-    QVERIFY(result.succeeded());
-    QCOMPARE(result.effect, WriteEffect::Confirmed);
-    QVERIFY(!result.reconciliationRequired());
-    QCOMPARE(result.steps[0].observed, 1);
-    QVERIFY(result.snapshot.next.flags.value->passthrough());
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true}, {});
+    QVERIFY(!result.failed());
+    QCOMPARE(result.writeEffect(), WriteEffect::Confirmed);
+    QVERIFY(result.reconciliationRequired());
+    QVERIFY(result.observedOverlayPolicy->next.flags.observedValue()->passthrough());
     QCOMPARE(port->writes.size(), std::size_t{1});
 
-    QCOMPARE(service.snapshot().next.flags.status, PolicyObservationStatus::Failed);
+    QVERIFY(repository->publishedOverlayPolicy().next.flags.isFailed());
   }
+
   void receiptSnapshotRetainsEarlierAcknowledgedValues() {
     uwf::clearLogLines();
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->onWrite = [&](OverlayProperty node, std::int64_t value) {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->onWrite = [&](OverlayProperty node, std::int64_t value) -> std::optional<Response> {
       port->values.at(node) = value;
-      if (node == OverlayProperty::ResetPersistentState) port->values[OverlayProperty::NextOverlayFlags] = 0;
+      if (port->writes.size() == 2) port->values[node] = 0;
+      return std::nullopt;
     };
-    uwf::app::OverlayPolicyService service(port);
-    const auto result = service.apply({.changes = {.passthrough = true, .reset = PersistentReset::Clear}});
-    QVERIFY(result.succeeded());
-    QVERIFY(!result.reconciliationRequired());
-    QCOMPARE(result.effect, WriteEffect::Confirmed);
-    QCOMPARE(result.steps[0].outcome, PolicyStepOutcome::Confirmed);
-    QCOMPARE(result.steps[0].observed, 1);
-    QCOMPARE(result.snapshot.next.flags.value->raw, OverlayFlags::Passthrough);
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true, .persistent = true}, {});
+    QVERIFY(!result.failed());
+    QCOMPARE(result.writeEffect(), WriteEffect::Confirmed);
+    QCOMPARE(result.steps[0].outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(result.steps[0].writeEffect, WriteEffect::Confirmed);
+    QCOMPARE(result.observedOverlayPolicy->next.flags.observedValue()->raw, OverlayFlags::Passthrough | OverlayFlags::Persistent);
     QCOMPARE(port->writes.size(), std::size_t{2});
 
     QVERIFY(logRecords('E').isEmpty());
-    QCOMPARE(service.snapshot().next.flags.value->raw, std::uint32_t{0});
+    QCOMPARE(repository->publishedOverlayPolicy().next.flags.observedValue()->raw, std::uint32_t{0});
   }
+
   void batchCompletesWithoutAProviderObservationAfterItsWrites() {
-    const auto port = std::make_shared<MemoryOverlayOperations>();
-    port->onWrite = [&](OverlayProperty node, std::int64_t value) {
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    port->onWrite = [&](OverlayProperty node, std::int64_t value) -> std::optional<Response> {
       port->values.at(node) = value;
-      if (node == OverlayProperty::ResetPersistentState)
-        port->observationFailures[OverlayProperty::NextOverlayFlags] = {
-            .origin = OverlayPolicyFailureOrigin::Provider, .kind = OperationFailureKind::AccessDenied, .node = OverlayProperty::NextOverlayFlags};
+      if (port->writes.size() == 2)
+        port->observationFailures[OverlayProperty::NextOverlayFlags] = {.kind = ErrorKind::AccessDenied, .effect = Effect::None, .message = "denied", .diagnostics = {}};
+      return std::nullopt;
     };
-    uwf::app::OverlayPolicyService service(port);
-    const auto result = service.apply({.changes = {.passthrough = true, .reset = PersistentReset::Clear}});
-    QVERIFY(result.succeeded());
-    QVERIFY(!result.reconciliationRequired());
-    QCOMPARE(result.effect, WriteEffect::Confirmed);
-    QCOMPARE(result.steps[0].outcome, PolicyStepOutcome::Confirmed);
-    QCOMPARE(result.steps[1].outcome, PolicyStepOutcome::Confirmed);
-    QVERIFY(result.snapshot.next.flags.value->passthrough());
+    const auto repository = uwfConfigurationRepository(port);
+    const auto result = repository->applyOverlayPolicy({.passthrough = true, .persistent = true}, {});
+    QVERIFY(!result.failed());
+    QCOMPARE(result.writeEffect(), WriteEffect::Confirmed);
+    QCOMPARE(result.steps[0].outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(result.steps[0].writeEffect, WriteEffect::Confirmed);
+    QCOMPARE(result.steps[1].outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(result.steps[1].writeEffect, WriteEffect::Confirmed);
+    QVERIFY(result.observedOverlayPolicy->next.flags.observedValue()->passthrough());
     QCOMPARE(port->writes.size(), std::size_t{2});
 
-    QCOMPARE(service.snapshot().next.flags.status, PolicyObservationStatus::Failed);
+    QVERIFY(repository->publishedOverlayPolicy().next.flags.isFailed());
+  }
+
+  void snapshotDoesNotBlockBehindAnInFlightApply() {
+    using namespace std::chrono_literals;
+    const auto port = std::make_shared<MemoryPolicyUwf>();
+    std::promise<void> entered, release;
+    auto enteredFuture = entered.get_future();
+    auto releaseFuture = release.get_future().share();
+    bool released = false;
+    const auto finish = qScopeGuard([&] {
+      if (!released) release.set_value();
+    });
+    port->onWrite = [&](OverlayProperty node, std::int64_t value) -> std::optional<Response> {
+      entered.set_value();
+      releaseFuture.wait();
+      port->values[node] = value;
+      return std::nullopt;
+    };
+    const auto repository = uwfConfigurationRepository(port);
+    auto writer = std::async(std::launch::async, [&] { return repository->applyOverlayPolicy({.passthrough = true}, {}); });
+    QVERIFY(enteredFuture.wait_for(2s) == std::future_status::ready);
+    auto reader = std::async(std::launch::async, [&] { return repository->publishedOverlayPolicy(); });
+    QVERIFY(reader.wait_for(2s) == std::future_status::ready);
+    QVERIFY(reader.get().transportAvailable);
+    release.set_value();
+    released = true;
+    QVERIFY(!writer.get().failed());
+  }
+
+  void ramToDiskRequiresExplicitOverlayFlagsWhileDiskToRamAllowsUnsupported() {
+    using uwf::core::OverlayType;
+    auto makePlan = [](const OverlayType initialType, const OverlayType targetType, const PolicyObservation<OverlayFlags>& nextFlags) {
+      ConfigurationReviewInput input;
+      input.snapshot.uwfAvailable = true;
+      input.snapshot.current.filter.enabled = false;
+      input.snapshot.next.filter.enabled = false;
+      input.snapshot.next.overlay.type = initialType;
+      input.snapshot.next.overlay.maximumSizeMb = 2048;
+      input.policy.transportAvailable = true;
+      input.policy.current.filterEnabled = PolicyObservation<bool>::available(false);
+      input.policy.next.filterEnabled = PolicyObservation<bool>::available(false);
+      input.policy.next.overlayType = PolicyObservation<std::int64_t>::available(static_cast<std::int64_t>(initialType));
+      input.policy.next.flags = nextFlags;
+      input.policy.resetPersistentState = PolicyObservation<std::int64_t>::unsupported();
+      input.changes.settings.setOverlay.type = targetType;
+      return reviewApplicationConfiguration(std::move(input));
+    };
+
+    const auto unsupported = PolicyObservation<OverlayFlags>::unsupported();
+    // Disk -> RAM sets allowUnsupportedFlags and validates cleanly on WMI-only.
+    const auto diskToRam = makePlan(OverlayType::Disk, OverlayType::RAM, unsupported);
+    const auto diskToRamTarget = configurationOverlayTarget(diskToRam);
+    QVERIFY(diskToRamTarget.flagMask != 0);
+    QVERIFY(diskToRamTarget.allowUnsupportedFlags);
+    QVERIFY(validateOverlayPolicyPlan(diskToRam).valid());
+
+    // RAM -> Disk requires explicit Next.OverlayFlags so any active Read-Only Media bit is
+    // confirmed clear before switching to Disk; Unsupported flags fail closed with FlagsUnavailable.
+    const auto ramToDisk = makePlan(OverlayType::RAM, OverlayType::Disk, unsupported);
+    const auto ramToDiskTarget = configurationOverlayTarget(ramToDisk);
+    QVERIFY(ramToDiskTarget.flagMask != 0);
+    QVERIFY(!ramToDiskTarget.allowUnsupportedFlags);
+    const auto validation = validateOverlayPolicyPlan(ramToDisk);
+    QVERIFY(!validation.valid());
+    QCOMPARE(validation.conflicts.front().issue, OverlayPolicyIssue::FlagsUnavailable);
+    QVERIFY_THROWS_EXCEPTION(OverlayPolicyError, (void)configurationPhases(ramToDisk));
+
+    // When Next.OverlayFlags IS available and ROM is set, RAM -> Disk without disabling ROM
+    // is rejected with MediaNeedsRam; explicitly disabling ROM emits a BeforeSettings ROM-clear phase.
+    const auto romFlags = PolicyObservation<OverlayFlags>::available(OverlayFlags{OverlayFlags::ReadOnlyMedia});
+    const auto ramToDiskStillRom = makePlan(OverlayType::RAM, OverlayType::Disk, romFlags);
+    const auto romConflict = validateOverlayPolicyPlan(ramToDiskStillRom);
+    QVERIFY(!romConflict.valid());
+    QCOMPARE(romConflict.conflicts.front().issue, OverlayPolicyIssue::MediaNeedsRam);
+
+    ConfigurationReviewInput clearRomInput;
+    clearRomInput.snapshot.uwfAvailable = true;
+    clearRomInput.snapshot.current.filter.enabled = false;
+    clearRomInput.snapshot.next.filter.enabled = false;
+    clearRomInput.snapshot.next.overlay.type = OverlayType::RAM;
+    clearRomInput.snapshot.next.overlay.maximumSizeMb = 2048;
+    clearRomInput.policy.transportAvailable = true;
+    clearRomInput.policy.current.filterEnabled = PolicyObservation<bool>::available(false);
+    clearRomInput.policy.next.filterEnabled = PolicyObservation<bool>::available(false);
+    clearRomInput.policy.next.overlayType = PolicyObservation<std::int64_t>::available(static_cast<std::int64_t>(OverlayType::RAM));
+    clearRomInput.policy.next.flags = romFlags;
+    clearRomInput.policy.resetPersistentState = PolicyObservation<std::int64_t>::unsupported();
+    clearRomInput.changes.settings.setOverlay.type = OverlayType::Disk;
+    clearRomInput.changes.overlayPolicy.readOnlyMedia = false;
+    const auto ramToDiskWithRom = reviewApplicationConfiguration(std::move(clearRomInput));
+    QVERIFY(validateOverlayPolicyPlan(ramToDiskWithRom).valid());
+    const auto phases = configurationPhases(ramToDiskWithRom);
+    QVERIFY(!phases.empty());
+    const auto* beforeFlags = std::get_if<ConfigurationOverlayPolicyPhase>(&phases.front());
+    QVERIFY(beforeFlags != nullptr);
+    QCOMPARE(beforeFlags->order, OverlayPolicyPhaseOrder::BeforeSettings);
+    QCOMPARE(beforeFlags->changes.readOnlyMedia, std::optional{false});
+
+    // Disk -> Disk no-op requires no flag observation.
+    const auto noopDisk = makePlan(OverlayType::Disk, OverlayType::Disk, unsupported);
+    QCOMPARE(configurationOverlayTarget(noopDisk).flagMask, std::uint32_t{0});
+    QVERIFY(!configurationOverlayTarget(noopDisk).allowUnsupportedFlags);
+    QVERIFY(validateOverlayPolicyPlan(noopDisk).valid());
   }
 };
 }  // namespace

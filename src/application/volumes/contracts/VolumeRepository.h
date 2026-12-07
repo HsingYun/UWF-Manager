@@ -2,6 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -13,7 +14,7 @@ namespace uwf::app {
 class VolumeRepository {
  public:
   virtual ~VolumeRepository() = default;
-  [[nodiscard]] virtual std::vector<core::VolumeInfo> read() const = 0;
+  [[nodiscard]] virtual std::vector<core::VolumeInfo> read(std::stop_token stop = {}) const = 0;
   [[nodiscard]] virtual std::string driveForPath(const std::string& path) const = 0;
   // Complete mount paths, including directory mounts. A mount's host drive is
   // not a drive-letter alias for the mounted volume.

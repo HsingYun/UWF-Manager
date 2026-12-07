@@ -3,16 +3,18 @@
 #pragma once
 
 #include <QPoint>
+#include <QPointer>
 #include <QSize>
 #include <QVBoxLayout>
+#include <QVector>
 
 #include "design/DesignTokens.h"
 #include "presentation/controls/layout/FlexibleColumnLayout.h"
+#include "presentation/dialogs/DialogWindow.h"
 
 class QDialog;
-class QDialogButtonBox;
 class QFrame;
-class QLabel;
+class QScreen;
 
 namespace uwf::ui {
 
@@ -23,6 +25,7 @@ enum class DialogContent { Scrollable, Form };
 // Presentation only: callers retain ownership of action semantics, results,
 // modality, cancellation and task lifetime.
 class DialogLayout final : public QVBoxLayout {
+  Q_OBJECT
  public:
   explicit DialogLayout(QDialog* dialog, DialogContent content = DialogContent::Scrollable, QSize initialSize = {}, QSize minimumSize = {});
 
@@ -31,23 +34,21 @@ class DialogLayout final : public QVBoxLayout {
   void setAutoSizeToContent(bool enabled) { m_autoSizeToContent = enabled; }
   void setActionMetrics(int paddingX, int paddingY, int minimumHeight);
   void setDividerColor(design::Color color);
-  void setActions(QDialogButtonBox* buttons);
-  void setActions(QDialogButtonBox* buttons, QLabel* hint);
-  void setActions(QDialogButtonBox* buttons, QWidget* leadingContent);
-  void setActions(QWidget* actions, QWidget* leadingContent);
-  void setActions(QDialogButtonBox* buttons, QDialogButtonBox* auxiliary);
-  void setActions(QDialogButtonBox* buttons, QDialogButtonBox* auxiliary, QWidget* trailingInformation);
+  void setActions(QWidget* actions, QWidget* leading = nullptr, QWidget* trailingInformation = nullptr);
 
  protected:
   bool eventFilter(QObject* object, QEvent* event) override;
 
  private:
+  void applyHeaderStyle(DialogWindow::HeaderStyle style);
+  void queueAdaptiveUpdate(bool refit);
   void fitToContent();
   void updateAdaptiveSize();
   void updateChromeMinimums();
+  [[nodiscard]] int footerBaseHeight() const;
+  [[nodiscard]] QScreen* resolveTargetScreen(bool initial) const;
   [[nodiscard]] QRect availableWorkArea() const;
   [[nodiscard]] QSize availableClientSize() const;
-  void setActionWidgets(QWidget* buttons, QWidget* leading, QWidget* trailingInformation = nullptr);
   [[nodiscard]] int contentHeight() const;
   [[nodiscard]] int chromeHeight() const;
 
@@ -56,12 +57,13 @@ class DialogLayout final : public QVBoxLayout {
   FlexibleColumnLayout* m_body;
   QFrame* m_footer;
   QWidget* m_header = nullptr;
-  QWidget* m_leadingContent = nullptr;
+  QPointer<QWidget> m_leadingContent;
   VerticalScrollArea* m_scroll = nullptr;
   bool m_fitContent;
   bool m_autoSizeToContent = false;
   bool m_initialized = false;
   bool m_updateQueued = false;
+  bool m_refitPending = false;
   bool m_fitting = false;
   int m_initialHeight = 0;
   int m_actionPaddingX;
@@ -69,6 +71,7 @@ class DialogLayout final : public QVBoxLayout {
   int m_actionHeight;
   QPoint m_center;
   QSize m_minimumSize;
+  QVector<QPointer<QWidget>> m_hiddenByReplace;
 };
 
 }  // namespace uwf::ui

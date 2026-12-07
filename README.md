@@ -16,7 +16,7 @@ UWF exposes current- and next-session state separately. Changes to filter enable
 
 UWF replaces the earlier Enhanced Write Filter (EWF) and File-Based Write Filter (FBWF). It is suitable for stateless Windows kiosks, point-of-sale terminals, ATMs, medical devices, computer-lab workstations, and digital signage.
 
-> **Note**: *Servicing mode* (`uwfmgr filter enable-servicing` / `disable-servicing`, used to suspend the filter for Windows Update or scheduled maintenance) is not planned.
+> **Note**: *Servicing mode* (`uwfmgr servicing enable` / `disable`, used to suspend the filter for Windows Update or scheduled maintenance) is supported via the command-line interface; the graphical interface does not provide a dedicated entry for it.
 
 ## Features
 
@@ -64,8 +64,8 @@ Select **Export interface settings** in the About dialog to save the current the
 ## Build
 
 - C++20
-- CMake ≥ 3.16
-- Qt 6 (Widgets, Svg, Network, LinguistTools)
+- CMake ≥ 3.22
+- Qt ≥ 6.10 (Widgets, Svg, LinguistTools)
 - A Windows-targeting compiler (MSVC, clang-cl, MSYS2 clang64, mingw-w64)
 
 ```sh

@@ -38,7 +38,7 @@ void WmiApiBehaviorTests::wmiValueConversionsRejectLossAndNonFiniteInputs() {
   QCOMPARE(uwf::windows::wmi::WmiValue::fromBool(true).toBool(), true);
   QCOMPARE(uwf::windows::wmi::WmiValue::fromInt(-1).toInt(), -1);
   QCOMPARE(uwf::windows::wmi::WmiValue::fromUInt(std::numeric_limits<uint32_t>::max()).toUInt(), std::numeric_limits<uint32_t>::max());
-  QCOMPARE(uwf::windows::wmi::WmiValue::fromString("18446744073709551615").toULongLong(), std::numeric_limits<uint64_t>::max());
+  QCOMPARE(uwf::windows::wmi::WmiValue::fromString("18446744073709551615").toUInt64(), std::numeric_limits<uint64_t>::max());
   QCOMPARE(uwf::windows::wmi::WmiValue::fromString("false").toBool(), false);
   QCOMPARE(uwf::windows::wmi::WmiValue::fromDouble(1.5).toDouble(), 1.5);
 
@@ -54,7 +54,7 @@ void WmiApiBehaviorTests::wmiValueConversionsRejectLossAndNonFiniteInputs() {
 
 void WmiApiBehaviorTests::wmiValueConversionMatrixCoversKindsAndBoundaries() {
   QCOMPARE(uwf::windows::wmi::WmiValue::fromBool(false).toInt64(), int64_t{0});
-  QCOMPARE(uwf::windows::wmi::WmiValue::fromBool(true).toULongLong(), uint64_t{1});
+  QCOMPARE(uwf::windows::wmi::WmiValue::fromBool(true).toUInt64(), uint64_t{1});
   QCOMPARE(uwf::windows::wmi::WmiValue::fromBool(true).toDouble(), 1.0);
   QCOMPARE(uwf::windows::wmi::WmiValue::fromBool(false).toString(), std::string("false"));
 
@@ -62,9 +62,9 @@ void WmiApiBehaviorTests::wmiValueConversionMatrixCoversKindsAndBoundaries() {
   QCOMPARE(uwf::windows::wmi::WmiValue::fromInt(std::numeric_limits<int32_t>::max()).toInt(), std::numeric_limits<int32_t>::max());
   QCOMPARE(uwf::windows::wmi::WmiValue::fromInt(std::numeric_limits<int64_t>::min()).toInt64(), std::numeric_limits<int64_t>::min());
   QCOMPARE(uwf::windows::wmi::WmiValue::fromInt(std::numeric_limits<int64_t>::max()).toInt64(), std::numeric_limits<int64_t>::max());
-  QCOMPARE(uwf::windows::wmi::WmiValue::fromUInt(std::numeric_limits<uint64_t>::max()).toULongLong(), std::numeric_limits<uint64_t>::max());
+  QCOMPARE(uwf::windows::wmi::WmiValue::fromUInt(std::numeric_limits<uint64_t>::max()).toUInt64(), std::numeric_limits<uint64_t>::max());
   QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError,
-                           (void)uwf::windows::wmi::WmiValue::fromInt(std::numeric_limits<int64_t>::min()).toULongLong());
+                           (void)uwf::windows::wmi::WmiValue::fromInt(std::numeric_limits<int64_t>::min()).toUInt64());
   QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError,
                            (void)uwf::windows::wmi::WmiValue::fromUInt(static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1).toInt64());
 
@@ -75,7 +75,7 @@ void WmiApiBehaviorTests::wmiValueConversionMatrixCoversKindsAndBoundaries() {
   QCOMPARE(uwf::windows::wmi::WmiValue::fromDouble(-0.0).toBool(), false);
   QCOMPARE(uwf::windows::wmi::WmiValue::fromDouble(42.0).toInt64(), int64_t{42});
   QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)uwf::windows::wmi::WmiValue::fromDouble(42.5).toInt64());
-  QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)uwf::windows::wmi::WmiValue::fromDouble(-1.0).toULongLong());
+  QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)uwf::windows::wmi::WmiValue::fromDouble(-1.0).toUInt64());
   QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError,
                            (void)uwf::windows::wmi::WmiValue::fromDouble(std::numeric_limits<double>::quiet_NaN()).toBool());
 
@@ -83,15 +83,15 @@ void WmiApiBehaviorTests::wmiValueConversionMatrixCoversKindsAndBoundaries() {
     QCOMPARE(uwf::windows::wmi::WmiValue::fromString(value).toBool(), value[0] == 't' || value[0] == 'T');
   }
   QCOMPARE(uwf::windows::wmi::WmiValue::fromString("-9223372036854775808").toInt64(), std::numeric_limits<int64_t>::min());
-  QCOMPARE(uwf::windows::wmi::WmiValue::fromString("18446744073709551615").toULongLong(), std::numeric_limits<uint64_t>::max());
+  QCOMPARE(uwf::windows::wmi::WmiValue::fromString("18446744073709551615").toUInt64(), std::numeric_limits<uint64_t>::max());
   for (const auto* value : {"", " ", "+1", "01x", "18446744073709551616", "-9223372036854775809"}) {
-    QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)uwf::windows::wmi::WmiValue::fromString(value).toULongLong());
+    QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)uwf::windows::wmi::WmiValue::fromString(value).toUInt64());
   }
 
   const uwf::windows::wmi::WmiValue missing;
   QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)missing.toBool());
   QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)missing.toInt64());
-  QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)missing.toULongLong());
+  QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)missing.toUInt64());
   QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)missing.toDouble());
   QVERIFY_THROWS_EXCEPTION(uwf::windows::wmi::WmiValueConversionError, (void)missing.toString());
 }
@@ -131,8 +131,8 @@ void WmiApiBehaviorTests::embeddedMofDecodingHandlesEscapesAndMissingFields() {
 void WmiApiBehaviorTests::embeddedMofStringsPreserveSerializedCharacters_data() {
   QTest::addColumn<QString>("serialized");
   QTest::addColumn<QString>("expected");
-  // Captured from an in-memory IWbemClassObject::GetObjectText probe. The
-  // provider's escaped text is distinct from a name containing a backslash.
+  // Serialized MOF string escapes from IWbemClassObject::GetObjectText.
+  // The provider's escaped text is distinct from a name containing a backslash.
   QTest::newRow("tab") << QStringLiteral("A\\tB") << QStringLiteral("A\tB");
   QTest::newRow("line-feed") << QStringLiteral("A\\nB") << QStringLiteral("A\nB");
   QTest::newRow("carriage-return") << QStringLiteral("A\rB") << QStringLiteral("A\rB");
@@ -282,6 +282,12 @@ void WmiApiBehaviorTests::wmiErrorsPreserveKnownAndUnknownCodes() {
   QCOMPARE(missing.code(), uwf::windows::wmi::WmiErrorCode::NotFound);
   QVERIFY(!missing.description().empty());
 
+  const uwf::windows::wmi::WmiError rpcFault(static_cast<int32_t>(RPC_E_SERVERFAULT));
+  QVERIFY(rpcFault.isKnown());
+  QVERIFY(rpcFault.isFailure());
+  QCOMPARE(rpcFault.code(), uwf::windows::wmi::WmiErrorCode::RpcServerFault);
+  QCOMPARE(rpcFault.name(), std::string_view("RPC_E_SERVERFAULT"));
+
   const uwf::windows::wmi::WmiError unknown(static_cast<int32_t>(0x81234567u));
   QVERIFY(!unknown.isKnown());
   QCOMPARE(unknown.name(), std::string_view("WBEM_E_UNKNOWN"));
@@ -302,7 +308,8 @@ void WmiApiBehaviorTests::wmiErrorsPreserveKnownAndUnknownCodes() {
   QCOMPARE(infrastructure.diagnostic().code, static_cast<int32_t>(0x81234567u));
   QCOMPARE(infrastructure.diagnostic().result, uint32_t{0});
   QCOMPARE(infrastructure.writeEffect(), uwf::windows::wmi::WriteEffect::None);
-  const uwf::windows::wmi::WmiProviderError provider(87, "invoke CIM method", "provider diagnostic", uwf::windows::wmi::WriteEffect::Uncertain);
+  uwf::windows::wmi::WmiProviderError provider(87, "invoke CIM method", "provider diagnostic");
+  provider.markWriteUncertain();
   QCOMPARE(provider.diagnostic().code, int32_t{0});
   QCOMPARE(provider.diagnostic().result, uint32_t{87});
   QCOMPARE(provider.writeEffect(), uwf::windows::wmi::WriteEffect::Uncertain);

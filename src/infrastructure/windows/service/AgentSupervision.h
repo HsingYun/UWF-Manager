@@ -22,13 +22,14 @@ struct AgentLaunch {
 };
 struct AgentSupervisionEnvironment {
   std::function<std::chrono::steady_clock::time_point()> now;
-  std::function<std::uint32_t()> activeSession;
+  std::function<bool(std::uint32_t)> sessionIsActive;
   std::function<std::optional<std::uint32_t>()> healthyAgent;
-  std::function<AgentLaunch()> launch;
+  // Empty when none of the active sessions has an eligible administrator token.
+  std::function<std::optional<AgentLaunch>()> launch;
   // A healthy agent waits for an explicit request, not for disconnection, so
   // closing the UI does not trigger an automatic relaunch.
   std::function<AgentSupervisionEvent()> waitForRequest;
-  std::function<AgentSupervisionEvent(std::chrono::milliseconds)> waitBeforeRetry;
+  std::function<AgentSupervisionEvent(std::optional<std::chrono::milliseconds>)> waitForLaunchOpportunity;
 };
 
 // The production supervision loop; native observations and waits stay in its host.

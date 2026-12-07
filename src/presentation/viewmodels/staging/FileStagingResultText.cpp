@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <algorithm>
 
+#include "application/paths/ExclusionCoverage.h"
 #include "presentation/viewmodels/common/PresentationText.h"
 
 namespace uwf::presentation {
@@ -28,7 +29,7 @@ QString fileStagingFailureReason(const app::FileStagingCommitFailure& failure) {
     case app::FileStagingCommitFailureKind::VolumeRoot:
       return PresentationText::tr("A volume root cannot be processed recursively.");
     case app::FileStagingCommitFailureKind::ProviderFailure:
-      return failure.detail.isEmpty() ? PresentationText::tr("The UWF provider rejected the commit.") : failure.detail;
+      return failure.detail.isEmpty() ? PresentationText::tr("The UWF provider rejected the commit.") : app::localizeExclusionCommitReason(failure.detail);
     case app::FileStagingCommitFailureKind::UnknownFailure:
       return PresentationText::tr("The commit failed with an unknown error.");
   }

@@ -33,6 +33,7 @@ class ExclusionListWidget : public QWidget {
  public slots:
   void addSelectedPath(const QString& selectedPath);
  signals:
+  void revealFileRequested(const QString& path);
   void selectionDetailChanged(const QString& detail);
   void registryPickerRequested();
   void copiedToClipboard();
@@ -40,22 +41,20 @@ class ExclusionListWidget : public QWidget {
   void commitFileRequested(const QString& absPath);
 
  private slots:
-  void onAddFile();
-  void onAddDir();
+  void onAddBrowse();
   void onAddRegistry();
+  void onAddManualPath();
   void onRemove();
   void onFilterChanged(const QString& text);
   void onItemDoubleClicked(const QModelIndex& index);
 
  private:
+  void addSelectedPaths(const QStringList& paths);
+  void handleAddResult(const presentation::ExclusionListViewModel::AddPathsResult& result);
   void rebuild();
-  // Refresh menu icons and the list's semantic colors after a theme change.
-  void refreshThemedIcons();
 
-  void openContainingFolder(const QString& entry) const;
   // File entries resolve to absolute paths; registry entries retain their full key paths.
   [[nodiscard]] QString entryFullPath(const QModelIndex& index) const;
-  [[nodiscard]] QString absoluteFilePath(const QString& path) const;
   void renderState();
 
   void copyPathToClipboard(const QString& path);
@@ -66,7 +65,6 @@ class ExclusionListWidget : public QWidget {
   void updateAddMenuState();
 
   [[nodiscard]] QVector<presentation::ExclusionListViewModel::Selection> selectedEntries() const;
-  [[nodiscard]] bool canRemoveSelection() const;
   void updateRemoveButtonState();
 
   std::shared_ptr<presentation::ExclusionListViewModel> m_viewModel;
@@ -74,9 +72,8 @@ class ExclusionListWidget : public QWidget {
   dialogs::FileDialogProvider& m_fileDialogs;
 
   PathEntryControls m_entries;
-  QAction* m_addFileAct = nullptr;
-  QAction* m_addDirAct = nullptr;
-  QAction* m_addRegKeyAct = nullptr;
+  QAction* m_addBrowseAct = nullptr;
+  QAction* m_addManualAct = nullptr;
   QAction* m_addDomainSecretAct = nullptr;
   QAction* m_addTscalAct = nullptr;
 };

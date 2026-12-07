@@ -5,16 +5,16 @@
 
 #include <QVariant>
 #include <QWidget>
-#include <exception>
-
-#include "foundation/logging/Log.h"
-#include "infrastructure/windows/registry/RegistryKey.h"
-#include "infrastructure/windows/shell/WindowsShell.h"
+#include <cwchar>
 
 namespace uwf::ui::platform {
+namespace {
+constexpr const char* kNativeCaptionHitProp = "nativeCaptionHit";
+}  // namespace
 void configureCaptionButton(QWidget* button, const CaptionCommand command) {
-  button->setProperty("nativeCaptionHit", command == CaptionCommand::Minimize ? HTMINBUTTON : command == CaptionCommand::Maximize ? HTMAXBUTTON : HTCLOSE);
+  button->setProperty(kNativeCaptionHitProp, command == CaptionCommand::Minimize ? HTMINBUTTON : command == CaptionCommand::Maximize ? HTMAXBUTTON : HTCLOSE);
 }
+int nativeCaptionHit(const QWidget* widget) { return widget ? widget->property(kNativeCaptionHitProp).toInt() : 0; }
 void invokeCaptionCommand(QWidget* window, const CaptionCommand command) {
   switch (command) {
     case CaptionCommand::Minimize:
@@ -28,28 +28,24 @@ void invokeCaptionCommand(QWidget* window, const CaptionCommand command) {
       break;
   }
 }
-app::Theme systemTheme(const bool shell) noexcept {
-  try {
-    return regkey::readDword(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)",
-                             shell ? "SystemUsesLightTheme" : "AppsUseLightTheme")
-                       .value_or(0) == 0
-               ? app::Theme::Dark
-               : app::Theme::Light;
-  } catch (const std::exception& error) {
-    UWF_LOG_W("theme") << "system theme unavailable: fallback=dark error=" << error.what();
-  } catch (...) {
-    UWF_LOG_W("theme") << "system theme unavailable: fallback=dark error=non-standard-exception";
-  }
-  return app::Theme::Dark;
-}
 bool isThemeChangeEvent(const QByteArray& eventType, void* message) {
   if (eventType != "windows_generic_MSG" && eventType != "windows_dispatcher_MSG") return false;
   const auto* msg = static_cast<const MSG*>(message);
-  return msg && (msg->message == WM_SETTINGCHANGE || msg->message == WM_THEMECHANGED);
+  if (!msg) return false;
+  if (msg->message == WM_THEMECHANGED) return true;
+  if (msg->message == WM_SETTINGCHANGE) {
+    if (msg->wParam == SPI_SETCLIENTAREAANIMATION) return true;
+    if (msg->wParam == 0 && msg->lParam != 0) return std::wcscmp(reinterpret_cast<const wchar_t*>(msg->lParam), L"ImmersiveColorSet") == 0;
+  }
+  return false;
 }
 bool animationsEnabled() {
   BOOL enabled = TRUE;
   return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) || enabled;
 }
-void revealFile(const QString& path) { windows::shell::revealInExplorer(path); }
+bool isWindowPresented(const QWidget& window) {
+  const auto hwnd = reinterpret_cast<HWND>(window.internalWinId());
+  RECT bounds{};
+  return hwnd && IsWindowVisible(hwnd) && GetWindowRect(hwnd, &bounds) && bounds.right > bounds.left && bounds.bottom > bounds.top;
+}
 }  // namespace uwf::ui::platform

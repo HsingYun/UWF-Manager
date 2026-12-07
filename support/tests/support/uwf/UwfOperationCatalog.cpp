@@ -9,7 +9,7 @@
 namespace uwf::test::solver_catalog {
 using namespace compat;
 namespace {
-constexpr std::array<OperationDescriptor, 62> operations{
+constexpr std::array<OperationDescriptor, static_cast<std::size_t>(OperationSlot::Count)> operations{
     {{OperationSlot::GetBooleanFilterEnabled, RequestFamily::GetBoolean, "GetBoolean.FilterEnabled", BooleanProperty::FilterEnabled,
       OperationScope::SelectedSession, ParameterAxis::Session},
      {OperationSlot::GetBooleanShutdownPending, RequestFamily::GetBoolean, "GetBoolean.ShutdownPending", BooleanProperty::ShutdownPending,
@@ -79,6 +79,13 @@ constexpr std::array<OperationDescriptor, 62> operations{
      {OperationSlot::GetOverlayUsage, RequestFamily::GetOverlayUsage, "GetOverlayUsage", std::monostate{}, OperationScope::CurrentOperation,
       ParameterAxis::None},
      {OperationSlot::GetVolumes, RequestFamily::GetVolumes, "GetVolumes", std::monostate{}, OperationScope::SelectedSession, ParameterAxis::Session},
+     {OperationSlot::GetVolume, RequestFamily::GetVolume, "GetVolume", std::monostate{}, OperationScope::SelectedSession,
+      ParameterAxis::Session | ParameterAxis::VolumeIdentity},
+     {OperationSlot::GetAllProtected, RequestFamily::GetAllProtected, "GetAllProtected", std::monostate{}, OperationScope::NextConfiguration, ParameterAxis::None},
+     {OperationSlot::GetAllUnprotected, RequestFamily::GetAllUnprotected, "GetAllUnprotected", std::monostate{}, OperationScope::NextConfiguration,
+      ParameterAxis::None},
+     {OperationSlot::ProtectAll, RequestFamily::ProtectAll, "ProtectAll", std::monostate{}, OperationScope::NextConfiguration, ParameterAxis::None},
+     {OperationSlot::UnprotectAll, RequestFamily::UnprotectAll, "UnprotectAll", std::monostate{}, OperationScope::NextConfiguration, ParameterAxis::None},
      {OperationSlot::AddVolume, RequestFamily::AddVolume, "AddVolume", std::monostate{}, OperationScope::NextConfiguration,
       ParameterAxis::VolumeIdentity | ParameterAxis::DriveContext},
      {OperationSlot::RemoveVolume, RequestFamily::RemoveVolume, "RemoveVolume", std::monostate{}, OperationScope::NextConfiguration,
@@ -175,9 +182,9 @@ constexpr std::array<StateAxisDescriptor, 89> stateAxes{
       "Preserve unrecognized numeric observations and partial known masks."},
      {StateAxis::NextSavedMode, "nextSavedMode", AxisNature::ObservedFact, "next.savedMode",
       "Preserve unrecognized numeric observations and partial known masks."},
-     {StateAxis::CurrentVolumePresent, "currentVolumePresent", AxisNature::ObservedFact, "current.volumes[id].present",
+     {StateAxis::CurrentVolumePresent, "currentVolumePresent", AxisNature::ObservedFact, "current.volumes",
       "Canonical target GUID; membership, property and physical presence remain distinct."},
-     {StateAxis::NextVolumePresent, "nextVolumePresent", AxisNature::ObservedFact, "next.volumes[id].present",
+     {StateAxis::NextVolumePresent, "nextVolumePresent", AxisNature::ObservedFact, "next.volumes",
       "Canonical target GUID; membership, property and physical presence remain distinct."},
      {StateAxis::CurrentVolumeBinding, "currentVolumeBinding", AxisNature::ObservedFact, "current.volumes[id].bindByDriveLetter",
       "Canonical target GUID; membership, property and physical presence remain distinct."},
@@ -213,7 +220,7 @@ constexpr std::array<StateAxisDescriptor, 89> stateAxes{
       "Only a proved selected branch may use the fact. Readiness alone must not reject a possible no-copy path."},
      {StateAxis::PersistentHiveView, "persistentHiveView", AxisNature::BackendCondition, "backend-local observation",
       "Provider/local branch restrictions are not universal solver rules. An injected eventual check result is not a precondition observation."},
-     {StateAxis::TargetKind, "targetKind", AxisNature::DerivedView, "targets[id].fileTarget + requestTarget",
+     {StateAxis::TargetKind, "targetKind", AxisNature::DerivedView, "fileObservation",
       "Exact request-bound target observation; unknown is not missing. Length and reserved rules differ from Add exclusion context."},
      {StateAxis::SystemVolumeIdentity, "systemVolumeIdentity", AxisNature::ObservedFact, "systemVolumeId",
       "Actual system volume identity, never arbitrary protected volume or C: inference."},
@@ -269,11 +276,11 @@ constexpr std::array<StateAxisDescriptor, 89> stateAxes{
       "Typed original arguments; schema, encoding and exact identity are assessed independently from system facts."},
      {StateAxis::PagingFilesValidation, "pagingFilesValidation", AxisNature::ObservedFact, "targets[id].pagingFilesValidation",
       "Only a proved selected branch may use the fact. Readiness alone must not reject a possible no-copy path."},
-     {StateAxis::FileTargetObservation, "fileTargetObservation", AxisNature::DerivedView, "targets[id].fileTarget + requestTarget",
+     {StateAxis::FileTargetObservation, "fileTargetObservation", AxisNature::DerivedView, "fileObservation",
       "Exact request-bound target observation; unknown is not missing. Length and reserved rules differ from Add exclusion context."},
-     {StateAxis::FileFullPathUnits, "fileFullPathUnits", AxisNature::DerivedView, "targets[id].fileTarget + requestTarget",
+     {StateAxis::FileFullPathUnits, "fileFullPathUnits", AxisNature::DerivedView, "fileObservation",
       "Exact request-bound target observation; unknown is not missing. Length and reserved rules differ from Add exclusion context."},
-     {StateAxis::FileReserved, "fileReserved", AxisNature::DerivedView, "targets[id].fileTarget + requestTarget",
+     {StateAxis::FileReserved, "fileReserved", AxisNature::DerivedView, "fileObservation",
       "Exact request-bound target observation; unknown is not missing. Length and reserved rules differ from Add exclusion context."},
      {StateAxis::CurrentControlSet, "currentControlSet", AxisNature::BackendCondition, "backend-local observation",
       "Provider/local branch restrictions are not universal solver rules. An injected eventual check result is not a precondition observation."},
@@ -293,7 +300,7 @@ constexpr std::array<StateAxisDescriptor, 89> stateAxes{
       "Model output validation and diagnostic units in backend tests; never predict this request result in the solver."},
      {StateAxis::DiagnosticCandidates, "diagnosticCandidates", AxisNature::ObservedOutput, "backend response/diagnostic observation",
       "Model output validation and diagnostic units in backend tests; never predict this request result in the solver."},
-     {StateAxis::DiagnosticReportProfile, "diagnosticReportProfile", AxisNature::FixtureProfile, "Fake Runtime diagnosticCandidateReports",
+     {StateAxis::DiagnosticReportProfile, "diagnosticReportProfile", AxisNature::FixtureProfile, "Fake Runtime diagnostics.candidateReports",
       "Explicit observation profile independent of simulated file Data; never an OS-completeness claim."},
      {StateAxis::ShutdownPending, "shutdownPending", AxisNature::ObservedFact, "runtime.shutdownPending",
       "Existing runtime observation; no universal failure predicate is established from its value."},
@@ -343,6 +350,16 @@ std::optional<OperationSlot> operationSlot(const Request& request) {
           return find(RequestFamily::GetOverlayUsage, std::monostate{});
         else if constexpr (std::is_same_v<R, GetVolumes>)
           return find(RequestFamily::GetVolumes, std::monostate{});
+        else if constexpr (std::is_same_v<R, GetVolume>)
+          return find(RequestFamily::GetVolume, std::monostate{});
+        else if constexpr (std::is_same_v<R, GetAllProtected>)
+          return find(RequestFamily::GetAllProtected, std::monostate{});
+        else if constexpr (std::is_same_v<R, GetAllUnprotected>)
+          return find(RequestFamily::GetAllUnprotected, std::monostate{});
+        else if constexpr (std::is_same_v<R, ProtectAll>)
+          return find(RequestFamily::ProtectAll, std::monostate{});
+        else if constexpr (std::is_same_v<R, UnprotectAll>)
+          return find(RequestFamily::UnprotectAll, std::monostate{});
         else if constexpr (std::is_same_v<R, AddVolume>)
           return find(RequestFamily::AddVolume, std::monostate{});
         else if constexpr (std::is_same_v<R, RemoveVolume>)

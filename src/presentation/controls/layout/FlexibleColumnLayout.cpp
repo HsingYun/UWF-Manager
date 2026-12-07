@@ -34,13 +34,20 @@ QSize FlexibleColumnLayout::minimumSize() const {
 }
 
 void FlexibleColumnLayout::setPagedDetails(QWidget* records, QAbstractItemView* view, QWidget* details, const int rowHeight) {
+  if (m_view) {
+    m_view->removeEventFilter(this);
+    if (auto* viewport = m_view->viewport()) viewport->removeEventFilter(this);
+    if (auto* bar = m_view->horizontalScrollBar()) bar->removeEventFilter(this);
+  }
   m_records = records;
   m_details = details;
   m_view = view;
   m_rowHeight = rowHeight;
-  view->installEventFilter(this);
-  view->viewport()->installEventFilter(this);
-  view->horizontalScrollBar()->installEventFilter(this);
+  if (m_view) {
+    m_view->installEventFilter(this);
+    if (auto* viewport = m_view->viewport()) viewport->installEventFilter(this);
+    if (auto* bar = m_view->horizontalScrollBar()) bar->installEventFilter(this);
+  }
   invalidate();
 }
 
@@ -52,6 +59,9 @@ void FlexibleColumnLayout::setGeometry(const QRect& rect) {
   const int recordsIndex = indexOf(m_records);
   const int detailsIndex = indexOf(m_details);
   if (recordsIndex < 0 || detailsIndex <= recordsIndex) return;
+  // Records and details must be visually adjacent (allowing hidden placeholders between them).
+  for (int i = recordsIndex + 1; i < detailsIndex; ++i)
+    if (!itemAt(i)->isEmpty()) return;
   if (auto* layout = m_records->layout()) layout->activate();
   const int remainder = availableItemViewportHeight(*m_view) % m_rowHeight;
   if (!remainder) return;
@@ -63,15 +73,18 @@ void FlexibleColumnLayout::setGeometry(const QRect& rect) {
   auto* details = itemAt(detailsIndex);
   const auto recordsRect = records->geometry();
   const auto detailsRect = details->geometry();
-  if (recordsRect.height() - remainder < pagedRecordsMinimumHeight()) return;
+  const int maxDetailsHeight = std::min(details->maximumSize().height(), m_details->maximumHeight());
+  if (recordsRect.height() - remainder < pagedRecordsMinimumHeight() || detailsRect.height() + remainder > maxDetailsHeight) return;
   records->setGeometry(recordsRect.adjusted(0, 0, 0, -remainder));
   details->setGeometry(detailsRect.adjusted(0, -remainder, 0, 0));
 }
 
 bool FlexibleColumnLayout::eventFilter(QObject* object, QEvent* event) {
-  if (!m_distributingHeight && (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show ||
-                               event->type() == QEvent::Hide))
+  if (!m_distributingHeight &&
+      (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest || event->type() == QEvent::Show || event->type() == QEvent::Hide))
     invalidate();
   return QVBoxLayout::eventFilter(object, event);
 }
 }  // namespace uwf::ui
+
+#include "moc_FlexibleColumnLayout.cpp"

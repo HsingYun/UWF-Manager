@@ -13,13 +13,11 @@
 
 #include "domain/uwf/contracts/Types.h"
 #include "domain/uwf/model/UwfModel.h"
+#include "domain/uwf/policies/CompatPolicies.h"
 #include "domain/uwf/policies/ConfigurationModePolicy.h"
-#include "domain/uwf/policies/ExclusionCoverage.h"
-#include "domain/uwf/policies/FileExclusionPolicy.h"
-#include "domain/uwf/policies/IndividualCommitPolicy.h"
-#include "domain/uwf/policies/OverlayWritePlan.h"
-#include "domain/uwf/policies/RegistryCommitPolicy.h"
-#include "domain/uwf/policies/RegistryExclusionPolicy.h"
+#include "domain/uwf/policies/ExclusionPolicy.h"
+#include "domain/uwf/policies/CommitPolicy.h"
+#include "domain/uwf/policies/OverlayPolicy.h"
 #include "domain/uwf/policies/UwfConstraints.h"
 #include "foundation/text/StringUtil.h"
 
@@ -107,88 +105,94 @@ void DomainPolicyTests::overlayWritableTargetDomainPreservesAbnormalObservations
 void DomainPolicyTests::individualCommitRestrictionsFollowCurrentProtection() {
   using namespace uwf;
   using enum core::IndividualCommitRestriction;
+  constexpr auto flags = [](const std::uint32_t raw) { return core::ObservedOverlayFlags::observed(raw); };
   struct Case {
     core::IndividualCommitState state;
     core::IndividualCommitRestriction expected;
   };
-  const std::array cases{Case{{false, 0, 0, false}, None},
-                         Case{{false, 0x80, 0, false}, None},
-                         Case{{false, 4, 0, false}, ReadOnlyMediaActive},
-                         Case{{false, 0x84, 0, false}, ReadOnlyMediaActive},
-                         Case{{false, 4, 1, false}, None},
-                         Case{{false, 4, 2, false}, None},
-                         Case{{false, 4, 3, false}, None},
-                         Case{{false, 4, 4, true}, ReadOnlyMediaActive},
-                         Case{{false, 4, 7, true}, ReadOnlyMediaActive},
-                         Case{{false, 4, std::nullopt, true}, ReadOnlyMediaActive},
-                         Case{{false, 4, std::nullopt, std::nullopt}, None},
-                         Case{{true, 0, 0, false}, HormActive},
-                         Case{{true, 4, 3, false}, HormActive},
-                         Case{{std::nullopt, 4, 0, false}, ReadOnlyMediaActive},
+  const std::array cases{Case{{false, flags(0), 0, false}, None},
+                         Case{{false, flags(0x80), 0, false}, None},
+                         Case{{false, flags(4), 0, false}, ReadOnlyMediaActive},
+                         Case{{false, flags(0x84), 0, false}, ReadOnlyMediaActive},
+                         Case{{false, flags(4), 1, false}, None},
+                         Case{{false, flags(4), 2, false}, None},
+                         Case{{false, flags(4), 3, false}, None},
+                         Case{{false, flags(4), 4, true}, ReadOnlyMediaActive},
+                         Case{{false, flags(4), 7, true}, ReadOnlyMediaActive},
+                         Case{{false, flags(4), std::nullopt, true}, ReadOnlyMediaActive},
+                         Case{{false, flags(4), std::nullopt, std::nullopt}, None},
+                         Case{{true, flags(0), 0, false}, HormActive},
+                         Case{{true, flags(4), 3, false}, HormActive},
+                         Case{{std::nullopt, flags(4), 0, false}, ReadOnlyMediaActive},
                          Case{{}, None}};
   for (const auto& item : cases)
     for (const bool filter : {false, true})
       for (const bool protectedTarget : {false, true})
         QCOMPARE(core::individualCommitRestriction(filter, protectedTarget, item.state), filter && protectedTarget ? item.expected : None);
-  QCOMPARE(core::effectiveReadOnlyMedia({false, 4, 3, false}), std::optional{false});
-  QCOMPARE(core::effectiveReadOnlyMedia({false, 4, 4, true}), std::optional{true});
-  QCOMPARE(core::individualCommitRestriction(true, true, {false, 0, 0, false}, false), PersistentViewUnavailable);
-  QCOMPARE(core::individualCommitRestriction(true, false, {false, 0, 0, false}, false), None);
+  QCOMPARE(core::effectiveReadOnlyMedia({false, flags(4), 3, false}), std::optional{false});
+  QCOMPARE(core::effectiveReadOnlyMedia({false, flags(4), 4, true}), std::optional{true});
+  QCOMPARE(core::individualCommitRestriction(true, true, {false, flags(0), 0, false}, false), PersistentViewUnavailable);
+  QCOMPARE(core::individualCommitRestriction(true, false, {false, flags(0), 0, false}, false), None);
 }
 
 void DomainPolicyTests::registryWritesSeparateFuturePersistenceFromHistoricalCommits() {
   using namespace uwf;
   using D = core::RegistryWriteDisposition;
+  constexpr auto flags = [](const std::uint32_t raw) { return core::ObservedOverlayFlags::observed(raw); };
   struct Case {
     const char* name;
     core::ConfigurationModeState state;
     D expected;
   };
   const std::array cases{
-      Case{"ordinary-protected", {true, true, {false, 0, 0, false}}, D::RequiresCommit},
-      Case{"ROM-protected", {true, true, {false, 4, 0, false}}, D::ReadOnlyMediaActive},
-      Case{"HORM-protected", {true, true, {true, 4, 2, false}}, D::HormActive},
-      Case{"FullCommit", {true, true, {false, 4, 4, true}}, D::Direct},
-      Case{"FullCommit-bit-receipt", {true, true, {false, 4, 4, {}}}, D::Direct},
+      Case{"ordinary-protected", {true, true, {false, flags(0), 0, false}}, D::RequiresCommit},
+      Case{"ROM-protected", {true, true, {false, flags(4), 0, false}}, D::ReadOnlyMediaActive},
+      Case{"HORM-protected", {true, true, {true, flags(4), 2, false}}, D::HormActive},
+      Case{"FullCommit", {true, true, {false, flags(4), 4, true}}, D::Direct},
+      Case{"FullCommit-bit-receipt", {true, true, {false, flags(4), 4, {}}}, D::Direct},
       Case{"FullCommit-flags-unavailable", {true, true, {false, {}, 4, true}}, D::Direct},
-      Case{"HORM-precedes-FullCommit", {true, true, {true, 4, 4, true}}, D::HormActive},
+      Case{"HORM-precedes-FullCommit", {true, true, {true, flags(4), 4, true}}, D::HormActive},
       Case{"filter-off", {false, {}, {}}, D::Direct},
-      Case{"system-unprotected", {true, false, {true, 4, 2, false}}, D::Direct},
+      Case{"system-unprotected", {true, false, {true, flags(4), 2, false}}, D::Direct},
       Case{"unprotected-needs-no-filter-observation", {{}, false, {}}, D::Direct},
-      Case{"filter-unknown", {{}, true, {false, 0, 0, false}}, D::Unknown},
-      Case{"system-protection-unknown", {true, {}, {false, 0, 0, false}}, D::Unknown},
-      Case{"HORM-unknown", {true, true, {{}, 4, 4, true}}, D::Unknown},
+      Case{"filter-unknown", {{}, true, {false, flags(0), 0, false}}, D::Unknown},
+      Case{"system-protection-unknown", {true, {}, {false, flags(0), 0, false}}, D::Unknown},
+      Case{"HORM-unknown", {true, true, {{}, flags(4), 4, true}}, D::Unknown},
       Case{"loaded-flags-unknown", {true, true, {false, {}, 0, false}}, D::Unknown},
-      Case{"ROM-disposition-unknown", {true, true, {false, 4, {}, false}}, D::Unknown},
-      Case{"filter-transition", {true, true, {false, 4, 1, false}}, D::RequiresCommit},
-      Case{"HORM-disabled", {true, true, {false, 4, 3, false}}, D::RequiresCommit},
+      Case{"ROM-disposition-unknown", {true, true, {false, flags(4), {}, false}}, D::Unknown},
+      Case{"filter-transition", {true, true, {false, flags(4), 1, false}}, D::RequiresCommit},
+      Case{"HORM-disabled", {true, true, {false, flags(4), 3, false}}, D::RequiresCommit},
   };
   for (const auto& item : cases) QVERIFY2(core::registryWriteDisposition(item.state) == item.expected, item.name);
-  QCOMPARE(core::individualCommitRestriction(true, true, {false, 4, 4, true}), core::IndividualCommitRestriction::ReadOnlyMediaActive);
+  QCOMPARE(core::individualCommitRestriction(true, true, {false, flags(4), 4, true}), core::IndividualCommitRestriction::ReadOnlyMediaActive);
 }
 
 void DomainPolicyTests::configurationPersistenceSeparatesOrdinaryWritesThresholdsAndTransitions() {
   using namespace uwf;
   using R = core::ConfigurationWriteRestriction;
+  constexpr auto flags = [](const std::uint32_t raw) { return core::ObservedOverlayFlags::observed(raw); };
   struct Case {
     const char* name;
     core::ConfigurationModeState state;
     R ordinary, threshold;
   };
   const std::array cases{
-      Case{"normal", {true, true, {false, 0, 0, false}}, R::None, R::None},
-      Case{"ROM-protected-system", {true, true, {false, 4, 0, false}}, R::RomVolatile, R::RomCommitUnavailable},
-      Case{"ROM-unprotected-system", {true, false, {false, 4, 0, false}}, R::None, R::None},
-      Case{"filter-off", {false, true, {false, 4, 0, false}}, R::None, R::None},
-      Case{"HORM", {true, true, {true, 4, 2, false}}, R::HormActive, R::HormActive},
-      Case{"filter-transition", {true, true, {false, 4, 1, false}}, R::None, R::None},
-      Case{"HORM-disabled-same-boot", {true, true, {false, 4, 3, false}}, R::None, R::None},
-      Case{"FullCommit", {true, true, {false, 4, 4, true}}, R::None, R::RomCommitUnavailable},
-      Case{"FullCommit-bit-receipt", {true, true, {false, 4, 4, std::nullopt}}, R::None, R::RomCommitUnavailable},
-      Case{"filter-unknown", {{}, true, {false, 4, 0, false}}, R::Unknown, R::Unknown},
-      Case{"system-protection-unknown", {true, {}, {false, 4, 0, false}}, R::Unknown, R::Unknown},
+      Case{"normal", {true, true, {false, flags(0), 0, false}}, R::None, R::None},
+      Case{"ROM-protected-system", {true, true, {false, flags(4), 0, false}}, R::RomVolatile, R::RomCommitUnavailable},
+      Case{"ROM-unprotected-system", {true, false, {false, flags(4), 0, false}}, R::None, R::None},
+      Case{"filter-off", {false, true, {false, flags(4), 0, false}}, R::None, R::None},
+      Case{"HORM", {true, true, {true, flags(4), 2, false}}, R::HormActive, R::HormActive},
+      Case{"filter-transition", {true, true, {false, flags(4), 1, false}}, R::None, R::None},
+      Case{"HORM-disabled-same-boot", {true, true, {false, flags(4), 3, false}}, R::None, R::None},
+      Case{"FullCommit", {true, true, {false, flags(4), 4, true}}, R::None, R::None},
+      Case{"FullCommit-bit-receipt", {true, true, {false, flags(4), 4, std::nullopt}}, R::None, R::None},
+      Case{"FullCommit-without-loaded-flags", {true, true, {false, {}, {}, true}}, R::None, R::None},
+      Case{"HORM-precedes-FullCommit", {true, true, {true, flags(4), 4, true}}, R::HormActive, R::HormActive},
+      Case{"HORM-unknown-with-FullCommit", {true, true, {{}, {}, {}, true}}, R::Unknown, R::Unknown},
+      Case{"filter-unknown", {{}, true, {false, flags(4), 0, false}}, R::Unknown, R::Unknown},
+      Case{"system-protection-unknown", {true, {}, {false, flags(4), 0, false}}, R::Unknown, R::Unknown},
       Case{"loaded-flags-unknown", {true, true, {false, {}, 0, false}}, R::Unknown, R::Unknown},
-      Case{"disposition-unknown", {true, true, {false, 4, {}, false}}, R::Unknown, R::Unknown},
+      Case{"disposition-unknown", {true, true, {false, flags(4), {}, false}}, R::Unknown, R::Unknown},
   };
   for (const auto& item : cases) {
     QVERIFY2(core::configurationWriteRestriction(item.state) == item.ordinary, item.name);
@@ -219,7 +223,7 @@ void DomainPolicyTests::configurationPersistenceUsesCurrentFactsAndPreservesUnkn
   snapshot.current.filter.enabled = true;
   snapshot.runtime.systemVolumeProtected = true;
   snapshot.runtime.hormEnabled = false;
-  snapshot.runtime.currentOverlayFlags = 4;
+  snapshot.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(4);
   snapshot.runtime.romDisposition = 0;
   snapshot.runtime.fullCommit = false;
   for (const bool nextFilter : {false, true})
@@ -229,30 +233,203 @@ void DomainPolicyTests::configurationPersistenceUsesCurrentFactsAndPreservesUnkn
       snapshot.next.volumes = {{"Volume{11111111-1111-1111-1111-111111111111}", "C:", !nextFilter}};
       QCOMPARE(core::configurationWriteRestriction(core::configurationModeState(snapshot)), R::RomVolatile);
     }
-  snapshot.runtime.currentOverlayFlags = 0;
+  snapshot.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(0);
   snapshot.next.overlay.type = core::OverlayType::RAM;
   QCOMPARE(core::configurationWriteRestriction(core::configurationModeState(snapshot)), R::None);
 
   constexpr auto system = "11111111-1111-1111-1111-111111111111";
   compat::UwfStateFacts facts;
-  facts.current.filterEnabled = compat::Fact<bool>::known(true);
-  facts.current.overlayFlags = compat::BitFacts::known(4);
+  facts.current.filterEnabled = true;
+  facts.current.overlayFlags = compat::ObservedBitFacts::known(4);
   facts.runtime.romDisposition = compat::BitFacts::known(0);
-  facts.runtime.horm = compat::Fact<bool>::known(false);
-  facts.runtime.fullCommit = compat::Fact<bool>::known(false);
-  facts.systemVolumeId = compat::Fact<std::string>::known(system);
-  auto& volume = facts.current.volumes[system];
-  volume.protectedVolume = compat::Fact<bool>::known(true);
+  facts.runtime.horm = false;
+  facts.runtime.fullCommit = false;
+  facts.systemVolumeId = system;
   QVERIFY(!compat::configurationModeState(facts).systemVolumeProtected);
   QCOMPARE(core::configurationWriteRestriction(compat::configurationModeState(facts)), R::Unknown);
-  volume.present = compat::Fact<bool>::known(true);
+  facts.current.volumes.emplace()[system].protectedVolume = true;
   QCOMPARE(core::configurationWriteRestriction(compat::configurationModeState(facts)), R::RomVolatile);
-  volume.present = compat::Fact<bool>::known(false);
+  facts.runtime.romDisposition = {compat::disposition::fullCommit, compat::disposition::fullCommit};
+  facts.runtime.fullCommit = std::nullopt;
+  const auto committing = compat::configurationModeState(facts);
+  QCOMPARE(core::registryWriteDisposition(committing), core::RegistryWriteDisposition::Direct);
+  QCOMPARE(core::configurationWriteRestriction(committing, core::ConfigurationWrite::Threshold), R::None);
+  facts.runtime.romDisposition = compat::BitFacts::known(0);
+  facts.current.volumes.markAbsent(system);
   QCOMPARE(core::configurationWriteRestriction(compat::configurationModeState(facts)), R::None);
-  facts.current.volumes.clear();
+  facts.current.volumes.reset();
   QVERIFY(!compat::configurationModeState(facts).systemVolumeProtected);
-  facts.current.volumesObserved = true;
+  facts.current.volumes.emplace();
   QCOMPARE(compat::configurationModeState(facts).systemVolumeProtected, std::optional{false});
+
+  // Proven unsupported OverlayFlags (e.g. WMI-only) classifies as OverlayFlagsUnsupported
+  // when HORM is disabled and FullCommit is confirmed inactive (via FullCommit or ROM
+  // disposition), keeping explicit commits and driver-committed thresholds open without
+  // trusting exclusions or ordinary SYSTEM-hive writes on a protected system volume.
+  // When both FullCommit and ROM disposition are absent, mode stays Unknown.
+  facts.current.volumes.emplace()[system].protectedVolume = true;
+  facts.current.overlayFlags = compat::ObservedBitFacts::unsupported();
+  const auto unsupportedFlagsMode = compat::configurationModeState(facts);
+  QVERIFY(unsupportedFlagsMode.runtime.overlayFlags.isUnsupported());
+  QCOMPARE(core::effectiveReadOnlyMedia(unsupportedFlagsMode.runtime), std::nullopt);
+  QCOMPARE(core::evaluateCommitRuntimeMode(unsupportedFlagsMode.runtime), core::CommitRuntimeMode::OverlayFlagsUnsupported);
+  QVERIFY(core::allowsExplicitCommit(core::evaluateCommitRuntimeMode(unsupportedFlagsMode.runtime)));
+  QVERIFY(!core::exclusionsBypassWrites(core::evaluateCommitRuntimeMode(unsupportedFlagsMode.runtime)));
+  QCOMPARE(core::configurationWriteRestriction(unsupportedFlagsMode), R::RomUnverifiable);
+  QVERIFY(core::isRomConfigurationRestriction(R::RomUnverifiable));
+  QVERIFY(!QString::fromLatin1(core::configurationWriteReason(R::RomUnverifiable)).isEmpty());
+  QCOMPARE(core::configurationWriteRestriction(unsupportedFlagsMode, core::ConfigurationWrite::Threshold), R::None);
+  QCOMPARE(core::registryWriteDisposition(unsupportedFlagsMode), core::RegistryWriteDisposition::RequiresCommit);
+
+  // FilterChange or HORM transition disposition with HORM off and FullCommit off proves
+  // effective ROM is suppressed even when OverlayFlags is unsupported, lifting to Normal.
+  for (const std::uint32_t suppressed : {core::RomDispositionFlags::FilterChange, core::RomDispositionFlags::Horm}) {
+    auto suppressedMode = unsupportedFlagsMode;
+    suppressedMode.runtime.romDisposition = suppressed;
+    QCOMPARE(core::effectiveReadOnlyMedia(suppressedMode.runtime), std::optional{false});
+    QCOMPARE(core::evaluateCommitRuntimeMode(suppressedMode.runtime), core::CommitRuntimeMode::Normal);
+    QVERIFY(core::exclusionsBypassWrites(core::evaluateCommitRuntimeMode(suppressedMode.runtime)));
+    QCOMPARE(core::configurationWriteRestriction(suppressedMode), R::None);
+    QCOMPARE(core::configurationWriteRestriction(suppressedMode, core::ConfigurationWrite::Threshold), R::None);
+    // Without confirmed hormEnabled==false, suppressed disposition stays unknown rather than asserting ROM=true/false.
+    suppressedMode.runtime.hormEnabled.reset();
+    QCOMPARE(core::effectiveReadOnlyMedia(suppressedMode.runtime), std::nullopt);
+    QCOMPARE(core::evaluateCommitRuntimeMode(suppressedMode.runtime), core::CommitRuntimeMode::Unknown);
+  }
+
+  // Confirmed Current OverlayType::Disk proves ROM inactive when OverlayFlags has no
+  // observed ROM bit (unsupported or failed) and HORM/FullCommit are off, because driver
+  // startup forces RAM whenever ROM is active. Next=Disk must NEVER lift Current=RAM,
+  // explicit observed ReadOnlyMedia still takes precedence, and unknown HORM stays Unknown.
+  {
+    auto diskCurrentFacts = facts;
+    diskCurrentFacts.current.overlayType = static_cast<std::uint32_t>(core::OverlayType::Disk);
+    diskCurrentFacts.next.overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
+    for (const auto& flagsState : {compat::ObservedBitFacts::unsupported(), compat::ObservedBitFacts{}}) {
+      diskCurrentFacts.current.overlayFlags = flagsState;
+      const auto diskMode = compat::configurationModeState(diskCurrentFacts);
+      QCOMPARE(diskMode.runtime.currentOverlayType, core::OverlayType::Disk);
+      QCOMPARE(core::effectiveReadOnlyMedia(diskMode.runtime), std::optional{false});
+      QCOMPARE(core::evaluateCommitRuntimeMode(diskMode.runtime), core::CommitRuntimeMode::Normal);
+      QVERIFY(core::exclusionsBypassWrites(core::evaluateCommitRuntimeMode(diskMode.runtime)));
+      QCOMPARE(core::configurationWriteRestriction(diskMode), R::None);
+      QCOMPARE(core::registryWriteDisposition(diskMode), core::RegistryWriteDisposition::RequiresCommit);
+    }
+    // Unknown HORM stays Unknown even with Current=Disk.
+    auto unknownHormDisk = diskCurrentFacts;
+    unknownHormDisk.runtime.horm.reset();
+    QCOMPARE(core::effectiveReadOnlyMedia(compat::configurationModeState(unknownHormDisk).runtime), std::nullopt);
+    QCOMPARE(core::evaluateCommitRuntimeMode(compat::configurationModeState(unknownHormDisk).runtime), core::CommitRuntimeMode::Unknown);
+
+    // Explicit observed ReadOnlyMedia bit takes precedence over Current=Disk.
+    auto explicitRomDisk = diskCurrentFacts;
+    explicitRomDisk.current.overlayFlags = compat::ObservedBitFacts::known(compat::flags::readOnlyMedia);
+    QCOMPARE(core::effectiveReadOnlyMedia(compat::configurationModeState(explicitRomDisk).runtime), std::optional{true});
+    QCOMPARE(core::evaluateCommitRuntimeMode(compat::configurationModeState(explicitRomDisk).runtime), core::CommitRuntimeMode::ReadOnlyMediaActive);
+
+    // Current=RAM with Next=Disk must NOT lift unsupported OverlayFlags to Normal.
+    auto ramCurrentNextDisk = facts;
+    ramCurrentNextDisk.current.overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
+    ramCurrentNextDisk.next.overlayType = static_cast<std::uint32_t>(core::OverlayType::Disk);
+    ramCurrentNextDisk.current.overlayFlags = compat::ObservedBitFacts::unsupported();
+    const auto ramMode = compat::configurationModeState(ramCurrentNextDisk);
+    QCOMPARE(ramMode.runtime.currentOverlayType, core::OverlayType::RAM);
+    QCOMPARE(core::effectiveReadOnlyMedia(ramMode.runtime), std::nullopt);
+    QCOMPARE(core::evaluateCommitRuntimeMode(ramMode.runtime), core::CommitRuntimeMode::OverlayFlagsUnsupported);
+    QCOMPARE(core::configurationWriteRestriction(ramMode), R::RomUnverifiable);
+  }
+
+  // Dual-missing FullCommit and ROM disposition under unsupported OverlayFlags
+  // cannot rule out FullCommit, so evaluateCommitRuntimeMode must stay Unknown.
+  auto dualMissingFacts = facts;
+  dualMissingFacts.runtime.fullCommit.reset();
+  dualMissingFacts.runtime.romDisposition = {};
+  const auto dualMissingMode = compat::configurationModeState(dualMissingFacts);
+  QVERIFY(dualMissingMode.runtime.overlayFlags.isUnsupported());
+  QCOMPARE(dualMissingMode.runtime.fullCommitState(), std::nullopt);
+  QCOMPARE(core::evaluateCommitRuntimeMode(dualMissingMode.runtime), core::CommitRuntimeMode::Unknown);
+  QCOMPARE(core::registryWriteDisposition(dualMissingMode), core::RegistryWriteDisposition::Unknown);
+  QCOMPARE(core::configurationWriteRestriction(dualMissingMode), R::Unknown);
+  // Confirmed FullCommit=false (even without ROM disposition) still unlocks OverlayFlagsUnsupported.
+  dualMissingFacts.runtime.fullCommit = false;
+  const auto explicitNonFullCommitMode = compat::configurationModeState(dualMissingFacts);
+  QCOMPARE(explicitNonFullCommitMode.runtime.fullCommitState(), std::optional{false});
+  QCOMPARE(core::evaluateCommitRuntimeMode(explicitNonFullCommitMode.runtime), core::CommitRuntimeMode::OverlayFlagsUnsupported);
+  QCOMPARE(core::registryWriteDisposition(explicitNonFullCommitMode), core::RegistryWriteDisposition::RequiresCommit);
+
+  // ObservedOverlayFlags forbids all implicit conversions and ambiguous comparisons without =delete hacks.
+  constexpr auto allowsNulloptEq = []<class T> { return requires(T flags) { flags == std::nullopt; }; };
+  constexpr auto allowsNulloptRev = []<class T> { return requires(T flags) { std::nullopt == flags; }; };
+  constexpr auto allowsNulloptNe = []<class T> { return requires(T flags) { flags != std::nullopt; }; };
+  constexpr auto allowsBoolEq = []<class T> { return requires(T flags) { flags == false; }; };
+  constexpr auto allowsBoolRev = []<class T> { return requires(T flags) { true == flags; }; };
+  constexpr auto allowsOptionalEq = []<class T> { return requires(T flags) { flags == std::optional<std::uint32_t>{}; }; };
+  static_assert(!allowsNulloptEq.template operator()<core::ObservedOverlayFlags>());
+  static_assert(!allowsNulloptRev.template operator()<core::ObservedOverlayFlags>());
+  static_assert(!allowsNulloptNe.template operator()<core::ObservedOverlayFlags>());
+  static_assert(!allowsBoolEq.template operator()<core::ObservedOverlayFlags>());
+  static_assert(!allowsBoolRev.template operator()<core::ObservedOverlayFlags>());
+  static_assert(!allowsOptionalEq.template operator()<core::ObservedOverlayFlags>());
+  static_assert(!std::is_constructible_v<core::ObservedOverlayFlags, bool>);
+  static_assert(!std::is_constructible_v<core::ObservedOverlayFlags, std::uint32_t>);
+  static_assert(!std::is_constructible_v<core::ObservedOverlayFlags, std::nullopt_t>);
+  static_assert(!std::is_constructible_v<core::ObservedOverlayFlags, std::optional<std::uint32_t>>);
+  // Observed<T, void> forbids failed()/isFailed()/failure(), and ObservedOverlayFlags /
+  // ObservedBitFacts compose rather than publicly inherit so cross-type equality is rejected.
+  constexpr auto allowsVoidFailed = []<class T> { return requires { T::failed(4u); }; };
+  constexpr auto allowsCrossOverlayEq = []<class A, class B> { return requires(A a, B b) { a == b; }; };
+  static_assert(!allowsVoidFailed.template operator()<core::Observed<std::uint32_t>>());
+  static_assert(!allowsVoidFailed.template operator()<core::ObservedOverlayFlags>());
+  static_assert(!allowsVoidFailed.template operator()<core::Observed<std::uint32_t, compat::Failure>>());
+  static_assert(!allowsCrossOverlayEq.template operator()<core::ObservedOverlayFlags, core::Observed<std::uint32_t>>());
+  static_assert(!allowsCrossOverlayEq.template operator()<compat::ObservedBitFacts, core::Observed<compat::BitFacts, compat::Failure>>());
+
+  // Zero-mask bit updates never promote Unknown ObservedBitFacts to Observed.
+  compat::ObservedBitFacts zeroMaskBits;
+  zeroMaskBits.setBits(0u, true);
+  zeroMaskBits.updateBits(0u, 0xFFu);
+  QVERIFY(zeroMaskBits.isUnknown());
+  QVERIFY(!zeroMaskBits.hasValue());
+
+  // VolumeInventoryState::setInventory handles duplicate normalized IDs without moving from moved-from entries.
+  compat::VolumeInventoryState dupInventory;
+  dupInventory.emplace()[system].fileExclusions = std::vector<std::string>{"\\Keep"};
+  dupInventory.setInventory({{{system, "C:", true, false, {}}, {"{" + std::string(system) + "}", "C:", true, true, {}}}, true});
+  QCOMPARE(dupInventory.find(system)->fileExclusions, std::optional<std::vector<std::string>>{std::vector<std::string>{"\\Keep"}});
+  QCOMPARE(dupInventory.find(system)->bindByDriveLetter, std::optional<bool>{true});
+
+  // normalizeValue rejects GetVolume payloads whose returned Volume::id mismatches the requested GUID.
+  compat::Value mismatchValue = compat::Volume{"22222222-2222-2222-2222-222222222222", "D:", true, false, {}};
+  const auto mismatch = compat::normalizeValue(compat::GetVolume{system, compat::Session::Current}, mismatchValue);
+  QVERIFY(mismatch.has_value());
+  QCOMPARE(mismatch->kind, compat::ErrorKind::Protocol);
+
+  // When both systemVolumeProtected==true and ==false yield the same verdict
+  // (FullCommit with HORM off, or Threshold under proven-unsupported OverlayFlags),
+  // unknown systemVolumeProtected resolves cleanly without Unknown; ordinary writes
+  // under OverlayFlagsUnsupported stay Unknown until system volume protection is known.
+  auto unknownSystemMode = unsupportedFlagsMode;
+  unknownSystemMode.systemVolumeProtected.reset();
+  QCOMPARE(core::configurationWriteRestriction(unknownSystemMode), R::Unknown);
+  QCOMPARE(core::configurationWriteRestriction(unknownSystemMode, core::ConfigurationWrite::Threshold), R::None);
+  QCOMPARE(core::registryWriteDisposition(unknownSystemMode), core::RegistryWriteDisposition::Unknown);
+  QCOMPARE(core::configurationWriteRestriction({true, std::nullopt, {false, {}, 4, true}}), R::None);
+  QCOMPARE(core::configurationWriteRestriction({true, std::nullopt, {false, {}, 4, std::nullopt}}, core::ConfigurationWrite::Threshold), R::None);
+  QCOMPARE(core::registryWriteDisposition({true, std::nullopt, {false, {}, 4, true}}), core::RegistryWriteDisposition::Direct);
+  QCOMPARE(core::registryWriteDisposition({true, std::nullopt, {false, {}, 4, std::nullopt}}), core::RegistryWriteDisposition::Direct);
+  QCOMPARE(core::registryWriteDisposition({true, std::nullopt, {true, {}, 4, true}}), core::RegistryWriteDisposition::Unknown);
+  QCOMPARE(core::configurationWriteRestriction({true, std::nullopt, {std::nullopt, {}, 4, true}}), R::Unknown);
+
+  facts.current.overlayFlags = compat::ObservedBitFacts::failed({compat::ErrorKind::Unavailable, compat::Effect::None, "rpc error", {}});
+  const auto failedFlagsMode = compat::configurationModeState(facts);
+  QVERIFY(failedFlagsMode.runtime.overlayFlags.isUnknown());
+  QCOMPARE(core::effectiveReadOnlyMedia(failedFlagsMode.runtime), std::nullopt);
+  QCOMPARE(core::evaluateCommitRuntimeMode(failedFlagsMode.runtime), core::CommitRuntimeMode::Unknown);
+  QCOMPARE(core::configurationWriteRestriction(failedFlagsMode), R::Unknown);
+  QCOMPARE(core::registryWriteDisposition(failedFlagsMode), core::RegistryWriteDisposition::Unknown);
+  auto unknownSystemFailed = failedFlagsMode;
+  unknownSystemFailed.systemVolumeProtected.reset();
+  QCOMPARE(core::configurationWriteRestriction(unknownSystemFailed), R::Unknown);
 }
 
 void DomainPolicyTests::overlayUsageBoundaries() {
@@ -369,6 +546,8 @@ void DomainPolicyTests::registryExclusionEditorTargets_data() {
     QTest::newRow(qUtf8Printable(reserved + QStringLiteral("/original-tail"))) << key + u'\\' << int(Allowed);
   }
   QTest::newRow("hive-root") << QStringLiteral("HKLM") << int(Container);
+  QTest::newRow("hive-empty-components") << QStringLiteral(R"(HKLM\\)") << int(Container);
+  QTest::newRow("empty-components-around-subkey") << QStringLiteral(R"(HKLM\\Custom\\)") << int(Allowed);
   QTest::newRow("hive-root-alias") << QStringLiteral("hkey_local_machine\\") << int(Container);
   QTest::newRow("hardware-subkey") << QStringLiteral("HKLM\\HARDWARE\\Vendor") << int(Allowed);
   QTest::newRow("hardware-root") << QStringLiteral("HKLM\\HARDWARE") << int(Allowed);
@@ -504,7 +683,6 @@ void DomainPolicyTests::exclusionManagementAndDriverEffectsRemainDistinct() {
                                 : uwf::core::fileExclusionEffects(pattern.toStdU16String(), target.toStdU16String());
   QCOMPARE(effects.managementSkipsCommit, managementSkipsCommit);
   QCOMPARE(effects.driverBypassesWrites, driverBypassesWrites);
-  QCOMPARE(effects.preventsCommit(), managementSkipsCommit || driverBypassesWrites);
   if (registry) QCOMPARE(uwf::core::registryManagementSkipsCommit(pattern.toStdU16String(), target.toStdU16String()), managementSkipsCommit);
 }
 
@@ -556,7 +734,6 @@ void DomainPolicyTests::registryDriverResolvesTheSelectedControlSet() {
   const auto effects = uwf::core::registryExclusionEffects(pattern.toStdU16String(), target.toStdU16String(), currentControlSet);
   QCOMPARE(effects.managementSkipsCommit, management);
   QCOMPARE(effects.driverBypassesWrites, driver);
-  QCOMPARE(effects.preventsCommit(), management || driver);
   QCOMPARE(uwf::core::registryManagementSkipsCommit(pattern.toStdU16String(), target.toStdU16String()), management);
 }
 
@@ -709,7 +886,7 @@ void DomainPolicyTests::pendingChangesCountsEveryBusinessField() {
 
 void DomainPolicyTests::exclusionSortingIsCaseInsensitiveAndStable() {
   std::vector<std::string> items = {R"(C:\zeta)", R"(c:\Alpha)", R"(C:\ALPHA)", R"(C:\beta)"};
-  uwf::core::sortExclusions(items);
+  uwf::core::sortUniqueExclusions(items);
   QCOMPARE(items.size(), std::size_t{3});
   QCOMPARE(QString::fromUtf8(items[0]), QStringLiteral("c:\\Alpha"));
   QCOMPARE(QString::fromUtf8(items[1]), QStringLiteral("C:\\beta"));
@@ -719,20 +896,20 @@ void DomainPolicyTests::exclusionSortingIsCaseInsensitiveAndStable() {
   snapshot.current.fileExclusions["Volume{A}"] = {"B", "a", "A"};
   snapshot.next.registryExclusions = {"z", "Y", "y"};
   uwf::core::sortSnapshot(snapshot);
-  QCOMPARE(snapshot.current.fileExclusions.at("Volume{A}").size(), std::size_t{2});
-  QCOMPARE(snapshot.next.registryExclusions.size(), std::size_t{2});
+  QCOMPARE(snapshot.current.fileExclusions.at("Volume{A}"), (std::vector<std::string>{"A", "a", "B"}));
+  QCOMPARE(snapshot.next.registryExclusions, (std::vector<std::string>{"Y", "y", "z"}));
 
   std::vector<std::string> permutation = {"Zulu", "alpha", "ALPHA", "beta", "BETA"};
   std::ranges::sort(permutation);
   do {
     auto sorted = permutation;
-    uwf::core::sortExclusions(sorted);
+    uwf::core::sortUniqueExclusions(sorted);
     QCOMPARE(sorted.size(), std::size_t{3});
     QCOMPARE(uwf::toLowerAscii(sorted[0]), std::string("alpha"));
     QCOMPARE(uwf::toLowerAscii(sorted[1]), std::string("beta"));
     QCOMPARE(uwf::toLowerAscii(sorted[2]), std::string("zulu"));
     const auto once = sorted;
-    uwf::core::sortExclusions(sorted);
+    uwf::core::sortUniqueExclusions(sorted);
     QCOMPARE(sorted, once);
   } while (std::ranges::next_permutation(permutation).found);
 }

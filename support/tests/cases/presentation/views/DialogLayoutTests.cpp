@@ -40,7 +40,6 @@
 
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
-#include "presentation/appearance/WindowAppearance.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/layout/FlexibleColumnLayout.h"
 #include "presentation/controls/layout/VerticalScrollArea.h"
@@ -52,7 +51,9 @@
 #include "presentation/dialogs/Dialogs.h"
 #include "presentation/dialogs/InformationDialog.h"
 #include "presentation/dialogs/PanelDialog.h"
+#include "presentation/platform/WindowAppearance.h"
 #include "presentation/views/diagnostics/AboutDialog.h"
+#include "presentation/views/diagnostics/SystemInformationDialog.h"
 #include "presentation/views/power/PowerActionDialog.h"
 #include "support/ui/DialogControls.h"
 #include "support/ui/TextLayoutChecks.h"
@@ -141,6 +142,7 @@ class DialogLayoutTests final : public QObject {
   void dialogGraphicsShareTheirVisibleTextCenter_data();
   void dialogGraphicsShareTheirVisibleTextCenter();
   void windowMenuIconsShareTheirVisibleTextCenter();
+  void dialogLayoutSelectsOwnerScreenAndSetActionsIsIdempotent();
 };
 
 void DialogLayoutTests::dialogGraphicsShareTheirVisibleTextCenter_data() {
@@ -182,7 +184,7 @@ void DialogLayoutTests::dialogGraphicsShareTheirVisibleTextCenter() {
     uwf::ui::PanelDialog dialog;
     dialog.setHeaderStyle(style);
     dialog.setWindowTitle(uwf::ui::I18n::tr("System information"));
-    dialog.setHeaderIcon(theme.icon(QStringLiteral(":/icons/info.svg")));
+    dialog.setHeaderIcon(QIcon(QStringLiteral(":/icons/info.svg")));
     auto* frame = new uwf::ui::DialogLayout(&dialog);
     frame->body()->addWidget(new uwf::ui::TextLabel(uwf::ui::I18n::tr("Ready"), uwf::ui::TextStyle::Body, &dialog));
     dialog.resize(width, 240);
@@ -207,7 +209,7 @@ void DialogLayoutTests::dialogGraphicsShareTheirVisibleTextCenter() {
     host.setAutoFillBackground(true);
     auto* column = new QVBoxLayout(&host);
     column->addStretch();
-    const auto hero = uwf::ui::createDialogHero(&host, theme.icon(QStringLiteral(":/icons/file_staging.svg")));
+    const auto hero = uwf::ui::createDialogHero(&host, QIcon(QStringLiteral(":/icons/file_staging.svg")));
     uwf::ui::updateDialogHeroText(hero, uwf::ui::I18n::tr("File staging"), technical ? QStringLiteral("File staging / Commit") : QString{});
     column->addWidget(hero.widget);
     column->addStretch();
@@ -448,7 +450,7 @@ void DialogLayoutTests::shortMessagesFitContentAndPreserveConfirmationResults() 
   });
   I18n::instance().setLang(language);
   ThemeManager::instance().apply(dark ? uwf::app::Theme::Dark : uwf::app::Theme::Light);
-  const QString message = I18n::tr("%1 change(s) have not been applied.\n\nDiscard them and continue?").arg(1);
+  const QString message = I18n::tr("1 change has not been applied.\n\nDiscard it and continue?");
   for (int input = 0; input < 5; ++input) {
     bool inspected = false;
     QTimer::singleShot(0, this, [&] {
@@ -966,9 +968,11 @@ void DialogLayoutTests::informationActionsKeepKeyboardActivation() {
   ThemeManager::instance().apply(dark ? uwf::app::Theme::Dark : uwf::app::Theme::Light);
   const QString report = QStringLiteral("Mock diagnostic report\nNo machine data.\n");
   int collections = 0;
-  AboutDialog dialog([&] {
+  AboutDialog dialog;
+  connect(&dialog, &AboutDialog::systemInformationRequested, &dialog, [&] {
     ++collections;
-    return uwf::presentation::DiagnosticReportViewModel(report);
+    SystemInformationDialog information(uwf::presentation::DiagnosticReportViewModel(report), &dialog);
+    information.exec();
   });
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
@@ -1120,7 +1124,7 @@ void DialogLayoutTests::aboutKeepsCompleteInformationWhenResized() {
   });
   I18n::instance().setLang(language);
   ThemeManager::instance().apply(dark ? uwf::app::Theme::Dark : uwf::app::Theme::Light);
-  AboutDialog dialog([] { return uwf::presentation::DiagnosticReportViewModel(QStringLiteral("Mock report")); }, nullptr);
+  AboutDialog dialog;
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
   auto* license = dialog.findChild<Disclosure*>(QStringLiteral("aboutLicense"));
@@ -1166,7 +1170,7 @@ void DialogLayoutTests::aboutExpandedDisclosuresKeepTheirGeometryWhilePainting()
   });
   I18n::instance().setLang(I18n::Lang::Zh_CN);
   ThemeManager::instance().apply(uwf::app::Theme::Dark);
-  AboutDialog dialog([] { return uwf::presentation::DiagnosticReportViewModel(QStringLiteral("Mock report")); }, nullptr);
+  AboutDialog dialog;
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
   auto* impact = dialog.findChild<Disclosure*>(QStringLiteral("aboutUwfImpact"));
@@ -1292,7 +1296,7 @@ void DialogLayoutTests::dialogsCenterOnTheirOwnerAfterMeasuringContent() {
   owner.show();
   QVERIFY(QTest::qWaitForWindowExposed(&owner));
   owner.move(owner.screen()->availableGeometry().center() - owner.rect().center());
-  uwf::ui::AboutDialog about([] { return uwf::presentation::DiagnosticReportViewModel(QStringLiteral("Mock report")); }, &owner);
+  uwf::ui::AboutDialog about(&owner);
   about.show();
   QVERIFY(QTest::qWaitForWindowExposed(&about));
   QTRY_VERIFY(uwf::test::centersAligned(about.frameGeometry(), owner.frameGeometry(), Qt::Horizontal));
@@ -1474,6 +1478,60 @@ void DialogLayoutTests::readOnlyReportsUseTheScreenBeforeScrolling() {
   for (const auto* editor : std::as_const(editors)) QTRY_VERIFY(editor->verticalScrollBar()->maximum() > 0);
   QVERIFY(dialog.screen()->availableGeometry().contains(dialog.frameGeometry()));
   QVERIFY(dialog.rect().contains(QRect(buttons->mapTo(&dialog, QPoint()), buttons->size())));
+}
+
+void DialogLayoutTests::dialogLayoutSelectsOwnerScreenAndSetActionsIsIdempotent() {
+  QWidget owner;
+  owner.resize(400, 300);
+  const QRect workArea = QGuiApplication::primaryScreen()->availableGeometry();
+  const QPoint targetTopLeft(workArea.left() + std::max(0, workArea.width() - 460), workArea.top() + std::max(0, workArea.height() - 360));
+  owner.move(targetTopLeft);
+  owner.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&owner));
+
+  uwf::ui::PanelDialog dialog(&owner);
+  dialog.setWindowTitle(QStringLiteral("Idempotent actions"));
+  auto* frame = new uwf::ui::DialogLayout(&dialog, uwf::ui::DialogContent::Form, QSize(420, 0));
+  frame->body()->addWidget(new QLabel(QStringLiteral("Body content"), &dialog));
+
+  auto* box1 = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  auto* hint1 = new QLabel(QStringLiteral("First hint"), &dialog);
+  auto* box2 = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+  auto* hint2 = new QLabel(QStringLiteral("Second hint"), &dialog);
+  auto* hiddenNote = new QLabel(QStringLiteral("Caller hidden"), &dialog);
+  hiddenNote->hide();
+
+  frame->setActions(box1, hint1);
+  frame->setActions(box2, hint2, hiddenNote);
+  QVERIFY(box1->isHidden());
+  QVERIFY(hint1->isHidden());
+  QVERIFY(!box2->isHidden());
+  QVERIFY(!hint2->isHidden());
+  QVERIFY(hiddenNote->isHidden());
+
+  // Re-attaching previously replaced widgets must restore them while hiding the replaced pair.
+  frame->setActions(box1, hint1);
+  QVERIFY(!box1->isHidden());
+  QVERIFY(!hint1->isHidden());
+  QVERIFY(box2->isHidden());
+  QVERIFY(hint2->isHidden());
+
+  dialog.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+  QCOMPARE(dialog.screen(), owner.screen());
+  const QPoint ownerCenter = owner.frameGeometry().center();
+  const QPoint expectedCenter(
+      std::clamp(ownerCenter.x(), workArea.left() + dialog.frameGeometry().width() / 2,
+                 std::max(workArea.left(), workArea.right() - dialog.frameGeometry().width() / 2 + 1)),
+      std::clamp(ownerCenter.y(), workArea.top() + dialog.frameGeometry().height() / 2,
+                 std::max(workArea.top(), workArea.bottom() - dialog.frameGeometry().height() / 2 + 1)));
+  QTRY_VERIFY(std::abs(dialog.frameGeometry().center().x() - expectedCenter.x()) <= 4);
+  QTRY_VERIFY(std::abs(dialog.frameGeometry().center().y() - expectedCenter.y()) <= 4);
+
+  // Clearing actions hides the footer cleanly.
+  frame->setActions(nullptr);
+  QVERIFY(box1->isHidden());
+  QVERIFY(hint1->isHidden());
 }
 
 }  // namespace

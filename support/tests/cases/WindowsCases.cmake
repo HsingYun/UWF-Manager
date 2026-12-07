@@ -15,9 +15,9 @@ uwf_add_test(UwfBackendEquivalenceTests
         LAYER infrastructure FEATURE backend-equivalence RUNTIME eventloop
         SOURCES infrastructure/uwf/conformance/UwfBackendEquivalenceTests.cpp
         ../support/uwf/UwfPublicInterfaceCases.h
-        LIBRARIES UwfWindowsInfrastructure UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfWindowsInfrastructure UwfRequestPrecheck UwfTestCompatibilitySupport Qt6::Test
 )
-uwf_assert_backend_independent(UwfBackendEquivalenceTests)
+uwf_assert_link_independence(UwfBackendEquivalenceTests UwfContractSolvers)
 uwf_assert_backend_independent(UwfWindowsStatusTests)
 
 uwf_add_test(UwfCommandProtocolTests
@@ -57,7 +57,7 @@ uwf_register_test(UwfConsoleApplicationTests
         TARGET UwfConsoleApplicationTests LAYER composition FEATURE console RUNTIME eventloop
         FUNCTIONS embeddedManifestUsesInvokerPrivileges executableRemainsAGuiApplication embeddedVersionResourceKeepsProductIdentity
         everyHelpEntryIsCapturedWithoutAGui invalidCommandsAreCapturedWithTheirOriginalExitCode
-        redirectedFilesCaptureTheOriginalOutput oneRedirectedOutputIsEnough
+        redirectedFilesCaptureTheOriginalOutput oneRedirectedOutputIsEnough unavailableHelpOutputReportsStreamFailure
 )
 uwf_register_test(UwfConsoleApplicationGuiTests
         TARGET UwfConsoleApplicationTests LAYER composition FEATURE console RUNTIME desktop
@@ -76,21 +76,16 @@ uwf_add_test(UwfEnhancedModeServiceRuntimeTests
         SOURCES infrastructure/windows/service/EnhancedModeServiceRuntimeTests.cpp
         LIBRARIES UwfWindowsInfrastructure Qt6::Test
 )
-uwf_add_test(UwfPreshutdownCommitGateTests
-        LAYER infrastructure FEATURE enhanced-mode RUNTIME appless
-        SOURCES infrastructure/windows/service/PreshutdownCommitGateTests.cpp
-        LIBRARIES Qt6::Test
-)
 
 uwf_add_test(UwfFileStagingPreparationTests
         LAYER application FEATURE staging RUNTIME eventloop
         SOURCES application/staging/FileStagingPreparationTests.cpp
-        LIBRARIES UwfApplication UwfWindowsInfrastructure UwfRequestPrecheck UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfApplication UwfWindowsInfrastructure UwfTestCompatibilitySupport Qt6::Test
 )
 uwf_add_test(UwfPowerCoordinatorTests
         LAYER application FEATURE power RUNTIME eventloop
         SOURCES application/power/PowerCoordinatorTests.cpp
-        LIBRARIES UwfApplication UwfWindowsInfrastructure UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfApplication UwfWindowsInfrastructure UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfWmiApiBehaviorTests
@@ -114,14 +109,38 @@ uwf_add_test(UwfOverlayFilesReaderTests
 uwf_add_test(UwfFilePickerViewModelTests
         LAYER presentation FEATURE file-picker RUNTIME eventloop
         SOURCES presentation/viewmodels/files/FilePickerViewModelTests.cpp
-        LIBRARIES UwfViewModels UwfWindowsInfrastructure UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfViewModels UwfWindowsInfrastructure UwfTestCompatibilitySupport Qt6::Test
 )
 
-uwf_add_test(UwfDesignControlTests
-        LAYER views FEATURE design-controls RUNTIME desktop
-        RESOURCES
-        SOURCES presentation/views/DesignControlTests.cpp
-        LIBRARIES UwfDesignSystem UwfTestWidgetInput Qt6::Test
+qt_add_executable(UwfDesignControlTests presentation/views/DesignControlTests.cpp)
+target_include_directories(UwfDesignControlTests PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+        "${PROJECT_SOURCE_DIR}/support/tests"
+)
+target_link_libraries(UwfDesignControlTests PRIVATE UwfControls UwfTestWidgetInput Qt6::Test)
+uwf_configure_cpp_target(UwfDesignControlTests)
+uwf_add_resources(UwfDesignControlTests)
+uwf_register_test(UwfDesignControlTests
+        TARGET UwfDesignControlTests LAYER views FEATURE design-controls RUNTIME desktop
+        FUNCTIONS
+        pointerTransitionsAcrossRecreatedWindowsAtTheSamePosition
+        buttonIconColorsPreserveTextAndCheckedPresentation
+        blockedModelResetUpdatesSwitchPresentation
+        switchUserInputMovesCenteredThumb
+        repeatedClickDeselectsWithoutBreakingExtendedSelection
+        buttonMotionAndCanceledPress
+        repeatedPointerEventsDoNotRestartButtonMotion
+        focusIsVisibleOnlyForKeyboardNavigation
+        editingTextDoesNotEnableTheNavigationFocusRing
+        tabNavigationKeepsItsFocusRingWhileEditing
+        selectionNavigationStillEnablesTheFocusRing
+        nativePointerReceiptsSurvivePopupGeometryEpoch
+        selectPopupsContainOnlyTheirVisibleRows
+        selectPopupAdaptsWhenOptionsAreReplaced
+        selectReturnsToRestAfterMouseSelection
+        buttonIconsUseGeometricCenter
+        menuAndSelectOpenAtTheSameAnchorDistance
+        inlineIconsAndTextShareTheVisibleCenter
 )
 
 uwf_add_test(UwfOverlayAdvancedTests
@@ -141,32 +160,33 @@ uwf_add_test(UwfComboBoxTests
         LAYER views FEATURE interaction RUNTIME offscreen
         RESOURCES
         SOURCES presentation/views/ComboBoxTests.cpp
-        LIBRARIES UwfViews UwfWindowsInfrastructure Qt6::Test
+        LIBRARIES UwfViews Qt6::Test
 )
 
 uwf_add_test(UwfPickerKeyboardTests
         LAYER views FEATURE interaction RUNTIME offscreen
         RESOURCES TRANSLATIONS
         SOURCES presentation/views/PickerKeyboardTests.cpp
-        LIBRARIES UwfViews UwfWindowsInfrastructure Qt6::Test
+        LIBRARIES UwfViews Qt6::Test
 )
 
 uwf_add_test(UwfPowerAvailabilityTests
         LAYER views FEATURE power RUNTIME offscreen
         RESOURCES TRANSLATIONS
         SOURCES presentation/views/PowerAvailabilityTests.cpp
-        LIBRARIES UwfSimulationUi UwfWindowsInfrastructure UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfViews UwfSimulationUi UwfTestCompatibilitySupport Qt6::Test
 )
 
 uwf_add_test(UwfHubLifecycleTests
         LAYER views FEATURE overlay RUNTIME desktop
         RESOURCES
         SOURCES presentation/views/HubLifecycleTests.cpp
-        LIBRARIES UwfViews UwfWindowsInfrastructure Qt6::Widgets Qt6::Test user32 shcore dwmapi
+        LIBRARIES UwfViews Qt6::Widgets Qt6::Test user32 dwmapi
 )
 add_library(UwfWidgetUiSupport STATIC presentation/views/widgets/WidgetUiFixture.cpp)
+set_target_properties(UwfWidgetUiSupport PROPERTIES AUTOMOC OFF)
 target_include_directories(UwfWidgetUiSupport PRIVATE "${PROJECT_SOURCE_DIR}/support/tests" "${PROJECT_BINARY_DIR}/generated")
-target_link_libraries(UwfWidgetUiSupport PUBLIC UwfViews UwfWindowsInfrastructure UwfTestUiSupport UwfTestVisualSupport Qt6::Svg Qt6::Test advapi32 shell32 user32)
+target_link_libraries(UwfWidgetUiSupport PUBLIC UwfViews UwfSimulationUi UwfTestUiSupport UwfTestVisualSupport Qt6::Svg Qt6::Test advapi32 shell32 user32)
 uwf_configure_cpp_target(UwfWidgetUiSupport)
 foreach (feature Appearance Configuration Controls Pagination Power Shell)
     string(TOLOWER "${feature}" label)
@@ -187,25 +207,25 @@ foreach (feature Appearance Configuration Controls Pagination Power Shell)
     )
 endforeach ()
 
-target_link_libraries(UwfWidgetConfigurationTests PRIVATE UwfTestApplicationSupport)
+target_link_libraries(UwfWidgetConfigurationTests PRIVATE UwfTestApplicationSupport UwfWindowsInfrastructure)
 uwf_add_test(UwfDialogBehaviorTests
         LAYER views FEATURE data-dialogs RUNTIME offscreen
         RESOURCES TRANSLATIONS
         SOURCES presentation/views/DialogBehaviorTests.cpp
-        LIBRARIES UwfViews UwfWindowsInfrastructure UwfTestUiSupport UwfTestVisualSupport Qt6::Svg Qt6::Test advapi32 ole32 shell32 user32 wbemuuid
+        LIBRARIES UwfViews UwfSimulationUi UwfWindowsInfrastructure UwfTestUiSupport UwfTestVisualSupport Qt6::Svg Qt6::Test
 )
 
 uwf_add_test(UwfCommitOperationDialogTests
         LAYER views FEATURE commit RUNTIME offscreen
         RESOURCES TRANSLATIONS VISUAL_MATRIX
         SOURCES presentation/views/CommitOperationDialogTests.cpp
-        LIBRARIES UwfViews UwfWindowsInfrastructure UwfTestVisualSupport UwfTestUiSupport Qt6::Test
+        LIBRARIES UwfViews UwfSimulationUi UwfTestVisualSupport UwfTestUiSupport Qt6::Test
 )
 uwf_add_test(UwfDialogLayoutTests
         LAYER views FEATURE dialogs RUNTIME desktop
         RESOURCES TRANSLATIONS VISUAL_MATRIX
         SOURCES presentation/views/DialogLayoutTests.cpp
-        LIBRARIES UwfViews UwfWindowsInfrastructure UwfTestUiSupport UwfTestVisualSupport Qt6::Svg Qt6::Test advapi32 ole32 shell32 user32 wbemuuid
+        LIBRARIES UwfViews UwfTestUiSupport UwfTestVisualSupport Qt6::Svg Qt6::Test user32
 )
 
 # Feature suites share fixtures, not their execution state or entry point.
@@ -213,13 +233,12 @@ add_library(UwfApplicationUiSupport STATIC
         presentation/views/application/ApplicationUiFixture.cpp
         presentation/views/application/ApplicationUiTest.cpp
 )
-set_target_properties(UwfApplicationUiSupport PROPERTIES AUTOUIC OFF)
 target_include_directories(UwfApplicationUiSupport PRIVATE
         "${PROJECT_SOURCE_DIR}/support/tests" "${PROJECT_BINARY_DIR}/generated"
 )
 target_link_libraries(UwfApplicationUiSupport PUBLIC
-        UwfDesktopComposition UwfWindowsInfrastructure UwfTestApplicationSupport UwfTestUiSupport UwfTestVisualSupport Qt6::Svg Qt6::Test
-        advapi32 dwmapi ole32 shell32 shcore user32 userenv wbemuuid wtsapi32
+        UwfWindowsDesktopComposition UwfWindowsInfrastructure UwfSimulationUi UwfTestApplicationSupport UwfTestUiSupport UwfTestVisualSupport Qt6::Svg Qt6::Test
+        user32
 )
 uwf_configure_cpp_target(UwfApplicationUiSupport)
 
@@ -267,13 +286,13 @@ uwf_add_test(UwfFilePickerDialogTests
 uwf_add_test(UwfSurfaceShadowTests
         LAYER views FEATURE shadows RUNTIME desktop
         SOURCES presentation/views/SurfaceShadowTests.cpp
-        LIBRARIES UwfDesignSystem Qt6::Test
+        LIBRARIES UwfDesign Qt6::Test
 )
 
 uwf_add_test(UwfDesktopCompositionTests
         LAYER composition FEATURE desktop-ports RUNTIME offscreen
         SOURCES composition/DesktopCompositionTests.cpp
-        LIBRARIES UwfDesktopComposition UwfSimulationUi UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSimulationApplication UwfWindowsDesktopComposition UwfSimulationUi UwfTestCompatibilitySupport Qt6::Test
 )
 
 # Link and exercise public component usage with exactly the required components.
@@ -281,12 +300,13 @@ uwf_add_test(UwfDesktopCompositionTests
 uwf_add_test(UwfNativeUwfCompositionTests
         LAYER composition FEATURE provider RUNTIME appless
         SOURCES composition/NativeUwfCompositionTests.cpp
-        LIBRARIES UwfSystemComposition UwfAllVolumeProtection UwfTestCompatibilitySupport Qt6::Test
+        LIBRARIES UwfSystemComposition UwfWindowsInfrastructure UwfContractSolvers UwfTestCompatibilitySupport Qt6::Test
 )
-target_compile_definitions(UwfNativeUwfCompositionTests PRIVATE
-        $<$<BOOL:${UWF_ENABLE_FAILURE_SOLVER}>:UWF_ENABLE_FAILURE_SOLVER>
+uwf_add_test(UwfBackendAvailabilityMatrixTests
+        LAYER composition FEATURE provider RUNTIME appless
+        SOURCES composition/BackendAvailabilityMatrixTests.cpp
+        LIBRARIES UwfSystemComposition UwfWindowsInfrastructure UwfContractSolvers Qt6::Test
 )
-
 uwf_add_test(UwfComPtrTests
         LAYER infrastructure FEATURE resources RUNTIME appless
         SOURCES infrastructure/windows/resources/ComPtrTests.cpp
@@ -323,11 +343,24 @@ uwf_add_test(UwfWindowsTextFileCreationTests
         LIBRARIES UwfWindowsInfrastructure Qt6::Test
 )
 set(uwf_windows_test_support "${PROJECT_SOURCE_DIR}/support/tests/support/windows")
+if(MSVC)
+    set(uwf_taskbar_manifest "${uwf_windows_test_support}/windows_integration.manifest")
+    set(uwf_taskbar_incompat_manifest "${uwf_windows_test_support}/windows_taskbar_incompatible.manifest")
+else()
+    set(uwf_taskbar_manifest "${uwf_windows_test_support}/windows_integration_manifest.rc")
+    set(uwf_taskbar_incompat_manifest "${uwf_windows_test_support}/windows_taskbar_incompatible_manifest.rc")
+    set_source_files_properties("${uwf_taskbar_manifest}" PROPERTIES
+        OBJECT_DEPENDS "${uwf_windows_test_support}/windows_integration.manifest"
+    )
+    set_source_files_properties("${uwf_taskbar_incompat_manifest}" PROPERTIES
+        OBJECT_DEPENDS "${uwf_windows_test_support}/windows_taskbar_incompatible.manifest"
+    )
+endif()
 uwf_add_test(UwfWindowsPlatformIntegrationTests
         LAYER infrastructure FEATURE platform RUNTIME offscreen
         RUN_SERIAL
         SOURCES infrastructure/windows/integration/WindowsPlatformIntegrationTests.cpp
-        LIBRARIES UwfViews UwfSystemComposition Qt6::Network Qt6::Test advapi32 dxgi ole32 user32 wbemuuid
+        LIBRARIES UwfViews UwfSystemComposition UwfWindowsInfrastructure Qt6::Test advapi32 dxgi ole32 user32
         LABELS native isolated-resources
 )
 uwf_add_test(UwfWindowsTaskbarIntegrationTests
@@ -335,16 +368,16 @@ uwf_add_test(UwfWindowsTaskbarIntegrationTests
         RESOURCES RUN_SERIAL
         SOURCES infrastructure/windows/integration/WindowsTaskbarIntegrationTests.cpp
         "${uwf_windows_test_support}/Win11TaskbarLayoutStrategyTestAccess.cpp"
-        "${uwf_windows_test_support}/windows_integration_manifest.rc"
-        LIBRARIES UwfViews UwfWindowsInfrastructure Qt6::Test user32 shcore dwmapi ole32
+        "${uwf_taskbar_manifest}"
+        LIBRARIES UwfViews UwfWindowsInfrastructure Qt6::Test user32 dwmapi ole32
         LABELS native isolated-resources
 )
 uwf_add_test(UwfWindowsTaskbarIncompatibilityTests
         LAYER infrastructure FEATURE taskbar RUNTIME desktop
         RESOURCES RUN_SERIAL
         SOURCES infrastructure/windows/integration/WindowsTaskbarIncompatibilityTests.cpp
-        "${uwf_windows_test_support}/windows_taskbar_incompatible_manifest.rc"
-        LIBRARIES UwfViews UwfWindowsInfrastructure Qt6::Test user32 shcore dwmapi
+        "${uwf_taskbar_incompat_manifest}"
+        LIBRARIES UwfViews UwfWindowsInfrastructure Qt6::Test user32 dwmapi
         LABELS native isolated-resources
 )
 
@@ -358,7 +391,7 @@ uwf_add_test(UwfTextLayoutChecksTests
         LAYER tools FEATURE layout RUNTIME offscreen
         RESOURCES
         SOURCES tools/TextLayoutChecksTests.cpp
-        LIBRARIES UwfTestUiSupport UwfWindowsInfrastructure Qt6::Test
+        LIBRARIES UwfTestUiSupport Qt6::Test
 )
 
 include(presentation/views/OffscreenCases.cmake)

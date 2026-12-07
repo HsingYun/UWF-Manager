@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>وضع المحاكاة · تُحفظ تغييرات UWF في الذاكرة فقط</translation></message>
     <message><source>Access denied</source><translation>تم رفض الوصول</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>نصوص وبرامج نصية (*.txt *.bat *.ps1 *.cmd);;ملفات نصية (*.txt);;كل الملفات (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>تعذر إكمال العملية</translation></message>
     <message><source>Select files</source><translation>تحديد الملفات</translation></message>
     <message><source>Open configuration file</source><translation>فتح ملف التكوين</translation></message>
     <message><source>Committed to disk</source><translation>تم الحفظ على القرص</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>اكتمل التصدير</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>فشل: فتح الملف (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>فشل: الكتابة إلى الملف (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>حُفظ %1 من العناصر في:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>لا يمكن استثناء وحدة التخزين كاملة (%1).</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>لا يمكن إضافة ملفات ترحيل الصفحات والتبديل والإسبات إلى الاستثناءات.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>لا يمكن استثناء الدليل كاملًا: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>أحد مكونات مفتاح التسجيل طويل جدًا.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>يتجاوز مسار التسجيل حد التداخل المسموح به في UWF.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>أضف ملفًا أو مجلدًا إلى قائمة الاستثناءات.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>اختيار ملف لإضافته · استثناءات الملفات.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>اختيار مجلد لإضافته · استثناءات الملفات. يشمل جميع المجلدات الفرعية.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>أدخل مسار مفتاح السجل المراد استثناؤه.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>أدخل مسار مفتاح السجل المراد استثناؤه. / الاستبقاء.</translation></message>
     <message><source>Registry key…</source><translation>سجل النظام · المفتاح…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>حفظ تغييرات هذا المجلد من التراكب دائمًا على القرص…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>حفظ تغييرات هذا الملف من التراكب دائمًا على القرص…</translation></message>
     <message><source>Copied to clipboard</source><translation>نُسخ إلى الحافظة</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>اختيار ملف لإضافته · استثناءات الملفات. يمكن تحديد عدة ملفات.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>اختيار مجلد لإضافته · استثناءات الملفات</translation></message>
     <message><source>Add registry exclusion</source><translation>إضافة استثناء سجل</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>المسار %1 ليس على الوحدة %2، لذا لا يمكن إضافته إلى استثناءاتها.</translation></message>
     <message><source>Path is not on this volume</source><translation>المسار ليس على هذه الوحدة</translation></message>
@@ -257,7 +249,6 @@ Next session: %2</source><translation>الجلسة الحالية: %1
     <message><source>✓ Filter: %1</source><translation>✓ عامل التصفية: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ ضبط حد التحذير: %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ ضبط الحد الحرج: %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ لم يُطبّق النوع أو السعة القصوى: UWF مُمكّن. عطّله وأعد التشغيل أولًا.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ ضبط نوع التراكب: %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ ضُبطت السعة القصوى للتراكب على %1 MB</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ وحدة التخزين %1 · حماية UWF: %2</translation></message>
@@ -320,9 +311,24 @@ Exclusion: %1</source><translation>المفتاح ضمن استثناءات ال
     <message><source>No current-session registry filter record found.</source><translation>لا يوجد سجل لعامل تصفية السجل في الجلسة الحالية.</translation></message>
 
     <message><source>Export commands to file</source><translation>تصدير الأوامر إلى ملف</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>تصدير إلى ملف… · الأمر: %1
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>تم تصدير %n أمر إلى:
+%1</numerusform>
+            <numerusform>تم تصدير أمر واحد (%n) إلى:
+%1</numerusform>
+            <numerusform>تم تصدير أمرين (%n) إلى:
+%1</numerusform>
+            <numerusform>تم تصدير %n أوامر إلى:
+%1</numerusform>
+            <numerusform>تم تصدير %n أمراً إلى:
+%1</numerusform>
+            <numerusform>تم تصدير %n أمر إلى:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>استيراد</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>استورد أوامر uwfmgr إلى المسودة. لا تُكتب التغييرات إلا بعد تأكيدها في «المراجعة والتطبيق».</translation></message>
     <message><source>Load from file…</source><translation>تحميل من ملف…</translation></message>
@@ -375,6 +381,7 @@ Exclusion: %1</source><translation>المفتاح ضمن استثناءات ال
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>ملفات نصية (*.txt *.cmd);;كل الملفات (*)</translation></message>
     <message><source>Status</source><translation>الحالة</translation></message>
     <message><source>Import failed</source><translation>فشل الاستيراد</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>تغيّر التكوين. راجع القيم الحالية ثم أعد المحاولة.</translation></message>
     <message><source>Command import is not ready.</source><translation>استيراد الأوامر غير جاهز.</translation></message>
     <message><source>Nothing to import</source><translation>لا توجد أوامر لاستيرادها</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>لم يُعثر على أوامر uwfmgr في الإدخال.</translation></message>
@@ -387,19 +394,30 @@ Exclusion: %1</source><translation>المفتاح ضمن استثناءات ال
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>الملف %1 أكبر من 5 MB ولم يُحلَّل. رشّح محتواه يدويًا أولًا.</translation></message>
     <message><source>Cannot read file</source><translation>تعذرت قراءة الملف</translation></message>
     <message><source>Could not open file %1: %2</source><translation>فشل: فتح الملف (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>الملف %1 ليس نص UTF-8 صالحًا ولم يُمكن استيراده.</translation></message>
     <message><source>Discard pending changes?</source><translation>هل تريد تجاهل التغييرات المعلقة؟</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>لم يُطبّق %1 من التغييرات.
+Discard them and continue?</source><translation><numerusform>لم يُطبّق %n تغيير.
 
-هل تريد تجاهلها والمتابعة؟</translation></message>
+هل تريد تجاهلها والمتابعة؟</numerusform><numerusform>لم يُطبّق تغيير واحد (%n).
+
+هل تريد تجاهله والمتابعة؟</numerusform><numerusform>لم يُطبّق تغييران (%n).
+
+هل تريد تجاهلهما والمتابعة؟</numerusform><numerusform>لم تُطبّق %n تغييرات.
+
+هل تريد تجاهلها والمتابعة؟</numerusform><numerusform>لم يُطبّق %n تغييرًا.
+
+هل تريد تجاهلها والمتابعة؟</numerusform><numerusform>لم يُطبّق %n تغيير.
+
+هل تريد تجاهلها والمتابعة؟</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>أمر uwfmgr غير مكتمل</translation></message>
     <message><source>Missing size argument (MB)</source><translation>وسيطة مفقودة: الحجم (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>يجب أن يكون الحجم عددًا صحيحًا غير سالب (MB)</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>أدخل عددًا صحيحًا من 0 إلى %1 ميغابايت. يجب ألا يقل الحد الأقصى لحجم التراكب عن 1 ميغابايت.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>وسيطة مفقودة: التراكب · النوع (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>قيمة غير صالحة: التراكب · النوع: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>وسيطة مفقودة: وحدة التخزين (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>يجب تحديد الوحدة بحرف محرك أقراص مثل C:</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>استخدم حرف محرك أقراص (%1) أو مسار GUID لوحدة التخزين (%2) أو مسار جهاز (%3).</translation></message>
     <message><source>Missing path argument</source><translation>وسيطة مفقودة: المسار</translation></message>
     <message><source>Missing registry key argument</source><translation>وسيطة مفقودة: سجل النظام · المفتاح</translation></message>
     <message><source>Unclosed double quote in command</source><translation>علامة اقتباس مزدوجة غير مغلقة في الأمر</translation></message>
@@ -419,7 +437,6 @@ Discard them and continue?</source><translation>لم يُطبّق %1 من الت
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>وحدة التخزين %1: UWF غير مدعوم</translation></message>
     <message><source>file exclusion</source><translation>استثناءات الملفات</translation></message>
     <message><source>registry exclusion</source><translation>استثناءات السجل</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>استثناءات السجل متاحة فقط في علامة تبويب السجل، وهي غير موجودة</translation></message>
     <message><source>Unsupported command</source><translation>الأمر: غير مدعوم</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>إظهار أداة عرض التراكب أو إخفاؤها.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: مُمكّن</translation></message>
@@ -585,14 +602,14 @@ Discard them and continue?</source><translation>لم يُطبّق %1 من الت
     <message><source>File or folder</source><translation>ملف أو مجلد</translation></message>
     <message><source>Configured</source><translation>مُعدّ</translation></message>
     <message><source>Ready</source><translation>جاهز</translation></message>
-    <message><source>%1 items</source><translation>%1 عناصر</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n عنصر</numerusform><numerusform>عنصر واحد (%n)</numerusform><numerusform>عنصران (%n)</numerusform><numerusform>%n عناصر</numerusform><numerusform>%n عنصرًا</numerusform><numerusform>%n عنصر</numerusform></translation></message>
     <message><source> · %1 selected</source><translation> · %1 محدد</translation></message>
     <message><source>%1 selected</source><translation>%1 محدد</translation></message>
-    <message><source>%1 changes</source><translation>%1 تغييرات</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n تغيير</numerusform><numerusform>تغيير واحد (%n)</numerusform><numerusform>تغييران (%n)</numerusform><numerusform>%n تغييرات</numerusform><numerusform>%n تغييرًا</numerusform><numerusform>%n تغيير</numerusform></translation></message>
     <message><source>%1 commands</source><translation>%1 أوامر</translation></message>
-    <message><source>%1 records</source><translation>%1 سجلات</translation></message>
-    <message><source>%1 records · %2 total</source><translation>%1 سجلات · الإجمالي %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>%1 تغييرات قيد الانتظار</translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n سجل</numerusform><numerusform>سجل واحد (%n)</numerusform><numerusform>سجلان (%n)</numerusform><numerusform>%n سجلات</numerusform><numerusform>%n سجلًا</numerusform><numerusform>%n سجل</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n سجل · الإجمالي %1</numerusform><numerusform>سجل واحد (%n) · الإجمالي %1</numerusform><numerusform>سجلان (%n) · الإجمالي %1</numerusform><numerusform>%n سجلات · الإجمالي %1</numerusform><numerusform>%n سجلًا · الإجمالي %1</numerusform><numerusform>%n سجل · الإجمالي %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n تغيير قيد الانتظار</numerusform><numerusform>تغيير واحد قيد الانتظار (%n)</numerusform><numerusform>تغييران قيد الانتظار (%n)</numerusform><numerusform>%n تغييرات قيد الانتظار</numerusform><numerusform>%n تغييرًا قيد الانتظار</numerusform><numerusform>%n تغيير قيد الانتظار</numerusform></translation></message>
     <message><source>Pending removal</source><translation>بانتظار الإزالة</translation></message>
     <message><source>Added</source><translation>مضاف</translation></message>
     <message><source>Warning %1 MB</source><translation>تحذير عند %1 MB</translation></message>
@@ -717,7 +734,7 @@ Discard them and continue?</source><translation>لم يُطبّق %1 من الت
     <message><source>Import updates the draft. Confirm the changes in Review and apply to write them to the system.</source><translation>يحدّث الاستيراد المسودة. أكد التغييرات في «المراجعة والتطبيق» لكتابتها إلى النظام.</translation></message>
     <message><source>The list shows command results for the configuration draft. Select a row to view the complete command and details.</source><translation>تعرض القائمة نتائج أوامر مسودة الإعدادات؛ حدد صفًا لعرض الأمر كاملًا وتفاصيله.</translation></message>
     <message><source>Not written to the system</source><translation>لم يُكتب إلى النظام</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1 من الأسطر</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n سطر</numerusform><numerusform>UTF-8 · سطر واحد (%n)</numerusform><numerusform>UTF-8 · سطران (%n)</numerusform><numerusform>UTF-8 · %n أسطر</numerusform><numerusform>UTF-8 · %n سطرًا</numerusform><numerusform>UTF-8 · %n سطر</numerusform></translation></message>
     <message><source>Imported: %1</source><translation>تم الاستيراد: %1</translation></message>
     <message><source>Unprotected</source><translation>غير محمي</translation></message>
     <message><source>Enhanced mode is unavailable. Use Safe shutdown or Safe restart to commit staged files.</source><translation>الوضع المتقدم غير متاح. استخدم «إيقاف آمن» أو «إعادة تشغيل آمنة» لحفظ الملفات المدرجة بشكل دائم.</translation></message>
@@ -739,7 +756,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Clear logs</source><translation>مسح السجلات</translation></message>
     <message><source>Reading logs</source><translation>جارٍ قراءة السجلات</translation></message>
     <message><source>Records from the current run will appear here when reading is complete.</source><translation>ستظهر سجلات التشغيل الحالي هنا عند اكتمال القراءة.</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>فشلت قراءة السجلات. أعد المحاولة أو تحقّق من صلاحية الوصول إلى ملف السجل.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>فشلت قراءة السجلات. حاول القراءة مجددًا أو راجع تفاصيل الخطأ أدناه.</translation></message>
     <message><source>No matching logs</source><translation>لا توجد سجلات مطابقة</translation></message>
     <message><source>Try another keyword or log level.</source><translation>جرّب كلمة بحث أو مستوى سجل آخر.</translation></message>
     <message><source>New records will appear after refreshing.</source><translation>ستظهر السجلات الجديدة بعد التحديث.</translation></message>
@@ -796,7 +813,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>The UWF provider could not complete enumeration. This can occur with a large overlay or insufficient system resources.</source><translation>تعذّر على موفّر UWF إكمال التعداد. قد يحدث ذلك مع تراكب كبير أو عند عدم كفاية موارد النظام.</translation></message>
     <message><source>Read again to retrieve a diagnostic snapshot.</source><translation>اقرأ مجدداً للحصول على لقطة تشخيصية.</translation></message>
     <message><source>An empty diagnostic snapshot does not mean that the overlay contains no changes.</source><translation>لا تعني لقطة التشخيص الفارغة أن التراكب لا يحتوي على تغييرات.</translation></message>
-    <message><source>%1 items · %2</source><translation>%1 من العناصر · %2</translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n عنصر · %1</numerusform><numerusform>عنصر واحد (%n) · %1</numerusform><numerusform>عنصران (%n) · %1</numerusform><numerusform>%n عناصر · %1</numerusform><numerusform>%n عنصرًا · %1</numerusform><numerusform>%n عنصر · %1</numerusform></translation></message>
     <message><source>Selected folder</source><translation>المجلد المحدد</translation></message>
     <message><source>Commit staged files to disk, then shut down.</source><translation>احفظ الملفات المدرجة بشكل دائم على القرص، ثم أوقف التشغيل.</translation></message>
     <message><source>Commit staged files to disk, then restart.</source><translation>احفظ الملفات المدرجة بشكل دائم على القرص، ثم أعد التشغيل.</translation></message>
@@ -809,7 +826,17 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Committing many staged files may take longer.</source><translation>قد يستغرق الحفظ الدائم لعدد كبير من الملفات المدرجة وقتًا أطول.</translation></message>
     <message><source>UWF safe shutdown will run directly.</source><translation>سيُنفَّذ إيقاف التشغيل الآمن لـ UWF مباشرةً.</translation></message>
     <message><source>UWF safe restart will run directly.</source><translation>ستُنفَّذ إعادة التشغيل الآمنة لـ UWF مباشرةً.</translation></message>
-    <message><source>/ %1 files</source><translation>/ %1 من الملفات</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln ملف</numerusform>
+            <numerusform>/ ملف واحد (%Ln)</numerusform>
+            <numerusform>/ ملفان (%Ln)</numerusform>
+            <numerusform>/ %Ln ملفات</numerusform>
+            <numerusform>/ %Ln ملفاً</numerusform>
+            <numerusform>/ %Ln ملف</numerusform>
+        </translation>
+    </message>
 
     <message><source>Shutdown will continue after committing. Keep the application open.</source><translation>سيستمر إيقاف التشغيل بعد الحفظ الدائم. أبقِ التطبيق مفتوحًا.</translation></message>
     <message><source>Restart will continue after committing. Keep the application open.</source><translation>ستستمر إعادة التشغيل بعد الحفظ الدائم. أبقِ التطبيق مفتوحًا.</translation></message>
@@ -896,10 +923,7 @@ Saving will replace its contents.</source><translation>يوجد ملف بالف�
 
     <message><source>Command processing result</source><translation>نتيجة معالجة الأمر</translation></message>
     <message><source>Copy command</source><translation>نسخ الأمر</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · تعذرت قراءة %1 من الفروع</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>تعذرت قراءة %1 من الفروع. تابع بالمحتوى المكتشف أو أعد محاولة العناصر التي فشلت فقط.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>%1 من الملفات · %2 من المجلدات</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>%1 من القيم · %2 من المفاتيح</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · تعذرت قراءة %n فرع</numerusform><numerusform> · تعذرت قراءة فرع واحد (%n)</numerusform><numerusform> · تعذرت قراءة فرعين (%n)</numerusform><numerusform> · تعذرت قراءة %n فروع</numerusform><numerusform> · تعذرت قراءة %n فرعًا</numerusform><numerusform> · تعذرت قراءة %n فرع</numerusform></translation></message>
     <message><source>Attempts</source><translation>المحاولات</translation></message>
     <message><source>Cancel remaining tasks</source><translation>إلغاء المهام المتبقية</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>احفظ بشكل دائم المحتوى الذي أمكن استعراضه بنجاح فقط. تبقى الفروع غير المقروءة دون تغيير.</translation></message>
@@ -948,8 +972,7 @@ Saving will replace its contents.</source><translation>يوجد ملف بالف�
     <message><source>No operations succeeded</source><translation>لم تنجح أي عملية</translation></message>
     <message><source>No targets to process</source><translation>لا توجد أهداف للمعالجة</translation></message>
     <message><source>Commit interrupted</source><translation>انقطعت عملية الحفظ الدائم</translation></message>
-    <message><source>%1 items were not processed.</source><translation>لم تتم معالجة %1 من العناصر.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>فشلت %1 عملية في السجل.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>لم تتم معالجة %n عنصر.</numerusform><numerusform>لم تتم معالجة عنصر واحد (%n).</numerusform><numerusform>لم تتم معالجة عنصرين (%n).</numerusform><numerusform>لم تتم معالجة %n عناصر.</numerusform><numerusform>لم تتم معالجة %n عنصرًا.</numerusform><numerusform>لم تتم معالجة %n عنصر.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>المجلد غير موجود.</translation></message>
     <message><source>Access denied.</source><translation>تم رفض الوصول.</translation></message>
     <message><source>An item with this name already exists.</source><translation>يوجد عنصر بهذا الاسم بالفعل.</translation></message>
@@ -1104,6 +1127,10 @@ Saving will replace its contents.</source><translation>يوجد ملف بالف�
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>سيسري عند بدء التشغيل التالي بعد التطبيق.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>استخدام الوضع المحفوظ</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1327,8 +1354,6 @@ Saving will replace its contents.</source><translation>يوجد ملف بالف�
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>يحتوي مسار الاستثناء على محارف لا يدعمها UWF.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>يتجاوز مسار الاستثناء حد الطول المسموح به في UWF.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>لا يمكن تثبيت تغييرات الملفات والسجل أثناء تفعيل HORM.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>لا يمكن الكتابة إلى السجل أثناء تفعيل HORM.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>لا يمكن حفظ عمليات الكتابة إلى السجل بشكل دائم أثناء تفعيل وضع الوسائط للقراءة فقط.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>لا يمكن تثبيت تغييرات الملفات والسجل أثناء تفعيل وضع الوسائط للقراءة فقط.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>يعترض عمليات الكتابة على الوسائط الفعلية، بما فيها البيانات الوصفية. لا تتجاوز الاستثناءات الحماية. لا يمكن تثبيت تغييرات الملفات والسجل بشكل فردي؛ Full Commit عملية شاملة منفصلة.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>لا يمكن تغيير إعدادات UWF أثناء تفعيل HORM.</translation></message>
@@ -1423,7 +1448,6 @@ Saving will replace its contents.</source><translation>يوجد ملف بالف�
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>لم يعد بالإمكان التراجع عن التغييرات المحفوظة بنجاح عن طريق إعادة التشغيل.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>ستبقى التغييرات المحفوظة بنجاح</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>حالة HORM غير معروفة. اقرأ الحالة مجددًا قبل المتابعة.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>حالة HORM غير معروفة. حدّثها قبل المتابعة.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>حالة الحفظ الدائم أو HORM غير معروفة. حدّثها قبل المتابعة.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>تعذرت قراءة حالة UWF الحالية. حدّثها قبل المتابعة.</translation></message>
@@ -1534,7 +1558,6 @@ Saving will replace its contents.</source><translation>يوجد ملف بالف�
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>يتطلب إعداد موقع التخزين وحفظ وحدات التخزين بالكامل وضعين حاليين مختلفين لـ UWF.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>اختر وحدة تخزين قبل تطبيق التغييرات.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>يتعارض إعداد موقع التخزين على القرص مع تراكب RAM المطلوب.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>طبّق تغيير عامل التصفية وأعد التشغيل قبل طلب حفظ وحدات التخزين بالكامل.</translation></message>
     <message><source>Canceled</source><translation>أُلغي</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>لم تعد وحدة التخزين التي تمت مراجعتها متاحة. ارجع إلى التحرير واختر وحدة تخزين أخرى.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>لا يمكن تسجيل وحدة التخزين هذه في UWF لأن ناقل التخزين الخاص بها غير مدعوم.</translation></message>
@@ -1545,7 +1568,9 @@ Saving will replace its contents.</source><translation>يوجد ملف بالف�
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>العناصر المتوقفة مؤقتًا: %1 · الملفات المتوقفة مؤقتًا: %2</translation></message>
     <message><source>Read-only ROM</source><translation>ROM للقراءة فقط</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 تغييرات · %2 أوامر</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n أمر</numerusform><numerusform>أمر واحد (%n)</numerusform><numerusform>أمران (%n)</numerusform><numerusform>%n أوامر</numerusform><numerusform>%n أمرًا</numerusform><numerusform>%n أمر</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>تعذّر تحديد نظام الملفات. استثناءات الملفات واعتماد كل ملف على حدة غير متاحين مؤقتًا.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>ما زال بإمكانك حفظ تغييرات السجل بشكل دائم. يتعذّر حفظ تغييرات كل ملف على حدة لأن نظام الملفات لم يُحدَّد.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>نظام الملفات %1: استثناءات الملفات واعتماد كل ملف على حدة غير مدعومين.</translation></message>
     <message><source>Applying changes</source><translation>جارٍ تطبيق التغييرات</translation></message>
     <message><source>Automatic commits paused</source><translation>الاعتماد التلقائي متوقف مؤقتًا</translation></message>
@@ -1563,8 +1588,258 @@ Saving will replace its contents.</source><translation>يوجد ملف بالف�
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>تتطلب تغييرات الحدود اعتماد السجل، وهو غير متوفر في وضع ROM للقراءة فقط.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>بانتظار انتهاء Windows. قد يستغرق ذلك بعض الوقت.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>تم تعطيل HORM. يتوقف الاعتماد التلقائي للملفات المدرجة مؤقتًا حتى إعادة التشغيل. تخضع العمليات اليدوية لإمكانات UWF الحالية.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>تتضمن لقطة التكوين هذه إعدادات تتطلب تعطيل UWF في الجلسة الحالية. عطّل UWF وأعد التشغيل قبل تشغيلها.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>إجراءات الجلسة الحالية (HORM وFullCommit وإعادة تعيين طبقة التراكب الدائمة؛ صدّرها من «التغييرات المعلقة»)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>يتطلب إلغاء الحماية الجماعي تأكيد النطاق الكامل لوحدات تخزين الجلسة التالية.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>لا يمكن التحقق من وضع الوسائط للقراءة فقط على هذا المضيف، لذلك قد لا تُحفظ إعدادات UWF العادية بشكل دائم على وحدة النظام المحمية. عطّل UWF وأعد التشغيل قبل تغييرها.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>قائمة وحدات تخزين الجلسة التالية غير مكتملة؛ قد تكون وحدات التخزين غير المتصلة أو غير المدرجة مفقودة.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>تعذّر تأكيد تكوين الجلسة التالية لوحدة التخزين. يُرجى التحديث قبل إزالة الاستبعادات.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>تعذّر تأكيد حالة الحماية الحالية لوحدة التخزين. يُرجى التحديث قبل فحص التراكب الخاص بها.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>تعذّر تأكيد حالة الحماية الحالية لوحدة التخزين. يُرجى التحديث قبل حفظ التغييرات دائمًا.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>لا يمكن تأكيد حفظ عمليات الكتابة للاستبعادات عندما تكون علامات التراكب للجلسة الحالية غير مدعومة.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>قبل النظام طلب الحذف، ولكن تعذر التحقق من حالة الهدف: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>تم طلب حذف خدمة الوضع المحسّن، ولكن تعذر التحقق من الحالة النهائية للخدمة.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>تم طلب حذف خدمة الوضع المحسّن، ولكن لا تزال هناك بقايا للخدمة أو التكوين.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>آخر استخدام مرصود</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>خطأ في تحديث الاستخدام</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>تعذر التأكيد مع خدمة الوضع المحسّن بأنه سيتم تخطي الالتزام التلقائي بالملفات. تم إلغاء إجراء الطاقة المباشر.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>تختلف عدة إدخالات في هذا الدليل في حالة الأحرف فقط (%1 و %2) ولا يمكن لـ UWF الالتزام بها دون لبس.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · تم الاحتفاظ بـ %n مجلد أو مفتاح رئيسي</numerusform>
+            <numerusform> · تم الاحتفاظ بمجلد أو مفتاح رئيسي واحد (%n)</numerusform>
+            <numerusform> · تم الاحتفاظ بمجلدين أو مفتاحين رئيسيين (%n)</numerusform>
+            <numerusform> · تم الاحتفاظ بـ %n مجلدات أو مفاتيح رئيسية</numerusform>
+            <numerusform> · تم الاحتفاظ بـ %n مجلدًا أو مفتاحًا رئيسيًا</numerusform>
+            <numerusform> · تم الاحتفاظ بـ %n مجلد أو مفتاح رئيسي</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>تعذرت قراءة %n فرع. تابع بالمحتوى المكتشف أو أعد محاولة العناصر التي فشلت فقط.</numerusform>
+            <numerusform>تعذرت قراءة فرع واحد (%n). تابع بالمحتوى المكتشف أو أعد محاولة العناصر التي فشلت فقط.</numerusform>
+            <numerusform>تعذرت قراءة فرعين (%n). تابع بالمحتوى المكتشف أو أعد محاولة العناصر التي فشلت فقط.</numerusform>
+            <numerusform>تعذرت قراءة %n فروع. تابع بالمحتوى المكتشف أو أعد محاولة العناصر التي فشلت فقط.</numerusform>
+            <numerusform>تعذرت قراءة %n فرعًا. تابع بالمحتوى المكتشف أو أعد محاولة العناصر التي فشلت فقط.</numerusform>
+            <numerusform>تعذرت قراءة %n فرع. تابع بالمحتوى المكتشف أو أعد محاولة العناصر التي فشلت فقط.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n ملف</numerusform>
+            <numerusform>ملف واحد (%n)</numerusform>
+            <numerusform>ملفان (%n)</numerusform>
+            <numerusform>%n ملفات</numerusform>
+            <numerusform>%n ملفًا</numerusform>
+            <numerusform>%n ملف</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n مجلد</numerusform>
+            <numerusform>مجلد واحد (%n)</numerusform>
+            <numerusform>مجلدان (%n)</numerusform>
+            <numerusform>%n مجلدات</numerusform>
+            <numerusform>%n مجلدًا</numerusform>
+            <numerusform>%n مجلد</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n عنصر موجود بالفعل في قائمة الاستثناءات.</numerusform>
+            <numerusform>عنصر واحد (%n) موجود بالفعل في قائمة الاستثناءات.</numerusform>
+            <numerusform>عنصران (%n) موجودان بالفعل في قائمة الاستثناءات.</numerusform>
+            <numerusform>%n عناصر موجودة بالفعل في قائمة الاستثناءات.</numerusform>
+            <numerusform>%n عنصرًا موجودًا بالفعل في قائمة الاستثناءات.</numerusform>
+            <numerusform>%n عنصر موجود بالفعل في قائمة الاستثناءات.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n مفتاح</numerusform>
+            <numerusform>مفتاح واحد (%n)</numerusform>
+            <numerusform>مفتاحان (%n)</numerusform>
+            <numerusform>%n مفاتيح</numerusform>
+            <numerusform>%n مفتاحًا</numerusform>
+            <numerusform>%n مفتاح</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>فشلت %n عملية في السجل.</numerusform>
+            <numerusform>فشلت عملية واحدة (%n) في السجل.</numerusform>
+            <numerusform>فشلت عمليتان (%n) في السجل.</numerusform>
+            <numerusform>فشلت %n عمليات في السجل.</numerusform>
+            <numerusform>فشلت %n عملية في السجل.</numerusform>
+            <numerusform>فشلت %n عملية في السجل.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n قيمة</numerusform>
+            <numerusform>قيمة واحدة (%n)</numerusform>
+            <numerusform>قيمتان (%n)</numerusform>
+            <numerusform>%n قيم</numerusform>
+            <numerusform>%n قيمة</numerusform>
+            <numerusform>%n قيمة</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>حُفظ %n عنصر في:
+%1</numerusform>
+            <numerusform>حُفظ عنصر واحد (%n) في:
+%1</numerusform>
+            <numerusform>حُفظ عنصران (%n) في:
+%1</numerusform>
+            <numerusform>حُفظ %n عناصر في:
+%1</numerusform>
+            <numerusform>حُفظ %n عنصرًا في:
+%1</numerusform>
+            <numerusform>حُفظ %n عنصر في:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>لا يمكن حذف جذر وحدة التخزين.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>موجود بالفعل في قائمة الاستثناءات: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>احذف الأهداف القابلة للتنفيذ فقط وثبّتها. سيتم الاحتفاظ بالعناصر المتخطّاة ومجلداتها أو مفاتيحها الرئيسية.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>احذف تغييرات السجل وثبّتها من الخلية النشطة. لا يمكن التراجع عن ذلك.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>موقع تخزين تراكب Disk</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>تم الوصول إلى الحد الحرج للتراكب. تحتفظ إعادة التشغيل ببيانات التراكب الدائم؛ امسح التراكب الدائم أو عدّل إعدادات التراكب.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>تم الوصول إلى حد التحذير للتراكب. تحتفظ إعادة التشغيل ببيانات التراكب الدائم؛ امسح التراكب الدائم أو عدّل إعدادات التراكب.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>لم يتم العثور على مفتاح السجل: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>حدّد مجلدًا فرعيًا بدلًا من جذر وحدة التخزين.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>قد تكون بعض التغييرات قد كُتبت بالفعل. تتحدّث حالة النظام تلقائيًا؛ أعد فتح المراجعة والتطبيق لإعادة محاولة التغييرات المتبقية.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>سيتم الاحتفاظ ببعض المجلدات أو المفاتيح الرئيسية</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>مفتاح السجل المحدد سابقًا لم يعد متاحًا.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>قيمة السجل المحددة سابقًا لم تعد متاحة.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>لا يمكن تحديد مفتاح السجل هذا في هذا الوضع: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1 (مكوّن بالفعل)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>عتبة التحذير أو العتبة الحرجة المكوّنة تساوي السعة القصوى للطبقة المتراكبة أو تتجاوزها، وقد لا تُفعّل أبداً قبل امتلاء الطبقة المتراكبة.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>يُعرض جذر وحدة التخزين للتشخيص فقط ولا يمكن حفظه دائماً.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>إلغاء مسح البيانات الدائمة عند بدء التشغيل التالي</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>يلغي طلب المسح المجدول. نظراً لتعطيل UWF لبدء التشغيل التالي، لن يتم تحميل الطبقة المتراكبة الدائمة.</translation></message>
+    <message><source>Critical Off</source><translation>حد حرج إيقاف</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>يعطّل UWF عند بدء التشغيل التالي ويرفع فوراً قيود وضع الوسائط للقراءة فقط الحالية.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>يؤدي تعطيل UWF إلى رفع قيود الحفظ الدائم لوضع الوسائط للقراءة فقط فوراً لما تبقى من بدء التشغيل هذا، وحظر حفظ وحدات التخزين بالكامل وHORM حتى إعادة التشغيل.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>لا يمكن تطبيق تمكين HORM وتغيير حماية UWF معاً.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>لا يمكن تطبيق حفظ وحدات التخزين بالكامل وتغيير حماية UWF معاً. طبّق حفظ وحدات التخزين بالكامل أولاً، ثم غيّر حماية UWF.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>حفظ وحدات التخزين بالكامل معلق في المسودة ولم يبدأ بعد. سيؤدي التأكيد إلى إزالته من المسودة.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>وضع حفظ وحدات التخزين بالكامل نشط؛ الحفظ الدائم الفردي للملفات والسجل غير متاح.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>وضع حفظ وحدات التخزين بالكامل نشط؛ تُحفظ التغييرات الجديدة مباشرةً. لا يتبقى متاحاً سوى حذف السجل.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>لم يتم تمكين HORM بعد. سيؤدي التأكيد إلى إزالة تغيير التمكين المعلق من المسودة دون تغيير النظام.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>لا يزال HORM نشطاً في الجلسة الحالية. سيؤدي التأكيد إلى إزالة تغيير التعطيل المعلق من المسودة دون تغيير النظام.</translation></message>
+    <message><source>Last refresh error</source><translation>آخر خطأ في التحديث</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>الجلسة التالية: لا يزال مشمولاً بواسطة %1</translation></message>
+    <message><source>Not processed</source><translation>لم تتم المعالجة</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>لم تتم المعالجة بسبب إلغاء العملية.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>لم تتم المعالجة بسبب انقطاع العملية.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>يتطلب وضع الوسائط للقراءة فقط ذاكرة RAM. قم بتعطيله من إعدادات الطبقة المتراكبة المتقدمة قبل التطبيق.</translation></message>
+    <message><source>Remove from draft</source><translation>إزالة من المسودة</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>هل تريد إزالة تعطيل HORM المعلق من المسودة؟</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>هل تريد إزالة تمكين HORM المعلق من المسودة؟</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>هل تريد إزالة حفظ وحدات التخزين بالكامل المعلق من المسودة؟</translation></message>
+    <message><source>Restore for next session</source><translation>استعادة للجلسة التالية</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>محتفظ به صراحةً (يتجاوز الإعداد الافتراضي للطبقة المتراكبة على القرص). يسري عند بدء التشغيل التالي بعد التطبيق.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>يعمل في وضع التوافق. قد لا يدعم إصدار Windows هذا عامل تصفية الكتابة الموحد؛ تحقّق من التوفر أو أعد القراءة.</translation></message>
+    <message><source>Suppressed until restart</source><translation>موقوف مؤقتاً حتى إعادة التشغيل</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>تغيّرت حالة عامل تصفية UWF بالفعل أثناء بدء التشغيل هذا. أعد التشغيل قبل استخدام حفظ وحدات التخزين بالكامل.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>تتضمن لقطة التكوين هذه إعدادات تتطلب تعطيل UWF في الجلسة الحالية. عطّل UWF وأعد التشغيل قبل تشغيلها. استثناءات الملفات والسجل في هذا البرنامج النصي إضافية ولا تزيل الاستثناءات الحالية.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>يقع هذا المجلد على وحدة تخزين محمية بواسطة UWF، لذا كُتب UWF.ini في التراكب. احفظ UWF.ini دائماً على القرص للاحتفاظ به بعد إعادة التشغيل (إضافة استثناء ملف لا تسري إلا بعد إعادة التشغيل).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>هذا المسار مشمول باستثناء ملفات في الجلسة الحالية ولا يمكن حفظه دائماً.
+الاستثناء: %1</translation></message>
+    <message><source>Warning Off</source><translation>تحذير إيقاف</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>تتضمن لقطة التكوين هذه إعدادات تتطلب تعطيل UWF في الجلسة الحالية. عطّل UWF وأعد التشغيل قبل تشغيلها. يتضمن هذا البرنامج النصي عمليات إزالة صريحة للاستثناءات من التغييرات المعلقة؛ ويُحتفظ بباقي استثناءات الملفات والسجل الحالية.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>يقع هذا المجلد على وحدة تخزين محمية بواسطة UWF، لذا كُتب UWF.ini في التراكب وسيُفقد بعد إعادة التشغيل. لا تتوفر عمليات حفظ الملفات الفردية لهذا الموقع؛ انسخ UWF.ini إلى وحدة تخزين غير محمية قبل إعادة التشغيل.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>تعذر الوصول إلى مفتاح السجل %1: %2</translation></message>
+    <message><source>Files or folders…</source><translation>ملفات أو مجلدات…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>استعرض وحدد الملفات أو المجلدات لإضافتها إلى قائمة الاستثناءات.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>استعرض وحدد مفتاح سجل لإضافته إلى قائمة الاستثناءات.</translation></message>
+    <message><source>Enter path…</source><translation>إدخال مسار…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>أدخل مسار ملف أو مجلد لإضافته إلى قائمة الاستثناءات.</translation></message>
+    <message><source>Add file exclusion</source><translation>إضافة استثناء ملف</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>أدخل مسار ملف أو مجلد على وحدة التخزين هذه. يُسمح بالمسارات غير الموجودة بعد.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>أدخل مسار مفتاح سجل ضمن HKEY_LOCAL_MACHINE. يُسمح بالمفاتيح غير الموجودة بعد.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>يقبل مساراً كاملاً على %1 أو مساراً نسبياً لوحدة التخزين يبدأ بـ \.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>أدخل مساراً نسبياً لوحدة التخزين يبدأ بـ \.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>أدخل مساراً على وحدة التخزين هذه.</translation></message>
+    <message><source>Example: %1</source><translation>مثال: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>لا تستثني المسارات المنتهية بشرطة مائلة عكسية الملفات داخل المجلد. أزل الشرطة المائلة العكسية الأخيرة لاستثناء المجلد ومحتوياته.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>لا تستثني المفاتيح المنتهية بشرطة مائلة عكسية المفاتيح الفرعية أو القيم بداخلها. أزل الشرطة المائلة العكسية الأخيرة لاستثناء المفتاح ومفاتيحه الفرعية.</translation></message>
+    <message><source>Will be added as</source><translation>سيُضاف بصيغة</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>يتطلب الاستعراض حرف محرك أقراص. أدخل مسارًا نسبيًا للوحدة بدلاً من ذلك.</translation></message>
 </context>
 </TS>

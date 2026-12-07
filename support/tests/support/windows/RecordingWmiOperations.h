@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -20,6 +21,7 @@ struct RecordingWmiState {
   std::recursive_mutex mutex;
   std::deque<std::vector<uwf::windows::wmi::WmiRow>> queryResults;
   std::deque<uwf::windows::wmi::WmiRow> objectResults;
+  std::deque<std::optional<uwf::windows::wmi::WmiRow>> findObjectResults;
   std::deque<uwf::windows::wmi::WmiMethodOutput> readResults;
   uwf::windows::wmi::WmiMethodOutput writeOutput;
   std::vector<QString> invocations;
@@ -30,7 +32,8 @@ struct RecordingWmiState {
   std::exception_ptr workerAccessFailure;
   std::exception_ptr readFailure;
   std::function<void()> invocationObserver;
-  std::function<void()> queryObserver;
+  std::function<void(std::stop_token)> queryObserver;
+  std::function<void(std::stop_token)> readOnceObserver;
   std::function<void()> workerAccessObserver;
   QString connectionFailure;
 };
@@ -44,6 +47,7 @@ class RecordingWmiOperations final : public uwf::windows::wmi::WmiOperations {
       : m_state(std::move(state)),
         queryResults(m_state->queryResults),
         objectResults(m_state->objectResults),
+        findObjectResults(m_state->findObjectResults),
         readResults(m_state->readResults),
         writeOutput(m_state->writeOutput),
         invocations(m_state->invocations),
@@ -61,6 +65,7 @@ class RecordingWmiOperations final : public uwf::windows::wmi::WmiOperations {
   RecordingWmiOperations& operator=(const RecordingWmiOperations&) = delete;
   std::deque<std::vector<uwf::windows::wmi::WmiRow>>& queryResults;
   std::deque<uwf::windows::wmi::WmiRow>& objectResults;
+  std::deque<std::optional<uwf::windows::wmi::WmiRow>>& findObjectResults;
   std::deque<uwf::windows::wmi::WmiMethodOutput>& readResults;
   uwf::windows::wmi::WmiMethodOutput& writeOutput;
   std::vector<QString>& invocations;
@@ -71,7 +76,7 @@ class RecordingWmiOperations final : public uwf::windows::wmi::WmiOperations {
   std::exception_ptr& workerAccessFailure;
   std::exception_ptr& readFailure;
   std::function<void()>& invocationObserver;
-  std::function<void()>& queryObserver;
+  std::function<void(std::stop_token)>& queryObserver;
   std::function<void()>& workerAccessObserver;
   QString& connectionFailure;
   std::function<uwf::windows::wmi::WmiOperations&()> threadAccessor() override {
@@ -87,8 +92,8 @@ class RecordingWmiOperations final : public uwf::windows::wmi::WmiOperations {
     const std::scoped_lock lock(m_state->mutex);
     if (!connectionFailure.isEmpty()) throw std::runtime_error(connectionFailure.toStdString());
   }
-  std::vector<uwf::windows::wmi::WmiRow> query(const std::string&) const override { return takeQuery(); }
-  std::vector<uwf::windows::wmi::WmiRow> queryInstances(const std::string&) const override { return takeQuery(); }
+  std::vector<uwf::windows::wmi::WmiRow> query(const std::string&, std::stop_token stop = {}) const override { return takeQuery(stop); }
+  std::vector<uwf::windows::wmi::WmiRow> queryInstances(const std::string&, std::stop_token stop = {}) const override { return takeQuery(stop); }
   uwf::windows::wmi::WmiClassStatus classStatus(const std::string&) const override { return uwf::windows::wmi::WmiClassStatus::Present; }
   uwf::windows::wmi::WmiRow getObject(const std::string&) const override {
     const std::scoped_lock lock(m_state->mutex);
@@ -96,6 +101,15 @@ class RecordingWmiOperations final : public uwf::windows::wmi::WmiOperations {
     auto row = std::move(objectResults.front());
     objectResults.pop_front();
     return row;
+  }
+  std::optional<uwf::windows::wmi::WmiRow> findObject(const std::string& objectPath) const override {
+    const std::scoped_lock lock(m_state->mutex);
+    if (!findObjectResults.empty()) {
+      auto row = std::move(findObjectResults.front());
+      findObjectResults.pop_front();
+      return row;
+    }
+    return getObject(objectPath);
   }
   uwf::windows::wmi::WmiMethodOutput invokeMethod(const std::string& path, const std::string& method, const uwf::windows::wmi::WmiRow& inputs) const override {
     const std::scoped_lock lock(m_state->mutex);
@@ -115,7 +129,8 @@ class RecordingWmiOperations final : public uwf::windows::wmi::WmiOperations {
     return result;
   }
   uwf::windows::wmi::WmiMethodOutput callMethodReadOnce(const std::string& path, const std::string& method, const uwf::windows::wmi::WmiRow& inputs,
-                                                        std::stop_token) const override {
+                                                        std::stop_token stop) const override {
+    if (m_state->readOnceObserver) m_state->readOnceObserver(stop);
     return callMethodRead(path, method, inputs);
   }
   void putInstance(const std::string& className, const uwf::windows::wmi::WmiRow& values, uwf::windows::wmi::WmiPutMode) const override {
@@ -123,9 +138,9 @@ class RecordingWmiOperations final : public uwf::windows::wmi::WmiOperations {
   }
 
  private:
-  std::vector<uwf::windows::wmi::WmiRow> takeQuery() const {
+  std::vector<uwf::windows::wmi::WmiRow> takeQuery(std::stop_token stop) const {
     const std::scoped_lock lock(m_state->mutex);
-    if (queryObserver) queryObserver();
+    if (queryObserver) queryObserver(stop);
     if (queryFailure) std::rethrow_exception(queryFailure);
     if (queryResults.empty()) throw std::runtime_error("no query result queued");
     auto result = std::move(queryResults.front());

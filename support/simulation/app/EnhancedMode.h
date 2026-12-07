@@ -3,6 +3,8 @@
 #pragma once
 
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <vector>
 
@@ -52,7 +54,9 @@ class MemoryEnhancedModeServiceControl final : public app::EnhancedModeServiceCo
     if (beforeQuery) beforeQuery();
     if (!queryFailure.isEmpty()) throw std::runtime_error(queryFailure.toStdString());
     if (activeDeletionBarriers != 0) queriedDuringDeletion = true;
-    return current;
+    auto observed = current;
+    if (!observed.service) observed.service.emplace();
+    return observed;
   }
   void installAndStart(const QString& description) override {
     if (beforeInstall) beforeInstall();
@@ -62,18 +66,20 @@ class MemoryEnhancedModeServiceControl final : public app::EnhancedModeServiceCo
   }
   void start() override {
     ++starts;
-    current.running = true;
-    current.preshutdownAccepted = true;
+    auto& service = current.service ? *current.service : current.service.emplace();
+    service.runtime.running = true;
+    service.runtime.preshutdownAccepted = true;
     current.state = current.serviceContractSatisfied() ? app::EnhancedModeState::Enabled : app::EnhancedModeState::RepairRequired;
   }
   void disable() override {
     if (beforeDisable) beforeDisable();
-    if (!current.serviceExists) throw std::runtime_error("enhanced mode service does not exist");
+    if (!current.service || !current.service->exists) throw std::runtime_error("enhanced mode service does not exist");
     ++disables;
-    current.running = false;
-    current.preshutdownAccepted = false;
-    current.automaticStart = false;
-    current.startupDisabled = true;
+    auto& service = *current.service;
+    service.runtime.running = false;
+    service.runtime.preshutdownAccepted = false;
+    service.config.automaticStart = false;
+    service.config.startupDisabled = true;
     current.state = current.serviceInstallationSatisfied() ? app::EnhancedModeState::Disabled : app::EnhancedModeState::RepairRequired;
   }
   [[nodiscard]] std::vector<uwf::app::RegistryCommitTarget> planRegistryCommit() const override {
@@ -87,7 +93,7 @@ class MemoryEnhancedModeServiceControl final : public app::EnhancedModeServiceCo
 
   void deleteRegistryRemnants() override {
     if (beforeDeleteRemnants) beforeDeleteRemnants();
-    current.serviceRegistryPresent = false;
+    if (current.service) current.service->registryPresent = false;
   }
   [[nodiscard]] Removal stopAndMarkForDeletion() override {
     ++removals;
@@ -102,36 +108,60 @@ class MemoryEnhancedModeAgent final : public app::EnhancedModeAgentConnection {
   int stops = 0;
   bool canStart = true;
   bool connectOnStart = false;
-  bool acknowledge = true;
-  std::vector<bool> preshutdownCommitStates;
+  void setAcknowledgement(const bool acknowledge) {
+    const std::lock_guard lock(m_control->mutex);
+    m_control->acknowledge = acknowledge;
+  }
+  [[nodiscard]] std::vector<bool> preshutdownCommitStates() const {
+    const std::lock_guard lock(m_control->mutex);
+    return m_control->requests;
+  }
 
   void start() override {
     if (m_running) return;
     ++starts;
     m_running = canStart;
-    if (m_running && connectOnStart) emit connectionStateChanged(true);
+    if (m_running && connectOnStart) publishConnectionState(true);
   }
 
   void stop() override {
     if (!m_running) return;
     m_running = false;
     ++stops;
-    emit connectionStateChanged(false);
+    publishConnectionState(false);
   }
 
   [[nodiscard]] bool running() const override { return m_running; }
-  [[nodiscard]] bool markPreshutdownCommitHandled() override {
-    preshutdownCommitStates.push_back(true);
-    return acknowledge;
-  }
-  [[nodiscard]] bool requirePreshutdownCommit() override {
-    preshutdownCommitStates.push_back(false);
-    return acknowledge;
+  [[nodiscard]] app::PreshutdownCommitControl preparePreshutdownControl() const override {
+    const auto submit = [weak = std::weak_ptr{m_control}](const bool handled) {
+      if (const auto control = weak.lock()) {
+        const std::lock_guard lock(control->mutex);
+        if (control->connected) {
+          control->requests.push_back(handled);
+          if (control->acknowledge) return app::PreshutdownControlResult::Acknowledged;
+        }
+      }
+      return app::PreshutdownControlResult::Unacknowledged;
+    };
+    return {[submit] { return submit(true); }, [submit] { return submit(false); }};
   }
 
-  void publishConnectionState(const bool connected) { emit connectionStateChanged(connected); }
+  void publishConnectionState(const bool connected) {
+    {
+      const std::lock_guard lock(m_control->mutex);
+      m_control->connected = connected;
+    }
+    emit connectionStateChanged(connected);
+  }
 
  private:
+  struct Control {
+    std::mutex mutex;
+    bool connected = false;
+    bool acknowledge = true;
+    std::vector<bool> requests;
+  };
+  std::shared_ptr<Control> m_control = std::make_shared<Control>();
   bool m_running = false;
 };
 

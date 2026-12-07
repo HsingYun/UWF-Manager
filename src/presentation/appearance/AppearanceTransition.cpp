@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
@@ -16,7 +17,8 @@
 
 #include "design/DesignTokens.h"
 #include "foundation/logging/Log.h"
-#include "presentation/platform/DesktopPlatform.h"
+#include "presentation/design/theme/DesignProperties.h"
+#include "presentation/design/theme/DesignSystem.h"
 
 namespace uwf::ui {
 namespace {
@@ -84,7 +86,7 @@ void AppearanceTransition::run(const std::function<void()>& update, const bool a
     QPixmap snapshot;
   };
   QList<Frame> frames;
-  const bool animate = animateRequested && platform::animationsEnabled();
+  const bool animate = animateRequested && DesignSystem::instance().animationsEnabled();
   for (auto windows = QApplication::topLevelWidgets(); auto* window : std::as_const(windows)) {
     if (!window->isVisible() || window->isMinimized() || !window->updatesEnabled() || window->windowType() == Qt::Popup || window->windowType() == Qt::ToolTip)
       continue;
@@ -92,9 +94,16 @@ void AppearanceTransition::run(const std::function<void()>& update, const bool a
     auto snapshot = animateWindow ? window->grab() : QPixmap{};
     if (!snapshot.isNull()) {
       // QWidget snapshots omit the native Mica backdrop. Give transparent
-      // pixels the previous theme's base so text keeps its contrast in flight.
+      // pixels the previous theme's base so text keeps its contrast in flight,
+      // clipping to the rounded window path when solid corners are active.
       QPainter background(&snapshot);
       background.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+      if (!isSystemBackdropActive(window) && !window->isMaximized() && !window->isFullScreen() && window->windowFlags().testFlag(Qt::FramelessWindowHint)) {
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(window->rect()), design::windowRadius, design::windowRadius);
+        background.setRenderHint(QPainter::Antialiasing);
+        background.setClipPath(clip);
+      }
       background.fillRect(window->rect(), window->palette().color(QPalette::Window));
     }
     for (auto layers = window->findChildren<QWidget*>(QStringLiteral("appearanceTransition"), Qt::FindDirectChildrenOnly);
@@ -112,8 +121,13 @@ void AppearanceTransition::run(const std::function<void()>& update, const bool a
     for (const auto& frame : std::as_const(frames)) {
       if (!frame.window) continue;
       frame.window->setUpdatesEnabled(true);
-      if (animate && frame.window->isVisible() && frame.snapshot.size() / frame.snapshot.devicePixelRatio() == frame.window->size())
-        (new TransitionLayer(frame.window, frame.snapshot))->start();
+      if (animate && frame.window->isVisible() && !frame.snapshot.isNull() && frame.snapshot.devicePixelRatio() > 0) {
+        const qreal dpr = frame.snapshot.devicePixelRatio();
+        const int logicalWidth = qRound(frame.snapshot.width() / dpr);
+        const int logicalHeight = qRound(frame.snapshot.height() / dpr);
+        if (qAbs(logicalWidth - frame.window->width()) <= 1 && qAbs(logicalHeight - frame.window->height()) <= 1)
+          (new TransitionLayer(frame.window, frame.snapshot))->start();
+      }
       frame.window->update();
     }
     UWF_LOG_D("appearance") << "display update completed: windows=" << frames.size() << " captureMs=" << captureMs << " updateMs=" << updateMs
@@ -123,12 +137,21 @@ void AppearanceTransition::run(const std::function<void()>& update, const bool a
   updateMs = elapsed.elapsed() - captureMs;
 }
 void AppearanceTransition::request(QObject* owner, std::function<void()> update, std::function<bool()> needsPaint) {
+  if (!qApp) return;
   struct Change {
     QPointer<QObject> owner;
     std::function<void()> update;
     std::function<bool()> needsPaint;
   };
-  static QList<Change> pending;
+  struct Queue final : QObject {
+    explicit Queue(QObject* parent) : QObject(parent) {}
+    QList<Change> pending;
+  };
+  // Tie queued changes to QCoreApplication lifetime so teardown cancels timers
+  // and releases closures instead of leaving a static queue permanently scheduled.
+  static QPointer<Queue> queue;
+  if (!queue) queue = new Queue(qApp);
+  auto& pending = queue->pending;
   const bool scheduled = !pending.isEmpty();
   for (auto& change : pending) {
     if (change.owner != owner) continue;
@@ -138,8 +161,9 @@ void AppearanceTransition::request(QObject* owner, std::function<void()> update,
   }
   pending.append({owner, std::move(update), std::move(needsPaint)});
   if (scheduled) return;
-  QTimer::singleShot(0, qApp, [] {
-    const auto changes = std::exchange(pending, {});
+  QTimer::singleShot(0, queue.data(), [target = QPointer<Queue>(queue)] {
+    if (!target) return;
+    const auto changes = std::exchange(target->pending, {});
     bool repaint = false;
     for (const auto& change : changes) repaint |= change.owner && (!change.needsPaint || change.needsPaint());
     const auto apply = [&] {

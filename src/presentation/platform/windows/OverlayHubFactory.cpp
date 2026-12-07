@@ -4,15 +4,15 @@
 
 #include <memory>
 
-#include "presentation/views/overlay/hud/OverlayFloatingWidget.h"
+#include "presentation/platform/windows/taskbar/OverlayTaskbarWidget.h"
 #include "presentation/views/overlay/coordination/OverlayHub.h"
-#include "presentation/views/overlay/hud/OverlayTaskbarWidget.h"
+#include "presentation/views/overlay/hud/OverlayFloatingWidget.h"
 
 namespace uwf::ui {
 
-std::unique_ptr<OverlayHub> createDefaultOverlayHub() {
+std::unique_ptr<OverlayHub> createDefaultOverlayHub(const bool taskbarHubSupported) {
   auto hub = std::make_unique<OverlayHub>();
-  hub->registerView(std::make_unique<OverlayTaskbarWidget>());
+  hub->registerView(std::make_unique<OverlayTaskbarWidget>(taskbarHubSupported));
   hub->registerView(std::make_unique<OverlayFloatingWidget>());
   return hub;
 }

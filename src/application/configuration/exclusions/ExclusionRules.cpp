@@ -7,8 +7,8 @@
 
 #include "application/localization/ApplicationText.h"
 #include "application/paths/PathPolicy.h"
-#include "domain/uwf/policies/FileExclusionPolicy.h"
-#include "domain/uwf/policies/RegistryExclusionPolicy.h"
+#include "domain/uwf/contracts/Types.h"
+#include "domain/uwf/policies/ExclusionPolicy.h"
 #include "domain/uwf/policies/UwfConstraints.h"
 #include "foundation/paths/DriveLetter.h"
 #include "foundation/text/StringUtil.h"
@@ -20,21 +20,22 @@ namespace {
 QLatin1String l1(std::string_view sv) { return QLatin1String(sv.data(), static_cast<qsizetype>(sv.size())); }
 }  // namespace
 
-QString FileExclusionRules::rejectionReason(const QString& rawPath, const QString& volumeDriveLetter, const QString& systemDrive) {
+QString fileExclusionRejectionReason(const QString& rawPath, const VolumeExclusionContext& context) {
   if (rawPath.contains(QChar::Null)) return ApplicationText::tr("File paths cannot contain null characters.");
   if (!isValidUtf16(QStringView(rawPath))) return ApplicationText::tr("The exclusion path contains characters that UWF does not support.");
   if (rawPath.contains(u'/')) return ApplicationText::tr("UWF exclusion paths must use backslashes.");
-  const QString volume = QString::fromStdString(drive::normalize(volumeDriveLetter.toStdString()));
-  const QString upper = QString::fromStdString(toUpperAscii(paths::normalize(rawPath, volume).toStdString()));
-  if (upper.isEmpty()) return {};
-
-  if (upper == volume || upper == volume + "\\") {
-    return ApplicationText::tr("Cannot add an entire volume (%1) to the exclusion list.").arg(volume);
+  const QString volume = QString::fromStdString(drive::normalize(context.driveLetter.toStdString()));
+  const auto volumeAddress = paths::splitVolumeFilePath(rawPath);
+  const bool hasGuidPrefix = volumeAddress && compat::parseVolumeId(volumeAddress->volume).has_value();
+  const QString effectivePath = hasGuidPrefix ? volumeAddress->relativePath : rawPath;
+  const QString upper = QString::fromStdString(toUpperAscii(paths::normalize(effectivePath, volume).toStdString()));
+  if (upper.isEmpty() || upper == volume || upper == volume + "\\" || (hasGuidPrefix && upper == "\\")) {
+    return ApplicationText::tr("Cannot add an entire volume (%1) to the exclusion list.").arg(volume.isEmpty() ? QStringLiteral("\\") : volume);
   }
 
   // Validate the exact volume-relative string sent by the repository. Drive
   // qualification is transport addressing, not permission to clean the pattern.
-  const auto original = rawPath.toStdString();
+  const auto original = effectivePath.toStdString();
   const auto address = drive::split(original);
   const QString relative = QString::fromStdString(address.letter.empty() ? original : address.rest);
   const auto error = core::fileExclusionError({QStringView(relative).utf16(), static_cast<std::size_t>(relative.size())});
@@ -52,7 +53,10 @@ QString FileExclusionRules::rejectionReason(const QString& rawPath, const QStrin
     }
   }
 
-  const bool isSystemVolume = !volume.isEmpty() && volume == QString::fromStdString(drive::normalize(systemDrive.toStdString()));
+  const auto parsedVolume = compat::parseVolumeId(context.volumeId);
+  const auto parsedSystem = compat::parseVolumeId(context.systemVolumeId);
+  const bool isSystemVolume = (!volume.isEmpty() && volume == QString::fromStdString(drive::normalize(context.systemDrive.toStdString()))) ||
+                              (parsedVolume && parsedSystem && *parsedVolume == *parsedSystem);
   if (!isSystemVolume) return {};
 
   // Only the directory itself is reserved; individual descendants may be excluded.
@@ -78,7 +82,7 @@ QString FileExclusionRules::rejectionReason(const QString& rawPath, const QStrin
 }
 
 // Preserve whitespace because it may belong to the actual key name.
-QString RegistryExclusionRules::rejectionReason(const QString& rawKey) {
+QString registryExclusionRejectionReason(const QString& rawKey) {
   const QString& input = rawKey;
   if (input.isEmpty()) return ApplicationText::tr("Registry key cannot be empty.");
   if (!isValidUtf16(QStringView(input))) return ApplicationText::tr("The exclusion path contains characters that UWF does not support.");

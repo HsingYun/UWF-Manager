@@ -4,56 +4,18 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <set>
 #include <string_view>
 #include <type_traits>
 
-#include "domain/uwf/policies/FileExclusionPolicy.h"
-#include "domain/uwf/policies/RegistryCommitPolicy.h"
-#include "domain/uwf/policies/RegistryExclusionPolicy.h"
+#include "domain/uwf/model/OverlayType.h"
+#include "domain/uwf/model/TargetValidation.h"
+#include "foundation/paths/DriveLetter.h"
 #include "foundation/paths/RegistryPath.h"
+#include "foundation/text/StringUtil.h"
 #include "foundation/text/Utf8.h"
 
 namespace uwf::compat {
-std::string normalizeVolumeId(std::string value) {
-  while (!value.empty() && (value.back() == '\\' || value.back() == '/')) value.pop_back();
-  if (value.starts_with("\\\\?\\")) value.erase(0, 4);
-  for (char& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  if (value.starts_with("volume{") && value.ends_with('}')) return value.substr(7, value.size() - 8);
-  if (value.starts_with('{') && value.ends_with('}')) return value.substr(1, value.size() - 2);
-  return value;
-}
-std::string volumePath(const std::string& id) { return "\\\\?\\Volume{" + normalizeVolumeId(id) + "}\\"; }
-std::optional<std::string> parseVolumeId(std::string_view value) {
-  // GUID syntax is ASCII, so this also rejects every malformed UTF-8 byte and
-  // embedded NUL without ever exposing a truncated C-string to a provider.
-  if (value.starts_with("\\\\?\\")) {
-    value.remove_prefix(4);
-    if (!value.ends_with('\\')) return std::nullopt;
-    value.remove_suffix(1);
-    if (value.size() != 44) return std::nullopt;
-  }
-  if (value.size() == 44) {
-    constexpr std::string_view prefix = "volume{";
-    for (std::size_t i = 0; i < prefix.size(); ++i)
-      if (static_cast<char>(std::tolower(static_cast<unsigned char>(value[i]))) != prefix[i]) return std::nullopt;
-    if (!value.ends_with('}')) return std::nullopt;
-    value = value.substr(7, 36);
-  } else if (value.size() == 38 && value.starts_with('{') && value.ends_with('}')) {
-    value = value.substr(1, 36);
-  }
-  if (value.size() != 36) return std::nullopt;
-  for (std::size_t i = 0; i < value.size(); ++i) {
-    if (i == 8 || i == 13 || i == 18 || i == 23) {
-      if (value[i] != '-') return std::nullopt;
-    } else if (!((value[i] >= '0' && value[i] <= '9') || (value[i] >= 'a' && value[i] <= 'f') || (value[i] >= 'A' && value[i] <= 'F'))) {
-      return std::nullopt;
-    }
-  }
-  return normalizeVolumeId(std::string(value));
-}
-
 std::optional<Failure> requestInputFailure(const Request& request) {
   return std::visit(
       [](const auto& operation) -> std::optional<Failure> {
@@ -78,7 +40,7 @@ std::optional<Failure> requestInputFailure(const Request& request) {
           if constexpr (std::is_same_v<R, SetNumber>) {
             switch (operation.property) {
               case NumberProperty::OverlayType:
-                if (operation.value > 1) return invalid("The overlay type must be RAM or Disk");
+                if (core::overlayTypeFromValue(operation.value) == core::OverlayType::Unknown) return invalid("The overlay type must be RAM or Disk");
                 break;
               case NumberProperty::MaximumOverlaySize:
                 if (!operation.value) return invalid("The maximum overlay size must be greater than zero");
@@ -101,7 +63,7 @@ std::optional<Failure> requestInputFailure(const Request& request) {
           }
         }
         if constexpr (std::is_same_v<R, SetOverlayOption>) {
-          if (operation.option < OverlayOption::Passthrough || operation.option > OverlayOption::ReadOnlyMedia) return invalid("Unknown overlay option");
+          if (!core::overlayOptionMask(operation.option)) return invalid("Unknown overlay option");
         }
         if constexpr (std::is_same_v<R, SetVolume> || std::is_same_v<R, GetVolumeProperty>) {
           if (operation.property != VolumeProperty::Protected && operation.property != VolumeProperty::BindByDriveLetter)
@@ -111,7 +73,7 @@ std::optional<Failure> requestInputFailure(const Request& request) {
           if (operation.action < ExclusionAction::Add || operation.action > ExclusionAction::Clear) return invalid("Unknown exclusion action");
         }
         if constexpr (std::is_same_v<R, Power>) {
-          if (operation.action != PowerAction::Shutdown && operation.action != PowerAction::Restart) return invalid("Unknown UWF power action");
+          if (!isValidPowerAction(operation.action)) return invalid("Unknown UWF power action");
         }
         const auto exact = [&](const std::string& text) -> std::optional<Failure> {
           if (text.find('\0') != std::string::npos)
@@ -123,8 +85,8 @@ std::optional<Failure> requestInputFailure(const Request& request) {
           if (!parseVolumeId(operation.volume)) return invalid("The UWF volume identity must be a complete GUID");
         }
         if constexpr (requires { operation.driveLetter; }) {
-          if (operation.driveLetter.find('\0') != std::string::npos || !utf8ToUtf16(operation.driveLetter))
-            return invalid("The UWF drive-letter context is not a valid UTF-8 C string");
+          if (!operation.driveLetter.empty() && !drive::isDriveLetter(operation.driveLetter))
+            return invalid("The UWF drive letter must be an ASCII letter followed by a colon");
         }
         if constexpr (std::is_same_v<R, CommitRegistry> || std::is_same_v<R, CommitRegistryDeletion>) {
           if (const auto error = exact(operation.key)) return error;
@@ -134,15 +96,15 @@ std::optional<Failure> requestInputFailure(const Request& request) {
           if (!core::preservesRegistryCommitTarget(operation.key))
             return Failure{ErrorKind::Unsupported, Effect::None, "The UWF protocol cannot preserve the exact registry target", {}};
           if constexpr (std::is_same_v<R, CommitRegistry>) {
-            if (!operation.valueName)
+            if (!operation.hasRepresentableValueSelection())
               return Failure{ErrorKind::Unsupported, Effect::None, "Ordinary registry commit requires one exact value, not a whole key", {}};
           } else {
-            if (operation.valueName && operation.valueName->empty())
+            if (!operation.hasRepresentableValueSelection())
               return Failure{ErrorKind::Unsupported, Effect::None, "The UWF deletion protocol cannot preserve default-value identity", {}};
           }
           if (!core::isRegistryCommitTargetAllowed(operation.key, operation.valueName.has_value()))
             return invalid("The exact registry maintenance target is reserved or uses an unsupported hive");
-          if (utf8ToUtf16(regkey::expandHive(operation.key))->size() >= limits::registryKeyBufferUnits ||
+          if (utf8ToUtf16(operation.key)->size() >= limits::registryKeyBufferUnits ||
               (operation.valueName && utf8ToUtf16(*operation.valueName)->size() >= limits::registryValueBufferUnits))
             return invalid("The exact registry maintenance target exceeds the captured key or value buffer");
         } else if constexpr (std::is_same_v<R, EditRegistryExclusion>) {
@@ -164,7 +126,7 @@ std::optional<Failure> requestInputFailure(const Request& request) {
           if (operation.path.empty() || operation.path.front() != '\\' || operation.path.starts_with("\\\\") || operation.path.find(':') != std::string::npos ||
               operation.path.find('/') != std::string::npos)
             return invalid("A file maintenance target must be an exact rooted volume-relative path");
-          if (utf8ToUtf16(operation.path)->size() >= limits::fileMaintenanceBufferUnits)
+          if (utf8ToUtf16(operation.path)->size() >= limits::fileMaintenanceBufferUnits - limits::minimumFilePrefixUnits)
             return invalid("The file maintenance target cannot fit the captured management path buffer");
         } else if constexpr (std::is_same_v<R, FindFileExclusion>) {
           return exact(operation.path);
@@ -209,6 +171,16 @@ std::string operationName(const Request& request) {
           return "GetOverlayUsage";
         else if constexpr (std::is_same_v<R, GetVolumes>)
           return "GetVolumes";
+        else if constexpr (std::is_same_v<R, GetVolume>)
+          return "GetVolume";
+        else if constexpr (std::is_same_v<R, GetAllProtected>)
+          return "GetAllProtected";
+        else if constexpr (std::is_same_v<R, GetAllUnprotected>)
+          return "GetAllUnprotected";
+        else if constexpr (std::is_same_v<R, ProtectAll>)
+          return "ProtectAll";
+        else if constexpr (std::is_same_v<R, UnprotectAll>)
+          return "UnprotectAll";
         else if constexpr (std::is_same_v<R, AddVolume>)
           return "AddVolume";
         else if constexpr (std::is_same_v<R, RemoveVolume>)
@@ -262,54 +234,52 @@ bool isWrite(const Request& request) {
                std::is_same_v<R, RemoveVolume> || std::is_same_v<R, SetVolume> || std::is_same_v<R, EditFileExclusion> ||
                std::is_same_v<R, EditRegistryExclusion> || std::is_same_v<R, CommitFile> || std::is_same_v<R, CommitFileDeletion> ||
                std::is_same_v<R, CommitRegistry> || std::is_same_v<R, CommitRegistryDeletion> || std::is_same_v<R, CreateSwapfile> ||
-               std::is_same_v<R, ResetSettings> || std::is_same_v<R, UpdateWindows> || std::is_same_v<R, Power>;
+               std::is_same_v<R, ResetSettings> || std::is_same_v<R, UpdateWindows> || std::is_same_v<R, Power> || std::is_same_v<R, ProtectAll> ||
+               std::is_same_v<R, UnprotectAll>;
       },
       request);
 }
 bool validValue(const Request& request, const Value& value) {
   return std::visit([&](const auto& r) { return std::holds_alternative<typename std::decay_t<decltype(r)>::Result>(value); }, request);
 }
-std::optional<Failure> normalizeValue(const Request& request, Value& value) {
+std::optional<Failure> normalizeValue(const Request& request, Value& value, const CollectionSource collections) {
   const auto protocol = [] { return Failure{ErrorKind::Protocol, Effect::None, "The UWF provider returned a malformed value or inventory", {}}; };
   if (!validValue(request, value)) return protocol();
   const auto exact = [](const std::string& text) { return text.find('\0') == std::string::npos && utf8ToUtf16(text).has_value(); };
-  const auto textLess = [](const std::string& left, const std::string& right) {
-    const auto fold = [](const unsigned char byte) { return byte >= 'A' && byte <= 'Z' ? static_cast<unsigned char>(byte - 'A' + 'a') : byte; };
-    const auto count = std::min(left.size(), right.size());
-    for (std::size_t index = 0; index < count; ++index) {
-      const auto a = fold(static_cast<unsigned char>(left[index]));
-      const auto b = fold(static_cast<unsigned char>(right[index]));
-      if (a != b) return a < b;
+  const auto normalizeVolume = [&](Volume& volume) -> bool {
+    const auto id = parseVolumeId(volume.id);
+    if (!id) return false;
+    if (volume.driveLetter && !volume.driveLetter->empty()) {
+      if (!drive::isDriveLetter(*volume.driveLetter)) return false;
+      *volume.driveLetter = toUpperAscii(*volume.driveLetter);
     }
-    return left.size() != right.size() ? left.size() < right.size() : left < right;
+    volume.id = *id;
+    return true;
   };
-  if (auto* volumes = std::get_if<std::vector<Volume>>(&value)) {
+  if (const auto* outcome = std::get_if<WindowsUpdateOutcome>(&value)) {
+    if (*outcome != WindowsUpdateOutcome::Completed && *outcome != WindowsUpdateOutcome::RebootRequired && *outcome != WindowsUpdateOutcome::Failed)
+      return protocol();
+  } else if (collections == CollectionSource::Forwarded) {
+    return {};
+  } else if (auto* single = std::get_if<Volume>(&value)) {
+    if (!normalizeVolume(*single)) return protocol();
+    if (const auto* query = std::get_if<GetVolume>(&request); query && single->id != normalizeVolumeId(query->volume)) return protocol();
+  } else if (auto* inventory = std::get_if<VolumeInventory>(&value)) {
     std::set<std::string> identities;
-    for (auto& volume : *volumes) {
-      const auto id = parseVolumeId(volume.id);
-      if (!id || !exact(volume.driveLetter) || !identities.insert(*id).second) return protocol();
-      if (!volume.driveLetter.empty()) {
-        if (volume.driveLetter.size() != 2 || volume.driveLetter[1] != ':' ||
-            !((volume.driveLetter[0] >= 'A' && volume.driveLetter[0] <= 'Z') || (volume.driveLetter[0] >= 'a' && volume.driveLetter[0] <= 'z')))
-          return protocol();
-        if (volume.driveLetter[0] >= 'a' && volume.driveLetter[0] <= 'z') volume.driveLetter[0] = static_cast<char>(volume.driveLetter[0] - 'a' + 'A');
-      }
-      volume.id = *id;
+    for (auto& volume : inventory->volumes) {
+      if (!normalizeVolume(volume) || !identities.insert(volume.id).second) return protocol();
     }
-    std::ranges::sort(*volumes, {}, &Volume::id);
+    std::ranges::sort(inventory->volumes, {}, &Volume::id);
   } else if (auto* entries = std::get_if<std::vector<std::string>>(&value)) {
     for (const auto& entry : *entries)
       if (!exact(entry)) return protocol();
-    std::ranges::sort(*entries, textLess);
+    std::ranges::sort(*entries, lessAsciiInsensitiveCanonical);
   } else if (auto* files = std::get_if<std::vector<OverlayFile>>(&value)) {
     for (const auto& file : *files)
       if (!exact(file.path)) return protocol();
     std::ranges::sort(*files, [&](const OverlayFile& left, const OverlayFile& right) {
-      return left.path == right.path ? left.bytes < right.bytes : textLess(left.path, right.path);
+      return left.path == right.path ? left.bytes < right.bytes : lessAsciiInsensitiveCanonical(left.path, right.path);
     });
-  } else if (const auto* outcome = std::get_if<WindowsUpdateOutcome>(&value)) {
-    if (*outcome != WindowsUpdateOutcome::Completed && *outcome != WindowsUpdateOutcome::RebootRequired && *outcome != WindowsUpdateOutcome::Failed)
-      return protocol();
   }
   return std::nullopt;
 }

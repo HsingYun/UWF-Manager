@@ -3,9 +3,11 @@
 #include "presentation/controls/layout/Surface.h"
 
 #include <QPainter>
+#include <QtMath>
 
 #include "presentation/design/controls/ControlShape.h"
 #include "presentation/design/surfaces/SurfaceClip.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 
 namespace uwf::ui {
@@ -53,30 +55,39 @@ void Surface::paintEvent(QPaintEvent*) {
   const auto& designSystem = DesignSystem::instance();
   auto fill = designSystem.color(m_fill);
   if (!m_fillEnabled) fill.setAlpha(0);
-  if (m_fillEnabled && window()->property("systemBackdropActive").toBool()) fill.setAlpha(qRound(255.0 * m_backdropOpacity / 100));
+  if (m_fillEnabled && isSystemBackdropActive(window())) fill.setAlpha(qRound(fill.alpha() * m_backdropOpacity / 100.0));
   if (m_fillEnabled && fill.alpha() == 0 && m_backdropOpacity == 0) {
     painter.setCompositionMode(QPainter::CompositionMode_Source);
     painter.fillRect(rect(), Qt::transparent);
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
   }
   if (m_clip && m_clip->isEnabled()) {
-    painter.fillRect(rect(), fill);
+    if (fill.alpha() > 0) painter.fillRect(rect(), fill);
     return;
   }
-  painter.setRenderHint(QPainter::Antialiasing);
-  painter.setBrush(fill);
-  painter.setPen(Qt::NoPen);
-  painter.drawRoundedRect(QRectF(rect()), m_radius, m_radius);
+  if (fill.alpha() > 0) {
+    painter.setRenderHint(QPainter::Antialiasing, m_radius > 0);
+    painter.setBrush(fill);
+    painter.setPen(Qt::NoPen);
+    if (m_radius > 0)
+      painter.drawRoundedRect(QRectF(rect()), m_radius, m_radius);
+    else
+      painter.fillRect(rect(), fill);
+  }
+  if (!m_edges) return;
   auto border = designSystem.color(m_borderColor);
   border.setAlpha(qRound(border.alpha() * m_borderOpacity));
-  painter.setPen(border);
+  if (border.alpha() == 0) return;
   if (m_radius > 0 && m_edges == (Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge)) {
     paintControlShape(painter, QRectF(rect()), m_radius, {}, border);
   } else {
-    if (m_edges.testFlag(Qt::LeftEdge)) painter.drawLine(0, 0, 0, height() - 1);
-    if (m_edges.testFlag(Qt::TopEdge)) painter.drawLine(0, 0, width() - 1, 0);
-    if (m_edges.testFlag(Qt::RightEdge)) painter.drawLine(width() - 1, 0, width() - 1, height() - 1);
-    if (m_edges.testFlag(Qt::BottomEdge)) painter.drawLine(0, height() - 1, width() - 1, height() - 1);
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    if (m_edges.testFlag(Qt::LeftEdge)) painter.fillRect(0, 0, 1, height(), border);
+    if (m_edges.testFlag(Qt::TopEdge)) painter.fillRect(0, 0, width(), 1, border);
+    if (m_edges.testFlag(Qt::RightEdge)) painter.fillRect(width() - 1, 0, 1, height(), border);
+    if (m_edges.testFlag(Qt::BottomEdge)) painter.fillRect(0, height() - 1, width(), 1, border);
   }
 }
 }  // namespace uwf::ui
+
+#include "moc_Surface.cpp"

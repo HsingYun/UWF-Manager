@@ -32,13 +32,10 @@ class NativeUwfBackend final : public compat::Backend {
   NativeUwfBackend();
   explicit NativeUwfBackend(NativeUwfBindings bindings);
   [[nodiscard]] std::string name() const override;
-  [[nodiscard]] compat::Capability probe(const compat::Request& request) const override;
-  [[nodiscard]] compat::Response execute(const compat::Request& request, const compat::Context& context = {}) const override;
 
  private:
-  [[nodiscard]] compat::Capability probeRaw(const compat::Request& request) const;
-  [[nodiscard]] compat::Response executeRaw(const compat::Request& request, const compat::Context& context) const;
-  [[nodiscard]] compat::Response writeSwapfile(const std::string& volume, std::uint32_t value, const compat::Context& context) const;
+  [[nodiscard]] compat::Capability probeImpl(const compat::Request& request) const override;
+  [[nodiscard]] compat::Response dispatch(const compat::Request& request, const compat::Context& context) const override;
   NativeUwfBindings m_bindings;
   std::unordered_map<std::string_view, NativeUwfProcedure> m_exports;
   NativeUwfProcedure m_free = nullptr;

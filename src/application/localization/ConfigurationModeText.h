@@ -17,6 +17,10 @@ namespace uwf::app {
           "Read-only ROM cannot persist ordinary UWF settings on the protected system volume. Disable UWF and restart before changing them.");
     case core::ConfigurationWriteRestriction::RomCommitUnavailable:
       return ApplicationText::tr("Threshold changes require a registry commit, which is unavailable in read-only ROM.");
+    case core::ConfigurationWriteRestriction::RomUnverifiable:
+      return ApplicationText::tr(
+          "Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and "
+          "restart before changing them.");
     case core::ConfigurationWriteRestriction::Unknown:
       return ApplicationText::tr("Configuration persistence could not be confirmed. Refresh the system state before changing this setting.");
   }

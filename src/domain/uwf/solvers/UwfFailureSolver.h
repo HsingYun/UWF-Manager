@@ -5,59 +5,10 @@
 #include <string>
 #include <variant>
 
-#include "domain/uwf/contracts/UwfStateFacts.h"
+#include "domain/uwf/policies/RequestAdmissionRules.h"
 
 namespace uwf::compat {
-enum class RuleId {
-  InvalidRequest,
-  AdministratorRequired,
-  HormBlocksConfiguration,
-  CurrentFilterMustBeOff,
-  FullCommitNeedsCurrentFilter,
-  FullCommitDispositionConflict,
-  HormEnableNeedsCurrentFilter,
-  HormEnableNeedsRam,
-  HormEnableNeedsRomFlags,
-  HormEnableNeedsHiberFile,
-  HormEnableNeedsProtectedVolumes,
-  HormDispositionConflict,
-  ControlDeviceRequired,
-  FilterDispositionConflict,
-  InvalidNextOverlayType,
-  IncompatibleOverlayConfiguration,
-  ResetNeedsCurrentFilter,
-  ResetNeedsDisk,
-  ResetNeedsPersistence,
-  InvalidSavedResetMode,
-  CapturedDefaultsRequired,
-  ExistingNextVolume,
-  MissingNextVolume,
-  MissingCurrentVolume,
-  IneligibleVolume,
-  FixedMediaRequired,
-  MaintenanceNeedsProtection,
-  HormBlocksMaintenance,
-  RomBlocksMaintenance,
-  PersistentFileViewUnavailable,
-  OverlayEnumerationNeedsCurrentFilter,
-  OverlayEnumerationNeedsProtection,
-  InvalidServicingStatus,
-  MissingServicingRestoreState,
-  ServicingFilterConflict,
-  FileTargetTooLong,
-  ReservedFileTarget,
-  MissingFileTarget,
-  InvalidFileTargetKind,
-  NonemptyDirectory,
-  AllPathsRejected,
-  RomConfigurationNotPersistent
-};
 struct Continue {};
-struct Reject {
-  RuleId rule;
-  ErrorKind kind;
-  std::string reason;
-};
 using SolverDecision = std::variant<Continue, Reject>;
 struct ParameterAssessment {
   std::string operation;
@@ -71,5 +22,7 @@ struct SolverEvaluation {
 // Pure partial-information inference. Continue never supplies execution facts
 // or grants permission; every backend remains an independent implementation.
 [[nodiscard]] SolverEvaluation solveUwfRequest(const Request& request, const UwfStateFacts& facts);
-[[nodiscard]] std::string ruleName(RuleId rule);
+// The public boundary has already checked requestAdmissionFailure. An optional
+// proof can end the operation before its transaction or provider lookup begins.
+[[nodiscard]] std::optional<Reject> inferUwfRequestFailure(const Request& request, const UwfStateFacts& facts);
 }  // namespace uwf::compat

@@ -48,6 +48,61 @@
         </message>
     </context>
     <context>
+        <name>QScrollBar</name>
+        <message>
+            <source>Scroll here</source>
+            <translation>ここにスクロール</translation>
+        </message>
+        <message>
+            <source>Left edge</source>
+            <translation>左端にスクロール</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>上端にスクロール</translation>
+        </message>
+        <message>
+            <source>Right edge</source>
+            <translation>右端にスクロール</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>下端にスクロール</translation>
+        </message>
+        <message>
+            <source>Page left</source>
+            <translation>１ページ左へスクロール</translation>
+        </message>
+        <message>
+            <source>Page up</source>
+            <translation>１ページ戻る</translation>
+        </message>
+        <message>
+            <source>Page right</source>
+            <translation>１ページ右へスクロール</translation>
+        </message>
+        <message>
+            <source>Page down</source>
+            <translation>１ページ進む</translation>
+        </message>
+        <message>
+            <source>Scroll left</source>
+            <translation>左へスクロール</translation>
+        </message>
+        <message>
+            <source>Scroll up</source>
+            <translation>上へスクロール</translation>
+        </message>
+        <message>
+            <source>Scroll right</source>
+            <translation>右へスクロール</translation>
+        </message>
+        <message>
+            <source>Scroll down</source>
+            <translation>下へスクロール</translation>
+        </message>
+    </context>
+    <context>
         <name>QUnicodeControlCharacterMenu</name>
         <message>
             <source>LRM Left-to-right mark</source>

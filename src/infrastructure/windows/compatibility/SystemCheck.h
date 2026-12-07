@@ -20,7 +20,5 @@ struct SystemCheckResult {
 };
 
 SystemCheckResult runSystemChecks();
-bool isElevated();
-std::string uwfmgrPath();
 
 }  // namespace uwf::windows

@@ -29,6 +29,7 @@ Q_DECLARE_METATYPE(WapAttribute)
 namespace {
 using namespace uwf::compat;
 using namespace uwf::windows;
+using namespace uwf::windows::csp;
 using uwf::windows::backends::CspUwfBackend;
 constexpr auto fixtureVolume = "11111111-2222-3333-4444-555555555555";
 
@@ -88,13 +89,13 @@ QString exclusionsResponse(const QStringList& keys,
 class ScriptedTransport final : public DmCspTransport {
  public:
   bool loaded = true;
-  std::size_t availabilityChecks = 0;
+  mutable std::size_t availabilityChecks = 0;
   std::deque<DmCspReply> replies;
   std::vector<QString> requests;
   std::vector<QStringList> filters;
-  bool available() override {
+  DmCspAvailability availability() const override {
     ++availabilityChecks;
-    return loaded;
+    return loaded ? DmCspAvailability::Available : DmCspAvailability::Unavailable;
   }
   DmCspReply process(const QString& xml, const QStringList& allowed) override {
     requests.push_back(xml);
@@ -130,6 +131,10 @@ class CspUwfBackendTests final : public QObject {
         PreDispatchFailure{"abort", 0x80004004u, 0, ErrorKind::Canceled, ErrorKind::Canceled},
         PreDispatchFailure{"not-implemented", 0x80004001u, 0, ErrorKind::Unsupported, ErrorKind::Unsupported},
         PreDispatchFailure{"no-interface", 0x80004002u, 0, ErrorKind::Unsupported, ErrorKind::Unsupported},
+        PreDispatchFailure{"class-not-available", 0x80040111u, 0, ErrorKind::Unsupported, ErrorKind::Unsupported},
+        PreDispatchFailure{"class-not-licensed", 0x80040112u, 0, ErrorKind::Unsupported, ErrorKind::Unsupported},
+        PreDispatchFailure{"class-not-registered", 0x80040154u, 0, ErrorKind::Unsupported, ErrorKind::Unsupported},
+        PreDispatchFailure{"invalid-class-string", 0x800401f3u, 0, ErrorKind::Unsupported, ErrorKind::Unsupported},
         PreDispatchFailure{"busy", 0x800700aau, 0, ErrorKind::Conflict, ErrorKind::Conflict},
         PreDispatchFailure{"already-exists", 0x800700b7u, 0, ErrorKind::Conflict, ErrorKind::Conflict},
         PreDispatchFailure{"invalid-argument", 0x80070057u, 0, ErrorKind::InvalidArgument, ErrorKind::InvalidArgument},
@@ -237,6 +242,11 @@ class CspUwfBackendTests final : public QObject {
                                              .arg(providerError ? "provider" : "transport")))
                 << code << writing << providerError << int(writing ? item.operation : item.observation);
           }
+    QTest::newRow("class-not-available/transport/read") << 0x80040111u << false << false << int(ErrorKind::Unsupported);
+    QTest::newRow("class-not-licensed/transport/read") << 0x80040112u << false << false << int(ErrorKind::Unsupported);
+    QTest::newRow("class-not-licensed/provider/write") << 0x80040112u << true << true << int(ErrorKind::Unsupported);
+    QTest::newRow("class-not-registered/transport/write") << 0x80040154u << true << false << int(ErrorKind::Unsupported);
+    QTest::newRow("invalid-class-string/transport/write") << 0x800401f3u << true << false << int(ErrorKind::Unsupported);
   }
   void platformErrorsRetainTheirContextAndOriginalCode() {
     QFETCH(std::uint32_t, code);
@@ -252,7 +262,8 @@ class CspUwfBackendTests final : public QObject {
     const auto result = CspUwfBackend(transport).execute(request);
     QVERIFY(result.failure);
     QCOMPARE(result.failure->kind, static_cast<ErrorKind>(kind));
-    QCOMPARE(result.effect, writing ? Effect::Uncertain : Effect::None);
+    const bool preExecutionCode = code == 0x80040111u || code == 0x80040112u || code == 0x80040154u || code == 0x800401F3u || code == 0x86000011u;
+    QCOMPARE(result.effect, writing && !preExecutionCode ? Effect::Uncertain : Effect::None);
     QCOMPARE(transport->requests.size(), std::size_t{1});
     QCOMPARE(result.failure->diagnostics.size(), std::size_t{1});
     QCOMPARE(result.failure->diagnostics.front().code, std::int64_t{code});
@@ -273,7 +284,8 @@ class CspUwfBackendTests final : public QObject {
                                         ResetSettings{},
                                         UpdateWindows{},
                                         Power{PowerAction::Shutdown},
-                                        Power{PowerAction::Restart}};
+                                        Power{PowerAction::Restart},
+                                        RemoveVolume{fixtureVolume}};
     for (std::size_t index = 0; index < requests.size(); ++index)
       QTest::newRow(qUtf8Printable(QStringLiteral("unsupported-%1-%2").arg(index).arg(QString::fromStdString(operationName(requests[index])))))
           << requests[index];
@@ -302,7 +314,7 @@ class CspUwfBackendTests final : public QObject {
       add(GetBoolean{BooleanProperty::FilterEnabled, session}, Value{!current}, scope);
       add(GetBoolean{BooleanProperty::ShutdownPending, session}, Value{true}, scope);
       add(GetBoolean{BooleanProperty::HormEnabled, session}, Value{false}, scope);
-      add(GetBoolean{BooleanProperty::ServicingEnabled, session}, Value{!current}, scope);
+      add(GetBoolean{BooleanProperty::ServicingEnabled, session}, Value{!current}, scope, false);
       add(GetBoolean{BooleanProperty::PersistDomainSecretKey, session}, Value{false}, scope, current);
       add(GetBoolean{BooleanProperty::PersistTscal, session}, Value{false}, scope, false);
       add(GetBoolean{BooleanProperty::OverlayCommit, session}, Value{false}, scope);
@@ -314,7 +326,7 @@ class CspUwfBackendTests final : public QObject {
       add(GetNumber{NumberProperty::OverlayFlags, session}, Value{current ? std::uint32_t{0x80000004} : std::uint32_t{0x40000002}}, scope);
       add(GetNumber{NumberProperty::ResetPersistentState, session}, Value{std::uint32_t{1}}, scope);
       add(GetNumber{NumberProperty::ResetPersistentStateSavedMode, session}, Value{std::uint32_t{1}}, scope, !current);
-      add(GetVolumes{session}, Value{std::vector<Volume>{{fixtureVolume, current ? "C:" : "D:", current, !current, {}}}}, scope);
+      add(GetVolumes{session}, Value{VolumeInventory{{{fixtureVolume, current ? "C:" : "D:", current, !current, {}}}, true}}, scope);
       add(GetVolumeProperty{fixtureVolume, VolumeProperty::Protected, session}, Value{current}, scope);
       add(GetVolumeProperty{fixtureVolume, VolumeProperty::BindByDriveLetter, session}, Value{!current}, scope);
       add(GetFileExclusions{fixtureVolume, session},
@@ -356,10 +368,6 @@ class CspUwfBackendTests final : public QObject {
                   break;
                 case BooleanProperty::HormEnabled:
                   boolean(nextPath, QStringLiteral("HORMEnabled"), false);
-                  break;
-                case BooleanProperty::ServicingEnabled:
-                  boolean(operation.session == Session::Current ? currentPath : nextPath, QStringLiteral("ServicingEnabled"),
-                          operation.session == Session::Next);
                   break;
                 case BooleanProperty::PersistDomainSecretKey:
                   boolean(currentPath, QStringLiteral("PersistDomainSecretKey"), false);
@@ -464,19 +472,15 @@ class CspUwfBackendTests final : public QObject {
   void exclusionNodesRetainTheirExactIdentity_data() {
     QTest::addColumn<bool>("registry");
     QTest::addColumn<bool>("current");
-    QTest::addColumn<bool>("find");
     QTest::addColumn<int>("representation");
     for (const bool registry : {false, true})
       for (const bool current : {false, true})
-        for (const bool find : {false})
-          for (int representation = 0; representation < 8; ++representation)
-            QTest::newRow(qUtf8Printable(QStringLiteral("%1-%2-%3-%4").arg(registry).arg(current).arg(find).arg(representation)))
-                << registry << current << find << representation;
+        for (int representation = 0; representation < 8; ++representation)
+          QTest::newRow(qUtf8Printable(QStringLiteral("%1-%2-%3").arg(registry).arg(current).arg(representation))) << registry << current << representation;
   }
   void exclusionNodesRetainTheirExactIdentity() {
     QFETCH(bool, registry);
     QFETCH(bool, current);
-    QFETCH(bool, find);
     QFETCH(int, representation);
     const auto session = current ? Session::Current : Session::Next;
     auto entry = registry ? QStringLiteral("HKEY_LOCAL_MACHINE\\Software\\%20\\项") : QStringLiteral("\\Data\\%20\\项");
@@ -512,10 +516,8 @@ class CspUwfBackendTests final : public QObject {
     else
       path << QStringLiteral("Volume") << QString::fromLatin1(fixtureVolume) << QStringLiteral("Exclusions");
     const auto transport = std::make_shared<ScriptedTransport>();
-    transport->replies.push_back({0, exclusionsResponse({entry}, path, {name}), {}, true});
-    const Request request = registry ? find ? Request{FindRegistryExclusion{entry.toStdString(), session}} : Request{GetRegistryExclusions{session}}
-                            : find ? Request{FindFileExclusion{fixtureVolume, entry.toStdString(), session}}
-                                     : Request{GetFileExclusions{fixtureVolume, session}};
+    transport->replies.push_back({0, exclusionsResponse({entry, entry}, path, {name, name}), {}, true});
+    const Request request = registry ? Request{GetRegistryExclusions{session}} : Request{GetFileExclusions{fixtureVolume, session}};
     const auto result = CspUwfBackend(transport).execute(request);
     QCOMPARE(result.effect, Effect::None);
     QCOMPARE(transport->requests.size(), std::size_t{1});
@@ -524,10 +526,7 @@ class CspUwfBackendTests final : public QObject {
       QCOMPARE(result.failure->kind, ErrorKind::Protocol);
     } else {
       QVERIFY(result.succeeded());
-      if (find)
-        QCOMPARE(std::get<bool>(result.value), true);
-      else
-        QCOMPARE(std::get<std::vector<std::string>>(result.value), std::vector<std::string>{entry.toStdString()});
+      QCOMPARE(std::get<std::vector<std::string>>(result.value), (std::vector<std::string>{entry.toStdString(), entry.toStdString()}));
     }
   }
 
@@ -552,87 +551,41 @@ class CspUwfBackendTests final : public QObject {
       for (const auto& xml : transport->requests) QVERIFY(!xml.contains(u"FilterEnabled"));
     }
   }
-  void servicingObservationsPreserveTheSessionAndBooleanResult_data() {
-    QTest::addColumn<bool>("current");
-    QTest::addColumn<bool>("enabled");
-    for (const bool current : {false, true})
-      for (const bool enabled : {false, true})
-        QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(current ? "Current" : "Next", enabled ? "enabled" : "disabled"))) << current << enabled;
-  }
-  void servicingObservationsPreserveTheSessionAndBooleanResult() {
-    QFETCH(bool, current);
-    QFETCH(bool, enabled);
-    const auto transport = std::make_shared<ScriptedTransport>();
-    const auto session = current ? QStringLiteral("CurrentSession") : QStringLiteral("NextSession");
-    transport->replies.push_back({0, valueResponse(session, u"ServicingEnabled", u"boolean", enabled ? u"1" : u"0"), {}, true});
-    const CspUwfBackend backend(transport);
-    const Request request = GetBoolean{BooleanProperty::ServicingEnabled, current ? Session::Current : Session::Next};
-    QCOMPARE(backend.probe(request).support, Support::Unknown);
-    const auto result = backend.execute(request);
-    QVERIFY(result.succeeded());
-    QCOMPARE(std::get<bool>(result.value), enabled);
-    QCOMPARE(result.effect, Effect::None);
-    QCOMPARE(transport->requests.size(), std::size_t{1});
-    const auto& wire = transport->requests.front();
-    QVERIFY(wire.contains(u"type=\"" + session + u"\""));
-    QVERIFY(wire.contains(u"parm-query name=\"ServicingEnabled\""));
-    QVERIFY(!wire.contains(current ? u"NextSession" : u"CurrentSession"));
-    QVERIFY(transport->replies.empty());
-  }
-  void servicingReadFailuresAreNotReportedAsDisabled_data() {
-    QTest::addColumn<bool>("current");
-    QTest::addColumn<bool>("missingValue");
-    for (const bool current : {false, true})
-      for (const bool missingValue : {false, true})
-        QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(current ? "Current" : "Next", missingValue ? "missing-value" : "access-denied")))
-            << current << missingValue;
-  }
-  void servicingReadFailuresAreNotReportedAsDisabled() {
-    QFETCH(bool, current);
-    QFETCH(bool, missingValue);
-    const auto transport = std::make_shared<ScriptedTransport>();
-    const auto session = current ? QStringLiteral("CurrentSession") : QStringLiteral("NextSession");
-    transport->replies.push_back({missingValue ? 0u : 0x80070005u, valueResponse(session, u"AnotherProperty", u"boolean", u"0"), {}, true});
-    const auto result = CspUwfBackend(transport).execute(GetBoolean{BooleanProperty::ServicingEnabled, current ? Session::Current : Session::Next});
-    QVERIFY(result.failure);
-    QCOMPARE(result.failure->kind, missingValue ? ErrorKind::Protocol : ErrorKind::AccessDenied);
-    QCOMPARE(result.effect, Effect::None);
-    QCOMPARE(transport->requests.size(), std::size_t{1});
-    if (!missingValue) {
-      QVERIFY(!result.failure->diagnostics.empty());
-      QCOMPARE(result.failure->diagnostics.front().code, std::int64_t{0x80070005u});
-    }
-    QVERIFY(transport->replies.empty());
-  }
-  void disabledServicingIsACompleteCspObservation_data() {
+  void servicingReadsAreUnsupportedOnCspAndFallBackToNextBackend_data() {
     QTest::addColumn<bool>("current");
     QTest::newRow("Current") << true;
     QTest::newRow("Next") << false;
   }
-  void disabledServicingIsACompleteCspObservation() {
+  void servicingReadsAreUnsupportedOnCspAndFallBackToNextBackend() {
     QFETCH(bool, current);
     const Request request = GetBoolean{BooleanProperty::ServicingEnabled, current ? Session::Current : Session::Next};
     const auto transport = std::make_shared<ScriptedTransport>();
-    transport->replies.push_back({0, valueResponse(current ? u"CurrentSession" : u"NextSession", u"ServicingEnabled", u"boolean", u"0"), {}, true});
     const auto csp = std::make_shared<CspUwfBackend>(transport);
+    // The UWF CSP exposes ServicingEnabled as write-only (no Get support).
+    QCOMPARE(csp->probe(request).support, Support::Unsupported);
+    const auto direct = csp->execute(request);
+    QVERIFY(direct.failure);
+    QCOMPARE(direct.failure->kind, ErrorKind::Unsupported);
+    QCOMPARE(direct.effect, Effect::None);
+    QVERIFY(transport->requests.empty());
+
     using uwf::simulation::FakeUwfBackend;
-    uwf::simulation::FakeUwfBackend::State initial;
+    FakeUwfBackend::State initial;
     initial.current.servicingEnabled = initial.next.servicingEnabled = true;
-    const auto simulated = uwf::simulation::FakeUwfBackend::createSystem(initial);
-    const auto first = std::make_shared<uwf::simulation::FakeUwfBackend>(simulated, "unavailable-first");
+    const auto simulated = FakeUwfBackend::createSystem(initial);
+    const auto first = std::make_shared<FakeUwfBackend>(simulated, "unavailable-first");
     first->setCapability(request, {Support::Unavailable, "The first backend is unavailable"});
-    const auto last = std::make_shared<uwf::simulation::FakeUwfBackend>(simulated, "last-backend");
+    const auto last = std::make_shared<FakeUwfBackend>(simulated, "last-backend");
     const FallbackUwf system({first, csp, last});
     const auto result = system.execute(request);
     QVERIFY(result.succeeded());
-    QCOMPARE(std::get<bool>(result.value), false);
+    QCOMPARE(std::get<bool>(result.value), true);
     QCOMPARE(result.effect, Effect::None);
-    QCOMPARE(result.attempts.size(), std::size_t{2});
-    QCOMPARE(result.attempts.back().backend, std::string("CSP"));
+    QCOMPARE(result.attempts.size(), std::size_t{3});
+    QCOMPARE(result.attempts.back().backend, std::string("last-backend"));
     QVERIFY(first->trace().empty());
-    QVERIFY(last->trace().empty());
-    QCOMPARE(transport->requests.size(), std::size_t{1});
-    QVERIFY(transport->replies.empty());
+    QCOMPARE(last->trace().size(), std::size_t{1});
+    QVERIFY(transport->requests.empty());
   }
   void hormUsesTheCompleteCspSetterWithoutRuntimeMetadata_data() {
     QTest::addColumn<quint32>("rawStatus");
@@ -751,8 +704,7 @@ class CspUwfBackendTests final : public QObject {
                                                                           : u"ServicingEnabled";
     const auto transport = std::make_shared<ScriptedTransport>();
     const CspUwfBackend backend(transport);
-    QCOMPARE(backend.probe(GetBoolean{selected, Session::Next}).support,
-             selected == BooleanProperty::ServicingEnabled ? Support::Unknown : Support::Unsupported);
+    QCOMPARE(backend.probe(GetBoolean{selected, Session::Next}).support, Support::Unsupported);
     QCOMPARE(backend.probe(SetBoolean{selected, desired}).support, Support::Unknown);
     const auto result = backend.execute(SetBoolean{selected, desired});
     QVERIFY(result.succeeded());
@@ -1070,10 +1022,12 @@ class CspUwfBackendTests final : public QObject {
     QCOMPARE(response.effect, Effect::None);
     QVERIFY(transport->replies.empty());
     if (success) {
-      const auto& volumes = std::get<std::vector<Volume>>(response.value);
+      const auto& inventory = std::get<VolumeInventory>(response.value);
+      QVERIFY(inventory.complete);
+      const auto& volumes = inventory.volumes;
       QCOMPARE(volumes.size(), std::size_t{1});
       QCOMPARE(volumes.front().id, id);
-      QCOMPARE(volumes.front().driveLetter, letter.toUpper().toStdString());
+      QCOMPARE(volumes.front().driveLetter, std::optional<std::string>{letter.toUpper().toStdString()});
       QVERIFY(volumes.front().protectedVolume);
       QVERIFY(!volumes.front().bindByDriveLetter);
     } else {
@@ -1167,7 +1121,6 @@ class CspUwfBackendTests final : public QObject {
       add(qPrintable(QStringLiteral("number-%1").arg(int(property))), SetNumber{property, property == NumberProperty::MaximumOverlaySize ? 2048u : 1u},
           QStringLiteral("<parm name="));
     add("volume-add", AddVolume{fixtureVolume, {}}, QStringLiteral("<characteristic type=\"") + QString::fromLatin1(fixtureVolume));
-    add("volume-remove", RemoveVolume{fixtureVolume}, QStringLiteral("<nocharacteristic type=\"") + QString::fromLatin1(fixtureVolume));
     add("protection", SetVolume{fixtureVolume, VolumeProperty::Protected, true}, QStringLiteral("name=\"Protected\""));
     add("binding", SetVolume{fixtureVolume, VolumeProperty::BindByDriveLetter, true}, QStringLiteral("name=\"BindByDriveLetter\""));
     add("file-add", EditFileExclusion{fixtureVolume, "\\Entry", ExclusionAction::Add}, QStringLiteral("<parm name="));
@@ -1333,12 +1286,12 @@ class CspUwfBackendTests final : public QObject {
     const auto transport = std::make_shared<ScriptedTransport>();
     const auto csp = std::make_shared<CspUwfBackend>(transport);
     using uwf::simulation::FakeUwfBackend;
-    uwf::simulation::FakeUwfBackend::State initial;
+    FakeUwfBackend::State initial;
     initial.next.registryExclusions = {sibling.toStdString()};
-    const auto simulated = uwf::simulation::FakeUwfBackend::createSystem(initial);
-    const auto first = std::make_shared<uwf::simulation::FakeUwfBackend>(simulated, "unavailable-first");
+    const auto simulated = FakeUwfBackend::createSystem(initial);
+    const auto first = std::make_shared<FakeUwfBackend>(simulated, "unavailable-first");
     first->setCapability(request, {Support::Unavailable, "The first backend cannot execute this operation"});
-    const auto nativeCapable = std::make_shared<uwf::simulation::FakeUwfBackend>(simulated, "native-capable");
+    const auto nativeCapable = std::make_shared<FakeUwfBackend>(simulated, "native-capable");
     const FallbackUwf system({first, csp, nativeCapable});
     const auto response = system.execute(request);
     QVERIFY(response.succeeded());
@@ -1356,8 +1309,7 @@ class CspUwfBackendTests final : public QObject {
     auto expected = initial;
     expected.next.registryExclusions.push_back(key.toStdString());
     QVERIFY(nativeCapable->snapshot() == expected);
-    QCOMPARE(call(*nativeCapable, FindRegistryExclusion{key.toStdString(), Session::Next}), true);
-    QCOMPARE(call(*nativeCapable, FindRegistryExclusion{sibling.toStdString(), Session::Next}), true);
+    QCOMPARE(call(*nativeCapable, GetRegistryExclusions{Session::Next}), expected.next.registryExclusions);
     QVERIFY(transport->requests.empty());
     QVERIFY(transport->replies.empty());
   }
@@ -1376,7 +1328,7 @@ class CspUwfBackendTests final : public QObject {
     QTest::newRow("nondecimal") << valueResponse(u"CurrentSession", u"OverlayFlags", u"integer", u"0x1");
     QTest::newRow("trailing-text") << valueResponse(u"CurrentSession", u"OverlayFlags", u"integer", u"1x");
     QTest::newRow("plus-sign") << valueResponse(u"CurrentSession", u"OverlayFlags", u"integer", u"+1");
-    QTest::newRow("empty-number") << valueResponse(u"CurrentSession", u"OverlayFlags", u"integer", u"");
+    QTest::newRow("empty-number") << valueResponse(u"CurrentSession", u"OverlayFlags", u"integer", QStringView{});
     QTest::newRow("whitespace") << valueResponse(u"CurrentSession", u"OverlayFlags", u"integer", u" 1");
     QTest::newRow("entity") << QStringLiteral("<!DOCTYPE wap-provisioningdoc [<!ENTITY x '1'>]>") +
                                    valueResponse(u"CurrentSession", u"OverlayFlags", u"integer", u"1");
@@ -1403,6 +1355,235 @@ class CspUwfBackendTests final : public QObject {
     QCOMPARE(result.failure->kind, ErrorKind::Canceled);
     QCOMPARE(result.effect, Effect::None);
     QVERIFY(transport->requests.empty());
+  }
+
+  void nestedCharacteristicErrorAndDescAttributeDecodeCleanly() {
+    const auto transport = std::make_shared<ScriptedTransport>();
+    transport->replies.push_back(
+        {0x80070005u,
+         QStringLiteral(
+             "<wap-provisioningdoc><characteristic-error type='UnifiedWriteFilter' desc='container failed'>"
+             "<parm-error name='OverlayFlags' hresult='0x80070005' desc='access denied via desc'/>"
+             "</characteristic-error></wap-provisioningdoc>"),
+         {},
+         true});
+    const auto result = CspUwfBackend(transport).execute(SetNumber{NumberProperty::OverlayFlags, flags::readOnlyMedia});
+    QVERIFY(result.failure);
+    QCOMPARE(result.failure->kind, ErrorKind::AccessDenied);
+    QCOMPARE(result.effect, Effect::Uncertain);
+    QVERIFY(std::ranges::any_of(result.failure->diagnostics,
+                                [](const auto& item) { return item.detail.find("container failed") != std::string::npos; }));
+    QVERIFY(std::ranges::any_of(result.failure->diagnostics,
+                                [](const auto& item) { return item.detail.find("access denied via desc") != std::string::npos; }));
+  }
+
+  void preExecutionTransportFailureFallsBackToNextBackend() {
+    const auto transport = std::make_shared<ScriptedTransport>();
+    transport->replies.push_back({0x80040112u, {}, QStringLiteral("COM activation failed before dispatch"), false});
+    const auto csp = std::make_shared<CspUwfBackend>(transport);
+    const auto native = std::make_shared<uwf::simulation::FakeUwfBackend>();
+    const auto result = FallbackUwf({csp, native}).execute(SetBoolean{BooleanProperty::FilterEnabled, true});
+    QVERIFY(result.succeeded());
+    QCOMPARE(result.effect, Effect::Confirmed);
+    QCOMPARE(result.attempts.size(), std::size_t{2});
+    QCOMPARE(result.attempts.front().backend, std::string("CSP"));
+    QVERIFY(result.attempts.front().failure.has_value());
+    QCOMPARE(result.attempts.front().failure->effect, Effect::None);
+    QVERIFY(native->snapshot().next.filterEnabled);
+  }
+
+  void signed32BitIntegersDecodeAcrossAllUint32Nodes() {
+    const auto transport = std::make_shared<ScriptedTransport>();
+    transport->replies.push_back({0, valueResponse(u"NextSession", u"MaximumOverlaySize", u"integer", u"-2147483648"), {}, true});
+    transport->replies.push_back({0, valueResponse(u"CurrentSession", u"OverlayConsumption", u"integer", u"-1"), {}, true});
+    transport->replies.push_back({0, valueResponse(u"CurrentSession", u"AvailableOverlaySpace", u"integer", u"-2147483648"), {}, true});
+    transport->replies.push_back(
+        {0,
+         scalarResponse({QStringLiteral("UnifiedWriteFilter"), QStringLiteral("NextSession"), QStringLiteral("Volume"), QString::fromLatin1(fixtureVolume)},
+                        QStringLiteral("SwapfileSize"), QStringLiteral("integer"), QStringLiteral("-2147483648")),
+         {},
+         true});
+    const CspUwfBackend backend(transport);
+    const auto maxSize = backend.execute(GetNumber{NumberProperty::MaximumOverlaySize, Session::Next});
+    QVERIFY(maxSize.succeeded());
+    QCOMPARE(std::get<std::uint32_t>(maxSize.value), std::uint32_t{0x80000000u});
+
+    const auto usage = backend.execute(GetOverlayUsage{});
+    QVERIFY(usage.succeeded());
+    QCOMPARE(std::get<OverlayUsage>(usage.value), (OverlayUsage{0xFFFFFFFFu, 0x80000000u}));
+
+    const auto swapSize = backend.execute(GetSwapfileSize{fixtureVolume, Session::Next});
+    QVERIFY(swapSize.succeeded());
+    QCOMPARE(std::get<std::uint32_t>(swapSize.value), std::uint32_t{0x80000000u});
+    QVERIFY(transport->replies.empty());
+  }
+
+  void codedLeafErrorOverridesCodelessOuterCharacteristicErrorAndParsesQueryErrors() {
+    const auto transport = std::make_shared<ScriptedTransport>();
+    transport->replies.push_back(
+        {0x80004005u,
+         QStringLiteral(
+             "<wap-provisioningdoc><characteristic-error type='UnifiedWriteFilter' desc='outer failure'>"
+             "<parm-error name='OverlayFlags' hresult=' 0x80070005 ' desc='inner denied'/>"
+             "</characteristic-error></wap-provisioningdoc>"),
+         {},
+         true});
+    const auto result = CspUwfBackend(transport).execute(SetNumber{NumberProperty::OverlayFlags, flags::readOnlyMedia});
+    QVERIFY(result.failure.has_value());
+    QCOMPARE(result.failure->kind, ErrorKind::AccessDenied);
+    QVERIFY(std::ranges::any_of(result.failure->diagnostics,
+                                [](const auto& item) { return item.code == std::int64_t{0x80070005u}; }));
+
+    const auto queryErr = csp::decodeWapDocument(QStringLiteral(
+        "<wap-provisioningdoc><characteristic-query-error type='UnifiedWriteFilter'>"
+        "<parm-query-error name='OverlayFlags'><error desc='nested error' hresult='0x80070002'/></parm-query-error>"
+        "<noparm-error name='Other' desc='missing parm'/>"
+        "</characteristic-query-error></wap-provisioningdoc>"));
+    QVERIFY(queryErr.errors.size() >= 3);
+    QVERIFY(std::ranges::any_of(queryErr.errors,
+                                [](const auto& err) { return err.code == 0x80070002u && err.description == QStringLiteral("nested error"); }));
+    QVERIFY(std::ranges::any_of(queryErr.errors, [](const auto& err) { return err.element == QStringLiteral("noparm-error"); }));
+
+    QVERIFY_THROWS_EXCEPTION(csp::WapProtocolError,
+                             (void)csp::encodeWapCommand({csp::WapAction::PutValue, {QStringLiteral("UnifiedWriteFilter"), QString{}},
+                                                          QStringLiteral("OverlayFlags"), csp::WapValue{QStringLiteral("integer"), QStringLiteral("0")}}));
+    QVERIFY_THROWS_EXCEPTION(csp::WapProtocolError,
+                             (void)csp::encodeWapCommand({csp::WapAction::PutValue, {QStringLiteral("UnifiedWriteFilter")}, QStringLiteral("OverlayFlags"),
+                                                          csp::WapValue{QString{}, QStringLiteral("0")}}));
+  }
+
+  void hostAbsenceAndTransientRpcFailuresClassifyDifferentlyInFallbackRouting() {
+    class StubBackend final : public Backend {
+     public:
+      StubBackend(std::string name, Support support) : m_name(std::move(name)), m_support(support) {}
+      std::string name() const override { return m_name; }
+      Capability probeImpl(const Request&) const override { return {m_support, m_name}; }
+      Response dispatch(const Request&, const Context&) const override {
+        return Response::fail(m_support == Support::Unsupported ? ErrorKind::Unsupported : ErrorKind::Unavailable, m_name, Effect::None);
+      }
+
+     private:
+      std::string m_name;
+      Support m_support;
+    };
+
+    const auto runCase = [](const std::uint32_t code, const bool invoked) {
+      const auto transport = std::make_shared<ScriptedTransport>();
+      transport->replies.push_back({code, {}, QStringLiteral("csp status"), invoked});
+      return FallbackUwf({std::make_shared<StubBackend>("WMI", Support::Unsupported), std::make_shared<CspUwfBackend>(transport),
+                          std::make_shared<StubBackend>("Native", Support::Unsupported)})
+          .execute(GetNumber{NumberProperty::OverlayFlags, Session::Current});
+    };
+
+    for (const std::uint32_t hostAbsentCode : {0x80040111u, 0x80040112u, 0x80040154u, 0x800401F3u, 0x86000011u}) {
+      const auto result = runCase(hostAbsentCode, false);
+      QVERIFY(result.failure.has_value());
+      QCOMPARE(result.failure->kind, ErrorKind::Unsupported);
+      QVERIFY2(isCapabilityAbsentOnHost(result), qPrintable(QStringLiteral("expected host-absent for 0x%1").arg(hostAbsentCode, 8, 16, QChar('0'))));
+    }
+
+    for (const std::uint32_t transientCode : {0x800706BAu, 0x80010108u, 0x80080005u, 0x80004005u}) {
+      const auto result = runCase(transientCode, false);
+      QVERIFY(result.failure.has_value());
+      QCOMPARE(result.failure->kind, ErrorKind::Unavailable);
+      QVERIFY2(!isCapabilityAbsentOnHost(result), qPrintable(QStringLiteral("expected transient failure for 0x%1").arg(transientCode, 8, 16, QChar('0'))));
+    }
+  }
+
+  void duplicateAddVolumeEFailDisambiguatesConflictViaProtectedProbe() {
+    const QStringList target{QStringLiteral("UnifiedWriteFilter"), QStringLiteral("NextSession"), QStringLiteral("Volume"),
+                             QString::fromLatin1(fixtureVolume)};
+    for (const bool alreadyRegistered : {true, false}) {
+      const auto transport = std::make_shared<ScriptedTransport>();
+      transport->replies.push_back({0x80004005u, {}, QStringLiteral("E_FAIL"), true});
+      if (alreadyRegistered)
+        transport->replies.push_back({0u, scalarResponse(target, QStringLiteral("Protected"), QStringLiteral("boolean"), QStringLiteral("0")), {}, true});
+      else
+        transport->replies.push_back({0x86000002u, {}, QStringLiteral("not found"), true});
+      const auto result = CspUwfBackend(transport).execute(AddVolume{fixtureVolume, {}});
+      QVERIFY(result.failure.has_value());
+      QCOMPARE(result.failure->kind, alreadyRegistered ? ErrorKind::Conflict : ErrorKind::Failed);
+      QCOMPARE(result.effect, Effect::Uncertain);
+      QCOMPARE(transport->requests.size(), std::size_t{2});
+      QVERIFY(transport->requests.back().contains(u"parm-query name=\"Protected\""));
+    }
+  }
+
+  void getVolumeDistinguishesWholeVolumeAbsenceFromMissingPropertyLeaf() {
+    const QStringList collection{QStringLiteral("UnifiedWriteFilter"), QStringLiteral("CurrentSession"), QStringLiteral("Volume")};
+    const QStringList target{QStringLiteral("UnifiedWriteFilter"), QStringLiteral("CurrentSession"), QStringLiteral("Volume"),
+                             QString::fromLatin1(fixtureVolume)};
+    // 1. Volume absent from Volume children list -> authoritative NotFound without property queries.
+    {
+      const auto transport = std::make_shared<ScriptedTransport>();
+      transport->replies.push_back({0u, scopedResponse(collection), {}, true});
+      const auto response = CspUwfBackend(transport).execute(GetVolume{fixtureVolume, Session::Current});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::NotFound);
+      QCOMPARE(response.effect, Effect::None);
+      QCOMPARE(transport->requests.size(), std::size_t{1});
+    }
+    // 2. Volume present in Volume children list, but Protected leaf returns CSP_E_NODE_NOT_FOUND
+    //    or ERROR_FILE_NOT_FOUND -> reclassified as Protocol (never NotFound) preserving diagnostics.
+    for (const std::uint32_t leafCode : {0x86000002u, 0x80070002u}) {
+      const auto transport = std::make_shared<ScriptedTransport>();
+      transport->replies.push_back({0u, scopedResponse(target), {}, true});
+      transport->replies.push_back({0u, scalarResponse(target, QStringLiteral("DriveLetter"), QStringLiteral("string"), QStringLiteral("C:")), {}, true});
+      transport->replies.push_back({leafCode, {}, QStringLiteral("missing protected leaf"), true});
+      const auto response = CspUwfBackend(transport).execute(GetVolume{fixtureVolume, Session::Current});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, ErrorKind::Protocol);
+      QCOMPARE(response.effect, Effect::None);
+      QCOMPARE(transport->requests.size(), std::size_t{3});
+      QCOMPARE(response.failure->diagnostics.front().code, std::int64_t{leafCode});
+    }
+    // 3. Volume present with all required leaves succeeds.
+    {
+      const auto transport = std::make_shared<ScriptedTransport>();
+      transport->replies.push_back({0u, scopedResponse(target), {}, true});
+      transport->replies.push_back({0u, scalarResponse(target, QStringLiteral("DriveLetter"), QStringLiteral("string"), QStringLiteral("C:")), {}, true});
+      transport->replies.push_back({0u, scalarResponse(target, QStringLiteral("Protected"), QStringLiteral("boolean"), QStringLiteral("1")), {}, true});
+      transport->replies.push_back(
+          {0u, scalarResponse(target, QStringLiteral("BindByDriveLetter"), QStringLiteral("boolean"), QStringLiteral("0")), {}, true});
+      const auto response = CspUwfBackend(transport).execute(GetVolume{fixtureVolume, Session::Current});
+      QVERIFY(response.succeeded());
+      const auto& volume = std::get<Volume>(response.value);
+      QCOMPARE(volume.driveLetter, std::optional<std::string>{"C:"});
+      QVERIFY(volume.protectedVolume);
+      QVERIFY(!volume.bindByDriveLetter);
+    }
+    // 4. Non-canonical percent-encoded child segment (e.g. Volume%7B...%7D) is preserved
+    //    when querying DriveLetter, Protected, and BindByDriveLetter in both GetVolume and GetVolumes.
+    {
+      const auto encodedChild = QStringLiteral("Volume%7B") + QString::fromLatin1(fixtureVolume).toUpper() + QStringLiteral("%7D");
+      const QStringList encodedTarget{QStringLiteral("UnifiedWriteFilter"), QStringLiteral("CurrentSession"), QStringLiteral("Volume"), encodedChild};
+      for (const bool singleVolume : {true, false}) {
+        const auto transport = std::make_shared<ScriptedTransport>();
+        transport->replies.push_back({0u, scopedResponse(encodedTarget), {}, true});
+        transport->replies.push_back({0u, scalarResponse(encodedTarget, QStringLiteral("DriveLetter"), QStringLiteral("string"), QStringLiteral("C:")), {}, true});
+        transport->replies.push_back({0u, scalarResponse(encodedTarget, QStringLiteral("Protected"), QStringLiteral("boolean"), QStringLiteral("1")), {}, true});
+        transport->replies.push_back(
+            {0u, scalarResponse(encodedTarget, QStringLiteral("BindByDriveLetter"), QStringLiteral("boolean"), QStringLiteral("1")), {}, true});
+        const auto response = singleVolume ? CspUwfBackend(transport).execute(GetVolume{fixtureVolume, Session::Current})
+                                           : CspUwfBackend(transport).execute(GetVolumes{Session::Current});
+        QVERIFY2(response.succeeded(), response.failure ? response.failure->message.c_str() : "");
+        const auto& vol = singleVolume ? std::get<Volume>(response.value) : std::get<VolumeInventory>(response.value).volumes.front();
+        QCOMPARE(vol.id, std::string(fixtureVolume));
+        QVERIFY(vol.protectedVolume);
+        QVERIFY(vol.bindByDriveLetter);
+        for (std::size_t i = 1; i < transport->requests.size(); ++i) QVERIFY(transport->requests[i].contains(encodedChild));
+      }
+    }
+    // 5. Missing Volume container node (unregistered UWF CSP returning CSP_E_NODE_NOT_FOUND
+    //    or ERROR_FILE_NOT_FOUND on GetChildren) must NEVER become authoritative NotFound.
+    for (const auto [code, expectedKind] : {std::pair{0x86000002u, ErrorKind::Unsupported}, std::pair{0x80070002u, ErrorKind::Protocol}}) {
+      const auto transport = std::make_shared<ScriptedTransport>();
+      transport->replies.push_back({code, {}, QStringLiteral("missing volume container"), true});
+      const auto response = CspUwfBackend(transport).execute(GetVolume{fixtureVolume, Session::Current});
+      QVERIFY(response.failure.has_value());
+      QCOMPARE(response.failure->kind, expectedKind);
+      QVERIFY(!isAuthoritativeVolumeAbsence(response));
+    }
   }
 };
 }  // namespace

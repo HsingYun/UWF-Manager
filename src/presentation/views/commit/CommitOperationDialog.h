@@ -2,8 +2,8 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
-#include "presentation/viewmodels/commit/CommitOperationViewModel.h"
 #include "presentation/dialogs/InformationDialog.h"
+#include "presentation/viewmodels/commit/CommitOperationViewModel.h"
 class QDialogButtonBox;
 class QProgressBar;
 class QPushButton;

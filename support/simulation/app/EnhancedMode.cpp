@@ -6,18 +6,23 @@ namespace uwf::simulation::application {
 
 app::EnhancedModeStatus completeEnhancedModeStatus() {
   return {.state = app::EnhancedModeState::Enabled,
-          .serviceExists = true,
-          .ownProcess = true,
-          .automaticStart = true,
-          .localSystemAccount = true,
-          .running = true,
-          .executableMatches = true,
-          .preshutdownTimeoutConfigured = true,
-          .requiredPrivilegesConfigured = true,
-          .preshutdownAccepted = true,
-          .serviceRegistryPresent = true,
+          .service =
+              app::EnhancedModeServiceObservation{
+                  .exists = true,
+                  .registryPresent = true,
+                  .config = {.ownProcess = true,
+                             .automaticStart = true,
+                             .startupDisabled = false,
+                             .localSystemAccount = true,
+                             .executableMatches = true,
+                             .preshutdownTimeoutConfigured = true,
+                             .requiredPrivilegesConfigured = true},
+                  .runtime = {.running = true, .preshutdownAccepted = true},
+                  .serviceName = QStringLiteral("UWFManagerEnhanced"),
+                  .executablePath = QStringLiteral(R"(C:\Program Files\UWF Manager\Service\UWF.exe)"),
+              },
           .agentState = app::EnhancedModeAgentState::Unobserved,
-          .detail = {}};
+          .statusReadError = {}};
 }
 
 }  // namespace uwf::simulation::application

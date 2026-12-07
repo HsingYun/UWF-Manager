@@ -57,6 +57,7 @@
 #include "presentation/controls/navigation/CommandMenu.h"
 #include "presentation/controls/navigation/Disclosure.h"
 #include "presentation/controls/tables/TableText.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/PanelDialog.h"
@@ -85,6 +86,7 @@ class WidgetControlsTests final : public QObject {
   void scrollableMenusCancelStaleSelections();
   void codeEditorLinePitchSurvivesEmptyAndTypedParagraphs();
   void codeEditorGutterStaysOnTheTextBaselineAfterChineseInputAndScrolling();
+  void codeEditorNormalizesOncePerEditAndAlignsGutterWithViewport();
   void switchDragPreviewsAndCommitsOnlyOnRelease();
   void groupedLayoutReflowsWithoutClippingOrRecreatingControls();
   void tableCopyReflectsTheActualSelectionAndMissingCells();
@@ -148,7 +150,7 @@ void WidgetControlsTests::arabicNumberFieldsKeepUnitsOutsideTheEditor() {
   QTest::keyClick(&number, Qt::Key_Return);
   QCOMPARE(number.value(), 3072);
   uwf::presentation::ConfigurationViewModel configuration(8192);
-  uwf::ui::GlobalStatusPanel usage(configuration.global(), &host);
+  uwf::ui::GlobalStatusPanel usage(configuration.global(), {}, &host);
   uwf::core::SessionSnapshot current;
   current.filter.enabled = true;
   current.overlay.maximumSizeMb = 4096;
@@ -156,7 +158,7 @@ void WidgetControlsTests::arabicNumberFieldsKeepUnitsOutsideTheEditor() {
   auto* value = usage.findChild<QLabel*>(QStringLiteral("statusCurrent"));
   QVERIFY(value);
   QCOMPARE(value->layoutDirection(), Qt::LeftToRight);
-  QCOMPARE(value->text(), QStringLiteral("1,024 / 4,096 MB"));
+  QCOMPARE(value->text(), QStringLiteral("%L1 / %L2 MB").arg(1024).arg(4096));
 }
 
 void WidgetControlsTests::collapsingDisclosureRestoresDialogHeight() {
@@ -213,7 +215,7 @@ void WidgetControlsTests::standardContextMenusPreserveCopyAndLocale() {
         auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
         QVERIFY(menu);
         const auto close = qScopeGuard([menu] { menu->close(); });
-        QVERIFY(menu->property("designPopupSurface").toBool());
+        QVERIFY(isPopupSurfaceConfigured(menu));
         QCOMPARE(menu->layoutDirection(), QApplication::layoutDirection());
         for (auto actions = menu->actions(); auto* action : std::as_const(actions)) QCOMPARE(action->icon().isNull(), target != literal);
         QVERIFY(uwf::test::saveScreenshot(*menu, captureName));
@@ -559,6 +561,48 @@ void WidgetControlsTests::tableCopyReflectsTheActualSelectionAndMissingCells() {
 
   table.clearSelection();
   QVERIFY(uwf::ui::tableSelectionToText(&table).isEmpty());
+}
+
+void WidgetControlsTests::codeEditorNormalizesOncePerEditAndAlignsGutterWithViewport() {
+  uwf::ui::CodeEditor editor;
+  editor.setLineWrapMode(QTextEdit::NoWrap);
+  editor.resize(260, 140);
+  editor.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&editor));
+
+  QSignalSpy changed(&editor, &QTextEdit::textChanged);
+  editor.insertPlainText(QStringLiteral("alpha\nbeta"));
+  QCoreApplication::processEvents();
+  QCOMPARE(changed.count(), 1);
+  QCOMPARE(editor.blockCount(), 2);
+
+  changed.clear();
+  QTextCursor cursor = editor.textCursor();
+  cursor.movePosition(QTextCursor::End);
+  cursor.insertText(QStringLiteral("\n") + QString(120, u'x'));
+  QCoreApplication::processEvents();
+  QCOMPARE(changed.count(), 1);
+  QCOMPARE(editor.blockCount(), 3);
+
+  // Single undo reverts the inserted edit atomically without format-only extra undo steps.
+  editor.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor.toPlainText(), QStringLiteral("alpha\nbeta"));
+
+  // Long unwrapped line activates horizontal scrollbar; gutter height must stay aligned to viewport height.
+  editor.setPlainText(QString(160, u'W'));
+  QCoreApplication::processEvents();
+  QTRY_VERIFY(editor.horizontalScrollBar()->maximum() > 0);
+  auto* gutter = editor.findChild<QWidget*>(QStringLiteral("codeLineNumbers"), Qt::FindDirectChildrenOnly);
+  QVERIFY2(gutter != nullptr && gutter->isVisible(), "Could not locate CodeEditor line-number gutter");
+  QCOMPARE(gutter->y(), editor.viewport()->y());
+  QCOMPARE(gutter->height(), editor.viewport()->height());
+
+  // Changing editor font synchronizes document default font.
+  QFont customFont = editor.font();
+  customFont.setPixelSize(16);
+  editor.setFont(customFont);
+  QCOMPARE(editor.document()->defaultFont().pixelSize(), 16);
 }
 
 }  // namespace

@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringView>
+#include <QTranslator>
 #include <functional>
 #include <optional>
 #include <span>
@@ -17,6 +18,10 @@
 #include "application/settings/UiPreferences.h"
 
 namespace uwf::ui {
+
+namespace detail {
+struct I18nHolder;
+}
 
 class LanguageEvents final : public QObject {
   Q_OBJECT
@@ -26,6 +31,7 @@ class LanguageEvents final : public QObject {
 
 class I18n {
   Q_DECLARE_TR_FUNCTIONS(uwf)
+  friend struct detail::I18nHolder;
 
  public:
   using Lang = app::LanguageId;
@@ -46,7 +52,8 @@ class I18n {
     return target;
   }
   [[nodiscard]] static QString applicationTitle();
-  [[nodiscard]] Lang lang() const { return m_lang; }
+  [[nodiscard]] Lang lang() const;
+  [[nodiscard]] std::optional<Lang> configuredOverride() const { return m_override; }
   void setLang(Lang l);
   void requestLang(Lang l);
   // Applies the startup override or system preference without persisting toolbar selections.
@@ -55,8 +62,14 @@ class I18n {
   static Lang detectSystemLang();
 
  private:
-  I18n();
-  Lang m_lang;
+  I18n() = default;
+  void ensureApplied();
+  Lang applyLang(Lang requested);
+  QTranslator m_translator;
+  QTranslator m_qtBaseTranslator;
+  LanguageEvents m_events;
+  std::optional<Lang> m_lang;
+  std::optional<Lang> m_override;
 };
 
 }  // namespace uwf::ui

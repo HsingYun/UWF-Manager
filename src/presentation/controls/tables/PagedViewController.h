@@ -14,6 +14,8 @@ class PageProxyModel;
 }
 namespace uwf::ui {
 class PagedWindowLayout;
+// The concrete view owns its controller as a member so event filtering ends
+// before Qt starts destroying the item view and its scroll area.
 class PagedViewController final : public QObject {
   Q_OBJECT
  public:
@@ -31,12 +33,17 @@ class PagedViewController final : public QObject {
   void syncPage();
   void syncOverlay();
   void showOverlay();
+  void raiseOverlay();
+  [[nodiscard]] QRect overlayGeometry() const;
   void useItemScrolling();
   void beginDrag();
-  QAbstractItemView* m_view;
+  QPointer<QAbstractItemView> m_view;
+  QPointer<QWidget> m_viewport;
+  QPointer<QScrollBar> m_horizontalBar;
   QPointer<PagedWindowLayout> m_windowLayout;
   QPointer<presentation::PageProxyModel> m_pages;
-  QScrollBar* m_overlay;
+  QPointer<QScrollBar> m_overlay;
+  QMetaObject::Connection m_overlayValueConnection;
   QTimer m_idle;
   int m_rowHeight;
   bool m_changingMode = false;

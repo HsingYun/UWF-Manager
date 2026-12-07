@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
+#include <QDateTime>
+#include <QLocale>
+#include <QScopeGuard>
 #include <QTest>
+#include <QThread>
+#include <QThreadPool>
+#include <QTimer>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <stop_token>
 
 #include "application/diagnostics/DiagnosticReportService.h"
 #include "presentation/viewmodels/diagnostics/SystemInformationViewModel.h"
+#include "support/app/WorkerGate.h"
 
 namespace {
 class MemorySystemInformationSource final : public uwf::app::SystemInformationSource {
@@ -24,10 +36,12 @@ class MemorySystemInformationSource final : public uwf::app::SystemInformationSo
     ++versionReads;
     return version;
   }
-  const uwf::app::SystemHardwareInfo& hardware() const override {
-    ++hardwareReads;
-    if (hardwareFailure) std::rethrow_exception(hardwareFailure);
-    return hardwareInfo;
+  uwf::app::SystemHardwareInfo hardware(std::stop_token = {}) const override {
+    const auto info = hardwareInfo;
+    const auto error = hardwareFailure;
+    if (++hardwareReads == 1 && firstHardwareReadGate) firstHardwareReadGate->wait();
+    if (error) std::rethrow_exception(error);
+    return info;
   }
   uwf::app::SystemDiagnosticFacts diagnostics() const override {
     ++diagnosticReads;
@@ -37,10 +51,19 @@ class MemorySystemInformationSource final : public uwf::app::SystemInformationSo
   uwf::app::SystemHardwareInfo hardwareInfo;
   uwf::app::SystemDiagnosticFacts facts;
   std::exception_ptr hardwareFailure;
+  std::shared_ptr<uwf::test::WorkerGate> firstHardwareReadGate;
   mutable int versionReads = 0;
   mutable int hardwareReads = 0;
   mutable int diagnosticReads = 0;
 };
+uwf::presentation::DiagnosticReportViewModel collectDocument(uwf::presentation::SystemInformationViewModel& model, uwf::app::DiagnosticReportContext context) {
+  std::optional<uwf::presentation::DiagnosticReportViewModel> document;
+  QObject receiver;
+  QObject::connect(&model, &uwf::presentation::SystemInformationViewModel::diagnosticDocumentReady, &receiver, [&](const auto& result) { document = result; });
+  model.loadDiagnosticDocument(std::move(context));
+  if (!QTest::qWaitFor([&] { return document.has_value(); })) throw std::runtime_error("No diagnostic report received");
+  return std::move(*document);
+}
 class SystemInformationViewModelTests final : public QObject {
   Q_OBJECT
  private slots:
@@ -68,11 +91,19 @@ class SystemInformationViewModelTests final : public QObject {
     source.hardwareInfo.totalMemoryBytes = bytes;
     source.hardwareInfo.graphicsAdapter.name = gpu.toStdString();
     uwf::presentation::SystemInformationViewModel model(sourceOwner);
-    QCOMPARE(model.summaryParts(), expected);
+    model.loadSummary();
+    QTRY_COMPARE(model.summaryParts(), expected);
     source.version.productName.clear();
-    QCOMPARE(model.summaryParts().constFirst(), QStringLiteral("Windows"));
+    model.loadSummary();
+    QTRY_COMPARE(model.summaryParts().constFirst(), QStringLiteral("Windows"));
   }
-  void readsOnlyTheRequestedInjectedFacts() {
+  void hardwareReadsKeepTheEventLoopResponsive_data() {
+    QTest::addColumn<bool>("report");
+    QTest::newRow("startup-summary") << false;
+    QTest::newRow("system-information") << true;
+  }
+  void hardwareReadsKeepTheEventLoopResponsive() {
+    QFETCH(bool, report);
     const auto sourceOwner = std::make_shared<MemorySystemInformationSource>();
     auto& source = *sourceOwner;
     uwf::presentation::SystemInformationViewModel model(sourceOwner);
@@ -81,11 +112,65 @@ class SystemInformationViewModelTests final : public QObject {
     QCOMPARE(source.diagnosticReads, 0);
     QCOMPARE(model.totalRamMb(), uint32_t{8192});
     QCOMPARE(model.systemDriveLetter(), QStringLiteral("X:"));
-    QCOMPARE(model.hardware().cpuModel, std::string("Injected CPU"));
-    QCOMPARE(model.windowsVersion().productName, std::string("Test Windows"));
+    source.firstHardwareReadGate = std::make_shared<uwf::test::WorkerGate>();
+    const auto emitter = std::make_shared<std::atomic<QThread*>>(nullptr);
+    const auto recordEmitter = [emitter] { emitter->store(QThread::currentThread()); };
+    if (report) {
+      connect(&model, &uwf::presentation::SystemInformationViewModel::diagnosticDocumentReady, &model, recordEmitter, Qt::DirectConnection);
+      model.loadDiagnosticDocument({});
+    } else {
+      connect(&model, &uwf::presentation::SystemInformationViewModel::summaryChanged, &model, recordEmitter, Qt::DirectConnection);
+      model.loadSummary();
+    }
+    QTRY_COMPARE(source.firstHardwareReadGate->started.load(), 1);
+    bool eventDelivered = false;
+    QTimer::singleShot(0, &model, [&] { eventDelivered = true; });
+    QTRY_VERIFY(eventDelivered);
+    QCOMPARE(source.firstHardwareReadGate->finished.load(), 0);
+    QVERIFY(!emitter->load());
+    QVERIFY(model.summaryParts().isEmpty());
+    source.firstHardwareReadGate->release();
+    QTRY_VERIFY(emitter->load());
+    QCOMPARE(emitter->load(), QThread::currentThread());
+    if (!report) QCOMPARE(model.summaryParts(), QStringList{QStringLiteral("Test Windows")});
     QCOMPARE(source.hardwareReads, 1);
-    QCOMPARE(source.versionReads, 1);
-    QCOMPARE(source.diagnosticReads, 0);
+    QCOMPARE(source.versionReads, report ? 0 : 1);
+    QCOMPARE(source.diagnosticReads, report ? 1 : 0);
+  }
+  void newerDiagnosticHardwareUpdatesTheSummary_data() {
+    QTest::addColumn<bool>("startupPending");
+    QTest::newRow("startup-published") << false;
+    QTest::newRow("startup-still-reading") << true;
+  }
+  void newerDiagnosticHardwareUpdatesTheSummary() {
+    QFETCH(bool, startupPending);
+    auto* pool = QThreadPool::globalInstance();
+    const auto previousMaximum = pool->maxThreadCount();
+    pool->setMaxThreadCount(std::max(2, previousMaximum));
+    const auto restorePool = qScopeGuard([pool, previousMaximum] { pool->setMaxThreadCount(previousMaximum); });
+    const auto source = std::make_shared<MemorySystemInformationSource>();
+    source->facts.windows = source->version;
+    source->firstHardwareReadGate = std::make_shared<uwf::test::WorkerGate>();
+    uwf::presentation::SystemInformationViewModel model(source);
+    model.loadSummary();
+    QTRY_COMPARE(source->firstHardwareReadGate->started.load(), 1);
+    if (!startupPending) {
+      source->firstHardwareReadGate->release();
+      QTRY_COMPARE(model.summaryParts(), QStringList{QStringLiteral("Test Windows")});
+    }
+    source->hardwareInfo.graphicsAdapter.name = "NVIDIA GeForce RTX 5090";
+    const auto document = collectDocument(model, {});
+    QVERIFY(document.report().contains(QStringLiteral("gpu.name = NVIDIA GeForce RTX 5090")));
+    const QStringList expected{QStringLiteral("Test Windows"), QStringLiteral("RTX 5090")};
+    QCOMPARE(model.summaryParts(), expected);
+    source->firstHardwareReadGate->release();
+    QTRY_VERIFY(pool->waitForDone(0));
+    QCoreApplication::processEvents();
+    QCOMPARE(model.summaryParts(), expected);
+    QCOMPARE(source->hardwareReads, 2);
+    source->hardwareFailure = std::make_exception_ptr(std::runtime_error("hardware unavailable"));
+    QVERIFY(collectDocument(model, {}).partial());
+    QCOMPARE(model.summaryParts(), expected);
   }
   void diagnosticReportUsesInjectedSystemAndApplicationFacts() {
     const auto sourceOwner = std::make_shared<MemorySystemInformationSource>();
@@ -104,7 +189,7 @@ class SystemInformationViewModelTests final : public QObject {
     uwf::presentation::SystemInformationViewModel model(sourceOwner);
     uwf::app::DiagnosticReportContext context;
     context.compatibilityMode = true;
-    const QString report = model.diagnosticReport(context);
+    const QString report = collectDocument(model, context).report();
     QVERIFY(report.contains(QStringLiteral("windows.product = Test Windows")));
     QVERIFY(report.contains(QStringLiteral("process.id = 123")));
     QVERIFY(report.contains(QStringLiteral("system.architecture = test-architecture")));
@@ -120,6 +205,45 @@ class SystemInformationViewModelTests final : public QObject {
     QCOMPARE(source.diagnosticReads, 1);
     QCOMPARE(source.hardwareReads, 1);
   }
+  void unobservedMemoryAndEnhancedModeFactsRenderAsUnknown() {
+    const auto sourceOwner = std::make_shared<MemorySystemInformationSource>();
+    sourceOwner->facts.windows = sourceOwner->version;
+    sourceOwner->hardwareInfo.totalMemoryBytes = 16ULL << 30;
+    sourceOwner->hardwareInfo.memoryModules.reset();
+    sourceOwner->hardwareInfo.totalMemorySlots.reset();
+    uwf::presentation::SystemInformationViewModel model(sourceOwner);
+    uwf::app::EnhancedModeStatus enhanced;
+    enhanced.statusReadError = QStringLiteral("SCM unavailable");
+    const auto context = uwf::app::DiagnosticReportService::capture({.enhancedMode = &enhanced});
+    const auto document = collectDocument(model, context);
+    const QString report = document.report();
+    QVERIFY(report.contains(QStringLiteral("capability = unknown")));
+    QVERIFY(report.contains(QStringLiteral("memory.total_bytes = 17179869184")));
+    QVERIFY(report.contains(QStringLiteral("memory.slots.total = unknown")));
+    QVERIFY(report.contains(QStringLiteral("memory.modules.count = unknown")));
+    QVERIFY(report.contains(QStringLiteral("state = unknown")));
+    QVERIFY(report.contains(QStringLiteral("service.exists = unknown")));
+    QVERIFY(report.contains(QStringLiteral("service.running = unknown")));
+    QVERIFY(report.contains(QStringLiteral("service.contract_satisfied = unknown")));
+    QVERIFY(report.contains(QStringLiteral("status.read_error = SCM unavailable")));
+    QCOMPARE(document.sections()[3].fields[0].value, QStringLiteral("Unavailable"));
+
+    // A transient SCM read failure after a confirmed healthy observation keeps
+    // the observed state consistent with service.contract_satisfied while
+    // recording status.read_error separately.
+    auto observed = enhanced;
+    auto& svc = observed.service.emplace();
+    observed.state = uwf::app::EnhancedModeState::Enabled;
+    svc.exists = svc.config.ownProcess = svc.config.automaticStart = svc.config.localSystemAccount = true;
+    svc.runtime.running = svc.config.executableMatches = svc.config.preshutdownTimeoutConfigured = svc.config.requiredPrivilegesConfigured =
+        svc.runtime.preshutdownAccepted = true;
+    const auto observedContext = uwf::app::DiagnosticReportService::capture({.capability = uwf::app::UwfCapability::Available, .enhancedMode = &observed});
+    const QString observedReport = collectDocument(model, observedContext).report();
+    QVERIFY(observedReport.contains(QStringLiteral("state = enabled")));
+    QVERIFY(observedReport.contains(QStringLiteral("service.contract_satisfied = yes")));
+    QVERIFY(observedReport.contains(QStringLiteral("status.read_error = SCM unavailable")));
+    QVERIFY(!observedReport.contains(QStringLiteral("state = repair-required")));
+  }
   void hardwareFailurePreservesOtherDiagnosticFacts_data() {
     QTest::addColumn<bool>("standardException");
     QTest::newRow("standard-exception") << true;
@@ -131,7 +255,7 @@ class SystemInformationViewModelTests final : public QObject {
     source->facts.windows = source->version;
     source->hardwareFailure = standardException ? std::make_exception_ptr(std::runtime_error("hardware source unavailable")) : std::make_exception_ptr(0);
     uwf::presentation::SystemInformationViewModel model(source);
-    const auto document = model.diagnosticDocument({});
+    const auto document = collectDocument(model, {});
     QVERIFY(document.partial());
     const auto expected =
         standardException ? QStringLiteral("hardware source unavailable") : QStringLiteral("Unexpected error while reading hardware information");
@@ -142,6 +266,10 @@ class SystemInformationViewModelTests final : public QObject {
     QVERIFY(!document.report().contains(QStringLiteral("cpu.model =")));
     QCOMPARE(source->hardwareReads, 1);
     QCOMPARE(source->diagnosticReads, 1);
+    source->hardwareFailure = {};
+    const auto refreshed = collectDocument(model, {});
+    QVERIFY(!refreshed.partial());
+    QVERIFY(refreshed.report().contains(QStringLiteral("cpu.model = Injected CPU")));
   }
   void capturedProtectionUsesPhysicalAddressesAndKeepsUnletteredIdentities_data() {
     QTest::addColumn<bool>("reusedLetterProtected");
@@ -159,15 +287,16 @@ class SystemInformationViewModelTests final : public QObject {
     snapshot.current.volumes = {{.volumeName = first, .driveLetter = "D:", .isProtected = true, .physicalDriveLetter = "E:"},
                                 {.volumeName = second, .driveLetter = "D:", .isProtected = reusedLetterProtected, .physicalDriveLetter = "D:"},
                                 {.volumeName = unlettered, .driveLetter = "F:", .isProtected = true, .physicalDriveLetter = std::string{}}};
-    const auto context = uwf::app::DiagnosticReportService::capture(uwf::app::UwfCapability::Available, &snapshot, nullptr, false);
+    const auto context = uwf::app::DiagnosticReportService::capture({.capability = uwf::app::UwfCapability::Available, .snapshot = &snapshot});
     QStringList expected{QStringLiteral("E:")};
     if (reusedLetterProtected) expected.append(QStringLiteral("D:"));
     expected.append(QString::fromStdString(unlettered));
-    QCOMPARE(context.uwf.protectedVolumes, expected);
+    QVERIFY(context.uwf.snapshot.has_value());
+    QCOMPARE(context.uwf.snapshot->protectedVolumes, expected);
     const auto source = std::make_shared<MemorySystemInformationSource>();
     source->facts.windows = source->version;
     uwf::presentation::SystemInformationViewModel model(source);
-    const auto document = model.diagnosticDocument(context);
+    const auto document = collectDocument(model, context);
     QCOMPARE(document.sections()[2].fields[2].value, expected.join(QStringLiteral(" · ")));
   }
   void overviewUsesTypedFactsAndKeepsTheFullReport() {
@@ -177,22 +306,26 @@ class SystemInformationViewModelTests final : public QObject {
     source.facts.windows = source.version;
     source.facts.architecture = QStringLiteral("x64");
     uwf::app::DiagnosticReportContext context;
-    context.uwf.snapshotPresent = context.uwf.uwfAvailable = context.uwf.elevated = true;
-    context.uwf.current.filterEnabled = true;
-    context.uwf.current.overlayType = QStringLiteral("ram");
-    context.uwf.overlayConsumptionMb = 1024;
-    context.uwf.overlayAvailableMb = 3072;
-    context.uwf.protectedVolumes = {QStringLiteral("X:")};
-    context.enhancedMode.present = context.enhancedMode.serviceExists = context.enhancedMode.running = true;
-    context.enhancedMode.localSystemAccount = true;
-    context.enhancedMode.agentState = QStringLiteral("connected");
+    auto& uwfSnap = context.uwf.snapshot.emplace();
+    uwfSnap.uwfAvailable = uwfSnap.elevated = true;
+    uwfSnap.current.filterEnabled = true;
+    uwfSnap.current.overlayType = QStringLiteral("ram");
+    uwfSnap.overlayUsage.consumptionMb = 1024;
+    uwfSnap.overlayUsage.availableMb = 3072;
+    uwfSnap.protectedVolumes = {QStringLiteral("X:")};
+    uwf::app::EnhancedModeStatus enhanced;
+    auto& enhancedSvc = enhanced.service.emplace();
+    enhancedSvc.exists = enhancedSvc.runtime.running = true;
+    enhancedSvc.config.localSystemAccount = true;
+    enhanced.agentState = uwf::app::EnhancedModeAgentState::Connected;
+    context.enhancedMode = enhanced;
     uwf::presentation::SystemInformationViewModel model(sourceOwner);
-    const auto document = model.diagnosticDocument(context);
+    const auto document = collectDocument(model, context);
     QVERIFY(!document.partial());
     QCOMPARE(document.sections().size(), 4);
     QCOMPARE(document.sections()[0].fields[0].value, QStringLiteral("<b>Literal system & name</b>"));
     QCOMPARE(document.sections()[0].fields[2].value, QStringLiteral("8 GB"));
-    QCOMPARE(document.sections()[2].fields[1].value, QStringLiteral("1,024 / 4,096 MB"));
+    QCOMPARE(document.sections()[2].fields[1].value, QStringLiteral("%L1 / %L2 MB").arg(1024).arg(4096));
     QCOMPARE(document.sections()[2].fields[2].value, QStringLiteral("X:"));
     QCOMPARE(document.sections()[3].fields[1].value, QStringLiteral("LocalSystem"));
     QVERIFY(document.report().contains(QStringLiteral("current.filter.enabled = yes")));
@@ -200,7 +333,7 @@ class SystemInformationViewModelTests final : public QObject {
     QCOMPARE(source.diagnosticReads, 1);
     source.facts.windows.reset();
     source.facts.windowsError = QStringLiteral("diagnostic source failure");
-    const auto partial = model.diagnosticDocument({});
+    const auto partial = collectDocument(model, {});
     QVERIFY(partial.partial());
     QCOMPARE(partial.sections()[0].fields[0].value, QStringLiteral("Unavailable"));
     QVERIFY(partial.report().contains(source.facts.windowsError));
@@ -210,10 +343,132 @@ class SystemInformationViewModelTests final : public QObject {
     auto& source = *sourceOwner;
     source.facts.windowsError = QStringLiteral("version access denied");
     uwf::presentation::SystemInformationViewModel model(sourceOwner);
-    const QString report = model.diagnosticReport({});
+    const QString report = collectDocument(model, {}).report();
     QVERIFY(report.contains(QStringLiteral("windows.error = version access denied")));
     QVERIFY(!report.contains(QStringLiteral("windows.product =")));
     QVERIFY(report.contains(QStringLiteral("snapshot.available = no")));
+  }
+  void staleOverlayUsageIsReportedAsLastObservedWithTimestampAndError() {
+    const auto sourceOwner = std::make_shared<MemorySystemInformationSource>();
+    sourceOwner->facts.windows = sourceOwner->version;
+    uwf::core::UwfSnapshot snapshot;
+    snapshot.uwfAvailable = true;
+    snapshot.elevated = true;
+    snapshot.current.filter.enabled = true;
+    snapshot.current.overlay.type = uwf::core::OverlayType::RAM;
+    snapshot.runtime = {.availableSpaceMb = 900, .currentConsumptionMb = 100};
+    uwf::app::OverlayUsageState live = uwf::app::OverlayUsageEnabled{{.availableSpaceMb = 580, .currentConsumptionMb = 420}, snapshot.current.overlay};
+    uwf::app::observeOverlayUsageSuccess(live, std::chrono::system_clock::time_point{std::chrono::milliseconds{1700000000000LL}});
+    uwf::app::observeOverlayUsageFailure(live, "WMI overlay query timed out");
+
+    const auto context =
+        uwf::app::DiagnosticReportService::capture({.capability = uwf::app::UwfCapability::Available, .snapshot = &snapshot, .liveUsage = &live});
+    QVERIFY(context.uwf.snapshot.has_value());
+    QVERIFY(context.uwf.snapshot->overlayUsage.stale);
+    QCOMPARE(context.uwf.snapshot->overlayUsage.consumptionMb, std::uint32_t{420});
+    QCOMPARE(context.uwf.snapshot->overlayUsage.availableMb, std::uint32_t{580});
+    QVERIFY(!context.uwf.snapshot->overlayUsage.lastSuccessUtc.isEmpty());
+    QCOMPARE(context.uwf.snapshot->overlayUsage.error, QStringLiteral("WMI overlay query timed out"));
+
+    uwf::presentation::SystemInformationViewModel model(sourceOwner);
+    const auto document = collectDocument(model, context);
+    QCOMPARE(document.sections()[2].fields[1].label, QStringLiteral("Last observed usage"));
+    QVERIFY(document.sections()[2].fields[1].value.startsWith(QStringLiteral("~ ")));
+    const QString expectedLocal =
+        QLocale::c().toString(QDateTime::fromMSecsSinceEpoch(1700000000000LL).toLocalTime(), QStringLiteral("yyyy/MM/dd HH:mm"));
+    QVERIFY2(document.sections()[2].fields[1].value.contains(expectedLocal), qPrintable(document.sections()[2].fields[1].value));
+    QVERIFY2(!document.sections()[2].fields[1].value.contains(u'T'), qPrintable(document.sections()[2].fields[1].value));
+    QCOMPARE(document.sections()[2].fields.size(), 4);
+    QCOMPARE(document.sections()[2].fields[3].label, QStringLiteral("Usage refresh error"));
+    QCOMPARE(document.sections()[2].fields[3].value, QStringLiteral("WMI overlay query timed out"));
+    QVERIFY(document.report().contains(QStringLiteral("runtime.overlay_usage_stale = yes")));
+    QVERIFY(document.report().contains(QStringLiteral("runtime.overlay_usage_last_success_utc = 2023-11-14T22:13:20.000Z")));
+    QVERIFY(document.report().contains(QStringLiteral("runtime.overlay_usage_error = WMI overlay query timed out")));
+  }
+  void overviewUsesCapabilityFallbackAgentStateAndInitialOverlayUsageError() {
+    const auto sourceOwner = std::make_shared<MemorySystemInformationSource>();
+    sourceOwner->facts.windows = sourceOwner->version;
+    uwf::presentation::SystemInformationViewModel model(sourceOwner);
+
+    // 1. Confirmed UWF capability without a complete snapshot and Unobserved UI agent.
+    {
+      uwf::app::EnhancedModeStatus enhanced;
+      enhanced.agentState = uwf::app::EnhancedModeAgentState::Unobserved;
+      const auto context = uwf::app::DiagnosticReportService::capture({.capability = uwf::app::UwfCapability::Available, .enhancedMode = &enhanced});
+      const auto document = collectDocument(model, context);
+      QCOMPARE(document.sections()[1].fields[1].value, QStringLiteral("Available"));
+      QCOMPARE(document.sections()[3].fields[2].value, QStringLiteral("Unknown"));
+    }
+    // 2. Unavailable UWF capability and Disconnected UI agent.
+    {
+      uwf::app::EnhancedModeStatus enhanced;
+      enhanced.agentState = uwf::app::EnhancedModeAgentState::Disconnected;
+      const auto context = uwf::app::DiagnosticReportService::capture({.capability = uwf::app::UwfCapability::Unavailable, .enhancedMode = &enhanced});
+      const auto document = collectDocument(model, context);
+      QCOMPARE(document.sections()[1].fields[1].value, QStringLiteral("Unavailable"));
+      QCOMPARE(document.sections()[3].fields[2].value, QStringLiteral("Not connected"));
+    }
+    // 3. Initial overlay usage failure surfaces Unavailable + Usage refresh error, never 0 / 0 MB.
+    {
+      uwf::core::UwfSnapshot snapshot;
+      snapshot.uwfAvailable = true;
+      snapshot.elevated = true;
+      snapshot.current.filter.enabled = true;
+      snapshot.current.overlay.type = uwf::core::OverlayType::RAM;
+      uwf::app::OverlayUsageState live{uwf::app::OverlayUsageUnavailable{}};
+      uwf::app::observeOverlayUsageFailure(live, "initial usage read failed");
+      const auto context =
+        uwf::app::DiagnosticReportService::capture({.capability = uwf::app::UwfCapability::Available, .snapshot = &snapshot, .liveUsage = &live});
+      const auto document = collectDocument(model, context);
+      QCOMPARE(document.sections()[2].fields[1].label, QStringLiteral("Current usage"));
+      QCOMPARE(document.sections()[2].fields[1].value, QStringLiteral("Unavailable"));
+      QCOMPARE(document.sections()[2].fields.size(), 4);
+      QCOMPARE(document.sections()[2].fields[3].label, QStringLiteral("Usage refresh error"));
+      QCOMPARE(document.sections()[2].fields[3].value, QStringLiteral("initial usage read failed"));
+    }
+    // 4. Disabled filter reports Filter is disabled.
+    {
+      uwf::core::UwfSnapshot snapshot;
+      snapshot.uwfAvailable = true;
+      snapshot.elevated = true;
+      snapshot.current.filter.enabled = false;
+      uwf::app::OverlayUsageState live{uwf::app::OverlayUsageDisabled{}};
+      const auto context =
+        uwf::app::DiagnosticReportService::capture({.capability = uwf::app::UwfCapability::Available, .snapshot = &snapshot, .liveUsage = &live});
+      const auto document = collectDocument(model, context);
+      QCOMPARE(document.sections()[2].fields[1].value, QStringLiteral("Filter is disabled"));
+    }
+  }
+  void reportIncludesRefreshFailureNextVolumesRuntimeThresholdsAndVisibleMemory() {
+    const auto sourceOwner = std::make_shared<MemorySystemInformationSource>();
+    sourceOwner->facts.windows = sourceOwner->version;
+    sourceOwner->hardwareInfo.totalMemoryBytes = 32ULL << 30;
+    sourceOwner->hardwareInfo.visibleMemoryBytes = 31ULL << 30;
+    uwf::presentation::SystemInformationViewModel model(sourceOwner);
+
+    uwf::core::UwfSnapshot snap;
+    snap.uwfAvailable = true;
+    snap.elevated = true;
+    snap.current.filter.enabled = true;
+    snap.current.overlay = {uwf::core::OverlayType::RAM, 2048, 512, 1024};
+    snap.next.filter.enabled = true;
+    snap.next.overlay = snap.current.overlay;
+    snap.next.volumes = {{"Volume{1}", "C:", true, uwf::core::VolumeBinding::DriveLetter, std::string{"C:"}},
+                         {"Volume{2}", "D:", true, uwf::core::VolumeBinding::DriveLetter, std::string{"D:"}}};
+    const auto context = uwf::app::DiagnosticReportService::capture(
+        {.capability = uwf::app::UwfCapability::Available, .snapshot = &snap, .refreshFailure = QStringLiteral("WMI timeout during refresh")});
+    const auto document = collectDocument(model, context);
+    const QString report = document.report();
+    QVERIFY(report.contains(QStringLiteral("memory.visible_bytes = 33285996544")));
+    QVERIFY(report.contains(QStringLiteral("runtime.overlay_warning_mb = 512")));
+    QVERIFY(report.contains(QStringLiteral("runtime.overlay_critical_mb = 1024")));
+    QVERIFY(report.contains(QStringLiteral("next.protected_volumes = C:, D:")));
+    QVERIFY(report.contains(QStringLiteral("refresh.failure = WMI timeout during refresh")));
+    bool sawRefreshFailureField = false;
+    for (const auto& field : document.sections()[2].fields) {
+      if (field.label == QStringLiteral("Last refresh error") && field.value == QStringLiteral("WMI timeout during refresh")) sawRefreshFailureField = true;
+    }
+    QVERIFY(sawRefreshFailureField);
   }
 };
 }  // namespace

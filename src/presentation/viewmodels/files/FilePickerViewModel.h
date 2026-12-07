@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QAbstractTableModel>
+#include <QSet>
 #include <QStringList>
 #include <cstdint>
 #include <memory>
@@ -38,6 +39,8 @@ class FilePickerViewModel final : public QAbstractTableModel {
   void setQuery(const QString& query);
   void setFilters(const QString& filters);
   void setAllowedRoots(const QStringList& roots);
+  void setAllowVolumeRoot(bool allow);
+  [[nodiscard]] bool allowVolumeRoot() const { return m_allowVolumeRoot; }
   [[nodiscard]] bool isPathAllowed(const QString& path) const;
   void setFilterIndex(int index);
   void setFilename(const QString& name);
@@ -56,7 +59,7 @@ class FilePickerViewModel final : public QAbstractTableModel {
   [[nodiscard]] const QVector<app::FileBrowserEntry>& selectedItems() const { return m_resultItems; }
   [[nodiscard]] const QStringList& selectedEntries() const { return m_selected; }
   [[nodiscard]] const QVector<app::FileBrowserPlace>& places() const { return m_places; }
-  [[nodiscard]] QAbstractItemModel* placesModel() const { return m_placesModel.get(); }
+  [[nodiscard]] QAbstractItemModel* placesModel() const;
   [[nodiscard]] ContentLoadState loadState() const { return m_state; }
   [[nodiscard]] bool progressVisible() const { return m_loading.progressVisible() || m_filtering.progressVisible(); }
   [[nodiscard]] bool busy() const { return m_loading.isActive() || m_filtering.isActive() || m_filterPublishing || m_refilterPending || m_readPublishing; }
@@ -76,11 +79,15 @@ class FilePickerViewModel final : public QAbstractTableModel {
   void acceptanceFinished(uwf::presentation::FilePickerViewModel::Acceptance acceptance);
 
  private:
-  void load(bool initial = false);
+  class PlacesModel;
+  enum class LoadKind { Initial, Navigate, Refresh };
+  void load(LoadKind kind = LoadKind::Navigate, QString selectAfterLoad = {});
   void updatePlaces();
   void writeEntry(const QString& target, const QString& source = {});
-  void refilter();
+  bool refilter();
   void finishFilterPublication();
+  void clearSelection();
+  void setSelection(QStringList selected, QStringList names);
   bool fail(const QString& message);
   [[nodiscard]] QString resolve(const QString& path) const;
   Mode m_mode;
@@ -99,7 +106,7 @@ class FilePickerViewModel final : public QAbstractTableModel {
   bool m_filterPublishing = false;
   bool m_refilterPending = false;
   bool m_readPublishing = false;
-  std::unique_ptr<QAbstractItemModel> m_placesModel;
+  std::unique_ptr<PlacesModel> m_placesModel;
   QString m_path;
   QString m_query;
   // A selected existing save target retains its full object path in m_selected;
@@ -109,6 +116,7 @@ class FilePickerViewModel final : public QAbstractTableModel {
   QString m_selectAfterLoad;
   QStringList m_filters;
   QStringList m_allowedRoots;
+  bool m_allowVolumeRoot = true;
   QStringList m_patterns;
   int m_filter = 0;
   int m_sortColumn = 0;
@@ -116,6 +124,7 @@ class FilePickerViewModel final : public QAbstractTableModel {
   QStringList m_history;
   qsizetype m_historyIndex = -1;
   QStringList m_selected;
+  QSet<QString> m_selectedSet;
   QStringList m_selectedNames;
   std::uint64_t m_selectionGeneration = 0;
   QStringList m_result;

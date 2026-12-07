@@ -26,6 +26,7 @@
 #include "presentation/controls/tables/PathEntryListView.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/models/ItemRoles.h"
 #include "support/visual/VisualGeometry.h"
 #include "support/visual/WidgetCapture.h"
@@ -156,15 +157,15 @@ inline QString probeInlineIconText(QWidget& root, const QImage& frame, const QSt
     const auto iconInk = rtl ? runs.back() : runs.front();
     QRectF textInk;
     for (qsizetype index = rtl ? 0 : 1; index < runs.size() - (rtl ? 1 : 0); ++index) textInk = textInk.united(runs.at(index));
-    const bool stable = button->property("designTextVerticalReference").value<ui::TextVerticalReference>() == ui::TextVerticalReference::FontMetrics;
+    const bool stable = ui::textVerticalReference(button) == ui::TextVerticalReference::FontMetrics;
     qreal referenceCenter = textInk.center().y();
     if (stable) {
       auto font = button->font();
-      font.setWeight(button->property("designRole").toString() == QLatin1String("link") ? QFont::Normal : QFont::Medium);
+      font.setWeight(ui::buttonRole(button) == ui::ButtonRole::Link ? QFont::Normal : QFont::Medium);
       if (qobject_cast<QToolButton*>(button)) font.setPixelSize(ui::design::smallFontSize);
       const QFontMetricsF metrics(font);
       const qreal halfStrut = (metrics.ascent() - metrics.descent()) / 2.0;
-      const qreal center = button->mapTo(&root, QPoint()).y() + button->height() / 2.0 + button->property("designVerticalAlignmentOffset").toReal();
+      const qreal center = button->mapTo(&root, QPoint()).y() + button->height() / 2.0 + ui::verticalAlignmentOffset(button);
       referenceCenter = qRound((center + halfStrut) * scale) / scale - metrics.capHeight() / 2.0;
     }
     const qreal difference = qAbs(qRound((iconInk.center().y() - referenceCenter) * scale * 2)) / 2.0;

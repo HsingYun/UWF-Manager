@@ -27,16 +27,23 @@ class CodeEditor final : public QTextEdit {
   void placeholderTextChanged(const QString& text);
 
  protected:
+  bool eventFilter(QObject* object, QEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   void insertFromMimeData(const QMimeData* source) override;
   void changeEvent(QEvent* event) override;
   void paintEvent(QPaintEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
 
  private:
+  [[nodiscard]] int gutterWidth() const;
   void updateGutter();
+  void syncGutterGeometry();
   void resetLineFormat();
-  void normalizeLineFormats(int position, int added);
+  void normalizePendingLineFormats();
   bool m_formatting = false;
+  bool m_hasPendingFormat = false;
+  int m_pendingFormatStart = 0;
+  int m_pendingFormatEnd = 0;
   QWidget* m_numbers;
   bool m_lineNumbersVisible = true;
   qreal m_lineHeight = 28;

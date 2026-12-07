@@ -2,6 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "application/configuration/importing/ConfigurationImporter.h"
 
+#include <algorithm>
 #include <array>
 #include <exception>
 #include <optional>
@@ -10,13 +11,16 @@
 #include <variant>
 
 #include "application/configuration/contracts/ConfigurationPlan.h"
+#include "application/configuration/editing/GlobalConfigurationEditor.h"
+#include "application/configuration/editing/OverlayPolicyEditor.h"
 #include "application/configuration/exclusions/ExclusionEditor.h"
 #include "application/configuration/exclusions/ExclusionRules.h"
-#include "application/configuration/overlay/OverlayPolicyEditor.h"
+#include "application/configuration/volumes/VolumeConfigurationEditor.h"
 #include "application/localization/ApplicationText.h"
 #include "application/localization/OverlayTypeText.h"
 #include "application/paths/PathPolicy.h"
 #include "domain/uwf/contracts/Types.h"
+#include "foundation/paths/DriveLetter.h"
 
 namespace uwf::app {
 
@@ -92,33 +96,35 @@ std::optional<OverlayPolicyField> policyField(const ImportField field) {
   }
 }
 
-ImportValues configurationValues(const GlobalConfigurationEditing* global, const OverlayPolicyEditor* policy) {
+ImportValues globalValues(const GlobalConfigurationEditor& global) {
   ImportValues result;
-  if (global) {
-    const auto overlay = global->overlayConfiguration();
-    result[static_cast<std::size_t>(ImportField::Filter)].value = global->filterEnabled();
-    result[static_cast<std::size_t>(ImportField::OverlayType)].value = overlay.type;
-    result[static_cast<std::size_t>(ImportField::MaximumSize)].value = overlay.maximumSizeMb;
-    result[static_cast<std::size_t>(ImportField::WarningThreshold)].value = overlay.warningThresholdMb;
-    result[static_cast<std::size_t>(ImportField::CriticalThreshold)].value = overlay.criticalThresholdMb;
-  }
-  if (policy) {
-    const auto edit = policy->beginEdit();
-    const auto& observedType = policy->baseline().next.overlayType;
-    const bool typeObserved = observedType.status == PolicyObservationStatus::Available && observedType.value.has_value();
-    const auto targetType = policy->targetType(edit);
-    // An uninitialized policy editor must not replace a known global value.
-    // A shared storage selection supplies its own Disk target without a getter.
-    if ((typeObserved || edit.maintenance.storageVolume) && targetType != core::OverlayType::Unknown)
-      result[static_cast<std::size_t>(ImportField::OverlayType)].value = targetType;
-    const auto& values = edit.values;
-    const auto changes = policy->pendingChanges();
-    for (const auto field : {ImportField::Passthrough, ImportField::Persistent, ImportField::ReadOnlyMedia, ImportField::Reset}) {
-      auto& state = result[static_cast<std::size_t>(field)];
-      const auto option = *policyField(field);
-      if (const auto value = OverlayPolicyEditor::value(values, option)) state.value = *value;
-      state.operationPending = OverlayPolicyEditor::value(changes, option).has_value();
-    }
+  const auto& draft = global.draft();
+  const auto& overlay = draft.overlay;
+  result[static_cast<std::size_t>(ImportField::Filter)].value = draft.filterEnabled;
+  result[static_cast<std::size_t>(ImportField::OverlayType)].value = overlay.type;
+  result[static_cast<std::size_t>(ImportField::MaximumSize)].value = overlay.maximumSizeMb;
+  result[static_cast<std::size_t>(ImportField::WarningThreshold)].value = overlay.warningThresholdMb;
+  result[static_cast<std::size_t>(ImportField::CriticalThreshold)].value = overlay.criticalThresholdMb;
+  return result;
+}
+
+ImportValues configurationValues(const GlobalConfigurationEditor& global, const OverlayPolicyEditor& policy) {
+  auto result = globalValues(global);
+  const auto edit = policy.beginEdit();
+  const auto& observedType = policy.baseline().next.overlayType;
+  const bool typeObserved = observedType.isAvailable();
+  const auto targetType = policy.targetType(edit);
+  // An uninitialized policy editor must not replace a known global value.
+  // A shared storage selection supplies its own Disk target without a getter.
+  if ((typeObserved || edit.maintenance.storageVolume) && targetType != core::OverlayType::Unknown)
+    result[static_cast<std::size_t>(ImportField::OverlayType)].value = targetType;
+  const auto& values = edit.values;
+  const auto changes = policy.pendingChanges();
+  for (const auto field : {ImportField::Passthrough, ImportField::Persistent, ImportField::ReadOnlyMedia, ImportField::Reset}) {
+    auto& state = result[static_cast<std::size_t>(field)];
+    const auto option = *policyField(field);
+    if (const auto value = OverlayPolicyEditor::value(values, option)) state.value = *value;
+    state.operationPending = OverlayPolicyEditor::value(changes, option).has_value();
   }
   return result;
 }
@@ -131,7 +137,7 @@ std::optional<ImportValue> requestedValue(const ImportField field, const UwfmgrK
   return valid ? std::optional<ImportValue>{number} : std::nullopt;
 }
 
-GlobalEditResult applyGlobalValue(GlobalConfigurationEditing& editor, const ImportField field, const ImportValue& value) {
+GlobalEditResult applyGlobalValue(GlobalConfigurationEditor& editor, const ImportField field, const ImportValue& value) {
   switch (field) {
     case ImportField::Filter:
       return editor.importFilterEnabled(std::get<bool>(value));
@@ -187,14 +193,16 @@ void describeEffect(ImportResult& report, const ImportCommandEffect& effect, con
   const auto name = fieldName(effect.field);
   const auto requested = valueText(effect.requested);
   const auto final = valueText(actual);
+  const bool operationChanged = finalState.operationPending != initial.operationPending;
   if (!latest) {
     // Report overwritten commands without presenting their requested value as pending.
-    report.status = effect.changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
+    const bool changed = effect.changed && (effect.requested != effect.before || (effect.requested == actual && operationChanged));
+    report.status = changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
     report.detail = ApplicationText::tr("Requested %1 → %2; replaced by a later command. Final draft value → %3").arg(name, requested, final);
     return;
   }
 
-  const bool changed = effect.changed && actual != effect.before && (actual != initial.value || finalState.operationPending != initial.operationPending);
+  const bool changed = effect.changed && (actual != effect.before || operationChanged) && (actual != initial.value || operationChanged);
   report.status = changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
   if (actual != effect.requested) {
     report.detail = ApplicationText::tr("Final draft %1 → %2 (requested %3)").arg(name, final, requested);
@@ -205,27 +213,22 @@ void describeEffect(ImportResult& report, const ImportCommandEffect& effect, con
     report.detail += QStringLiteral(" — ") + ApplicationText::tr("No net change for this setting");
 }
 
-std::shared_ptr<VolumeConfigurationEditing> findVolumeEditor(const VolumeConfigurationEditors& editors, const QString& target) {
+using VolumeConfigurationEditors = std::vector<std::shared_ptr<VolumeConfigurationEditor>>;
+
+std::shared_ptr<VolumeConfigurationEditor> findVolumeEditor(const VolumeConfigurationEditors& editors, const QString& target) {
   if (target.isEmpty()) return {};
   const auto identity = compat::parseVolumeId(target.toStdString());
   // A GUID selects the stored Next configuration directly. Physical lookup is
   // used only for a known volume that does not have a Next registration yet.
   if (identity) {
-    for (const auto& editor : editors) {
-      auto candidate = editor.lock();
-      if (candidate && compat::parseVolumeId(candidate->configurationVolumeId().toStdString()) == identity) return candidate;
-    }
-    for (const auto& editor : editors) {
-      auto candidate = editor.lock();
-      if (candidate && candidate->configurationVolumeId().isEmpty() && compat::parseVolumeId(candidate->volumeIdentity().toStdString()) == identity)
-        return candidate;
-    }
+    for (const auto& editor : editors)
+      if (compat::parseVolumeId(editor->configurationVolumeId().toStdString()) == identity) return editor;
+    for (const auto& editor : editors)
+      if (editor->configurationVolumeId().isEmpty() && compat::parseVolumeId(editor->volumeIdentity().toStdString()) == identity) return editor;
     return {};
   }
-  for (const auto& editor : editors) {
-    auto candidate = editor.lock();
-    if (candidate && candidate->driveLetter().compare(target, Qt::CaseInsensitive) == 0) return candidate;
-  }
+  for (const auto& editor : editors)
+    if (editor->driveLetter().compare(target, Qt::CaseInsensitive) == 0) return editor;
   return {};
 }
 
@@ -266,6 +269,10 @@ ImportResult outcomeToRow(const app::UwfmgrCommand& c, ExclusionImportOutcome o,
       r.status = ImportResult::Status::Failed;
       r.detail = ApplicationText::tr("Read-only");
       break;
+    case ExclusionImportOutcome::RejectedUnknownBaseline:
+      r.status = ImportResult::Status::Failed;
+      r.detail = ApplicationText::tr("The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.");
+      break;
   }
   return r;
 }
@@ -284,12 +291,227 @@ std::optional<QString> maintenanceCommandLabel(const UwfmgrKind kind) {
   }
 }
 
+ExclusionImportOutcome stageAllVolumes(OverlayMaintenanceEditor& maintenance, const std::vector<std::shared_ptr<VolumeConfigurationEditor>>& targets) {
+  const auto before = maintenance.draft().allVolumesProtected;
+  const bool overrides = std::ranges::any_of(targets, [](const auto& editor) {
+    const auto& draft = editor->status()->draft();
+    return draft.pendingProtection() && draft.bulkReplacesRequestedProtection(draft.bulkProtection);
+  });
+  if (!maintenance.stageAllVolumesProtection(true)) return ExclusionImportOutcome::RejectedReadOnly;
+  return before == true && !overrides ? ExclusionImportOutcome::NoOp : ExclusionImportOutcome::Applied;
+}
+
+ExclusionImportOutcome stageMaintenance(OverlayMaintenanceEditor& maintenance, const UwfmgrCommand& command) {
+  const auto before = maintenance.draft();
+  bool accepted = false;
+  switch (command.kind) {
+    case UwfmgrKind::FilterEnableHorm:
+    case UwfmgrKind::FilterDisableHorm:
+      accepted = command.args.empty() && maintenance.stageHorm(command.kind == UwfmgrKind::FilterEnableHorm);
+      break;
+    case UwfmgrKind::OverlayCommit:
+      accepted = command.args.empty() && maintenance.stageFullCommit();
+      break;
+    case UwfmgrKind::VolumeCreateSwapfile: {
+      if (command.args.size() != 1 || !maintenance.canCreateSwap()) return ExclusionImportOutcome::RejectedReadOnly;
+      const auto identity = compat::parseVolumeId(command.args.front());
+      const auto letter = drive::normalize(command.args.front());
+      std::optional<QString> target;
+      // Resolve against observed physical inventory only; saved Next
+      // drive aliases cannot select a runtime storage host.
+      if (const auto& volumes = maintenance.snapshot().storage.volumes) {
+        for (const auto& volume : *volumes) {
+          const auto candidate = compat::parseVolumeId(volume.id.toStdString());
+          if (!candidate || (identity ? candidate != identity : letter.empty() || drive::normalize(volume.driveLetter.toStdString()) != letter)) continue;
+          if (target && compat::parseVolumeId(target->toStdString()) != candidate) return ExclusionImportOutcome::RejectedMissingVolume;
+          target = volume.id;
+        }
+      }
+      if (!target) return ExclusionImportOutcome::RejectedMissingVolume;
+      accepted = maintenance.stageStorageLocation(*target);
+      break;
+    }
+    default:
+      return ExclusionImportOutcome::RejectedReadOnly;
+  }
+  if (!accepted) return ExclusionImportOutcome::RejectedReadOnly;
+  return before == maintenance.draft() ? ExclusionImportOutcome::NoOp : ExclusionImportOutcome::Applied;
+}
+
+ImportResult evaluateMaintenanceCommand(const UwfmgrCommand& command, const QString& label, const bool sessionEditingAllowed,
+                                        OverlayMaintenanceEditor& maintenance, GlobalConfigurationEditor& global) {
+  ImportResult r;
+  r.lineNo = command.sourceLineNo;
+  r.lineText = QString::fromStdString(command.rawLine).trimmed();
+  try {
+    const auto outcome = sessionEditingAllowed ? stageMaintenance(maintenance, command) : ExclusionImportOutcome::RejectedReadOnly;
+    if (outcome == ExclusionImportOutcome::Applied) global.setDiskStorageStaged(maintenance.draft().storageVolume.has_value());
+    if (outcome == ExclusionImportOutcome::RejectedMissingVolume) {
+      const auto volume = command.args.empty() ? QString{} : QString::fromStdString(command.args.front());
+      r.status = ImportResult::Status::Failed;
+      r.detail = ApplicationText::tr("Unknown volume %1 (no matching volume configuration)").arg(volume);
+    } else {
+      r = outcomeToRow(command, outcome, label);
+    }
+  } catch (const std::exception& error) {
+    r.status = ImportResult::Status::Failed;
+    r.detail = QString::fromUtf8(error.what());
+  }
+  return r;
+}
+
+ImportResult evaluateOverlayPolicyCommand(const UwfmgrCommand& command, const ImportField field, const OverlayPolicyField policyTarget, const QString& argument,
+                                          OverlayPolicyEditor& policy, const qsizetype reportIndex, QList<ImportCommandEffect>& effects) {
+  ImportResult r;
+  r.lineNo = command.sourceLineNo;
+  r.lineText = QString::fromStdString(command.rawLine).trimmed();
+  const auto& baseline = policy.baseline();
+  const bool readable = policyTarget == OverlayPolicyField::Reset ? baseline.resetMode().has_value() : baseline.next.flags.isAvailable();
+  if (!readable || command.args.size() != 1 || (argument != QStringLiteral("on") && argument != QStringLiteral("off"))) {
+    r.status = ImportResult::Status::Failed;
+    r.detail = ApplicationText::tr("The overlay configuration could not be read. Refresh before editing.");
+  } else if (!policy.editingAllowed()) {
+    r.status = ImportResult::Status::Failed;
+    r.detail = ApplicationText::tr("Read-only");
+  } else {
+    OverlayPolicyDelta delta;
+    const bool value = argument == QStringLiteral("on");
+    OverlayPolicyEditor::setValue(delta, policyTarget, value);
+    const auto edit = policy.beginEdit();
+    const auto before = OverlayPolicyEditor::value(edit.values, policyTarget);
+    const bool changed = OverlayPolicyEditor::value(edit.intent, policyTarget) != value;
+    if (!policy.importChanges(delta)) {
+      r.status = ImportResult::Status::Failed;
+      r.detail = ApplicationText::tr("The overlay configuration could not be read. Refresh before editing.");
+      return r;
+    }
+    effects.append({reportIndex, field, value, before, changed});
+    r.status = changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
+  }
+  return r;
+}
+
+ImportResult evaluateGlobalCommand(const UwfmgrCommand& command, const ImportField field, const QString& argument, GlobalConfigurationEditor& global,
+                                   OverlayPolicyEditor& policy, const qsizetype reportIndex, QList<ImportCommandEffect>& effects) {
+  ImportResult r;
+  r.lineNo = command.sourceLineNo;
+  r.lineText = QString::fromStdString(command.rawLine).trimmed();
+  const auto requested = requestedValue(field, command.kind, argument);
+  if (!requested) {
+    r.status = ImportResult::Status::Failed;
+    r.detail = ApplicationText::tr("Invalid size value: %1").arg(argument);
+    return r;
+  }
+  const auto before = globalValues(global);
+  const auto result = applyGlobalValue(global, field, *requested);
+  if (result.outcome == GlobalEditOutcome::Rejected) {
+    r.status = ImportResult::Status::Failed;
+    r.detail = result.reason;
+    return r;
+  }
+  policy.setOverlayChanges(global.pendingOverlay());
+  const bool changed = result.outcome == GlobalEditOutcome::Applied;
+  effects.append({reportIndex, field, *requested, before[static_cast<std::size_t>(field)].value, changed});
+  r.status = changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
+  return r;
+}
+
+ImportResult evaluateVolumeProtectionCommand(const UwfmgrCommand& command, const QString& argument, const VolumeConfigurationEditors& volumeEditors) {
+  ImportResult r;
+  r.lineNo = command.sourceLineNo;
+  r.lineText = QString::fromStdString(command.rawLine).trimmed();
+  auto editor = findVolumeEditor(volumeEditors, argument);
+  if (!editor) {
+    r.status = ImportResult::Status::Failed;
+    r.detail = ApplicationText::tr("Unknown volume %1 (no matching volume configuration)").arg(argument);
+    return r;
+  }
+  if (!editor->protectionEditingAllowed()) {
+    r.status = ImportResult::Status::Failed;
+    r.detail = ApplicationText::tr("Read-only");
+    return r;
+  }
+  const bool want = command.kind == app::UwfmgrKind::VolumeProtect;
+  const bool changed = editor->importProtect(want, argument);
+  const QString volumeLabel = editor->driveLetter().isEmpty() ? argument : editor->driveLetter();
+  r.status = changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
+  r.detail = changed ? ApplicationText::tr("Updated volume %1 protection draft → %2").arg(volumeLabel, valueText(ImportValue{want}))
+                     : ApplicationText::tr("Volume %1 is already in the target protection state").arg(volumeLabel);
+  return r;
+}
+
+ImportResult evaluateFileExclusionCommand(const UwfmgrCommand& command, const QString& argument, const VolumeConfigurationEditors& volumeEditors,
+                                          const std::map<std::string, ConfigurationImporter::ResolvedDrive>& resolvedDrives,
+                                          const DriveResolver& resolveDrive) {
+  ImportResult r;
+  r.lineNo = command.sourceLineNo;
+  r.lineText = QString::fromStdString(command.rawLine).trimmed();
+  if (command.kind == app::UwfmgrKind::FileAddExclusion && argument.contains(u'/')) {
+    r.status = ImportResult::Status::Failed;
+    r.detail = fileExclusionRejectionReason(argument, {});
+    return r;
+  }
+  const QString native = paths::windowsSeparators(argument);
+  const auto target = paths::splitVolumeFilePath(argument);
+  std::shared_ptr<VolumeConfigurationEditor> editor;
+  QString pattern = argument;
+  if (target && compat::parseVolumeId(target->volume)) {
+    // The explicit GUID selects the configuration in memory. Only its
+    // address changes for the editor; the original pattern stays literal.
+    const auto identity = QString::fromStdString(target->volume);
+    editor = findVolumeEditor(volumeEditors, identity);
+    if (!editor) {
+      r.status = ImportResult::Status::Failed;
+      r.detail = ApplicationText::tr("Unknown volume %1 (no matching volume configuration)").arg(identity);
+      return r;
+    }
+    if (!editor->driveLetter().isEmpty()) pattern = editor->driveLetter() + target->relativePath;
+  } else {
+    QString dl;
+    const std::string nativeStd = native.toStdString();
+    if (const auto resolved = resolvedDrives.find(nativeStd); resolved != resolvedDrives.end()) {
+      if (!resolved->second.error.empty()) {
+        r.status = ImportResult::Status::Failed;
+        r.detail = ApplicationText::tr("Failed to resolve the volume for path %1: %2").arg(native, QString::fromStdString(resolved->second.error));
+        return r;
+      }
+      dl = QString::fromStdString(resolved->second.driveLetter);
+    } else {
+      try {
+        dl = QString::fromStdString(resolveDrive(nativeStd));
+      } catch (const std::exception& error) {
+        r.status = ImportResult::Status::Failed;
+        r.detail = ApplicationText::tr("Failed to resolve the volume for path %1: %2").arg(native, QString::fromUtf8(error.what()));
+        return r;
+      }
+    }
+    if (dl.isEmpty()) {
+      r.status = ImportResult::Status::Failed;
+      r.detail = ApplicationText::tr("Path %1 has no drive letter; its volume tab cannot be identified.").arg(native);
+      return r;
+    }
+    editor = findVolumeEditor(volumeEditors, dl);
+    if (!editor) {
+      r.status = ImportResult::Status::Failed;
+      r.detail = ApplicationText::tr("No UWF-eligible disk for drive letter %1").arg(dl);
+      return r;
+    }
+    if (target) pattern = QString::fromStdString(target->volume) + target->relativePath;
+  }
+  const auto outcome = command.kind == app::UwfmgrKind::FileAddExclusion ? editor->importAddFileExclusion(pattern) : editor->importRemoveFileExclusion(pattern);
+  return outcomeToRow(command, outcome, ApplicationText::tr("file exclusion"));
+}
+
 }  // namespace
 
-QList<ImportResult> applyImportCommands(const QList<app::UwfmgrCommand>& cmds, GlobalConfigurationEditing* global,
-                                        const VolumeConfigurationEditors& volumeEditors, ExclusionEditor* registry, const DriveResolver& resolveDrive,
-                                        OverlayPolicyEditor* policy, const AllVolumeProtectionImporter& stageAll,
-                                        const MaintenanceCommandImporter& stageMaintenance) {
+QList<ImportResult> ConfigurationImporter::evaluate(const std::shared_ptr<ConfigurationEditSession::State>& state, const QList<UwfmgrCommand>& cmds,
+                                                    const PreparedBatch& prepared, const std::stop_token stop) {
+  const auto volumeEditors = state->editors();
+  auto& global = *state->globalEditor;
+  auto& registry = *state->registryEditor;
+  auto& policy = *state->policy;
+  auto& maintenance = *state->maintenance;
+  const bool sessionEditingAllowed = state->editingAllowed && !state->resetting && !state->pendingRebase;
   QList<ImportResult> out;
   out.reserve(cmds.size());
   QList<ImportCommandEffect> effects;
@@ -302,9 +524,12 @@ QList<ImportResult> applyImportCommands(const QList<app::UwfmgrCommand>& cmds, G
 
   // Apply commands in order; reverse operations must not be deduplicated across the batch.
   for (const auto& c : cmds) {
+    if (stop.stop_requested()) return {};
     ImportResult r;
     r.lineNo = c.sourceLineNo;
     r.lineText = QString::fromStdString(c.rawLine).trimmed();
+
+    if (c.parseError == app::ParseError::Comment) continue;
 
     if (c.requiresPrevious && !previousAccepted) {
       r.status = ImportResult::Status::Failed;
@@ -313,42 +538,22 @@ QList<ImportResult> applyImportCommands(const QList<app::UwfmgrCommand>& cmds, G
       continue;
     }
 
-    if (c.parseError != app::ParseError::None && c.parseError != app::ParseError::Comment) {
+    if (c.parseError != app::ParseError::None) {
       r.status = c.parseError == app::ParseError::Unsupported ? ImportResult::Status::Unsupported : ImportResult::Status::Failed;
       r.detail = parseErrorMessage(c.parseError, QString::fromStdString(c.parseErrorContext));
       appendResult(std::move(r));
       continue;
     }
 
-    // The ordinary configuration lock includes HORM itself. Maintenance uses
-    // the session callback's admission and its existing capability-aware editor
-    // so disabling HORM can be staged without unlocking other configuration.
+    // Disabling HORM remains available while HORM locks ordinary configuration.
     if (const auto label = maintenanceCommandLabel(c.kind)) {
-      if (stageMaintenance) {
-        try {
-          const auto outcome = stageMaintenance(c);
-          if (outcome == ExclusionImportOutcome::RejectedMissingVolume) {
-            const auto volume = c.args.empty() ? QString{} : QString::fromStdString(c.args.front());
-            r.status = ImportResult::Status::Failed;
-            r.detail = ApplicationText::tr("Unknown volume %1 (no matching volume configuration)").arg(volume);
-          } else {
-            r = outcomeToRow(c, outcome, *label);
-          }
-        } catch (const std::exception& error) {
-          r.status = ImportResult::Status::Failed;
-          r.detail = QString::fromUtf8(error.what());
-        }
-      } else {
-        r.status = ImportResult::Status::Unsupported;
-        r.detail = parseErrorMessage(ParseError::Unsupported, {});
-      }
-      appendResult(std::move(r));
+      appendResult(evaluateMaintenanceCommand(c, *label, sessionEditingAllowed, maintenance, global));
       continue;
     }
 
     const auto field = commandField(c.kind);
     const auto policyTarget = field ? policyField(*field) : std::nullopt;
-    if (field && !policyTarget && (!global || !global->available())) {
+    if (field && !policyTarget && !global.available()) {
       r.status = ImportResult::Status::Failed;
       r.detail = ApplicationText::tr("Global configuration is unavailable; the command was not queued.");
       appendResult(std::move(r));
@@ -356,7 +561,7 @@ QList<ImportResult> applyImportCommands(const QList<app::UwfmgrCommand>& cmds, G
     }
 
     // Check session admission even when the destination subeditor is independently writable.
-    if (global && !global->editingAllowed()) {
+    if (!global.editingAllowed()) {
       r.status = ImportResult::Status::Failed;
       r.detail = ApplicationText::tr("Read-only");
       appendResult(std::move(r));
@@ -366,155 +571,37 @@ QList<ImportResult> applyImportCommands(const QList<app::UwfmgrCommand>& cmds, G
     const QString a0 = c.args.empty() ? QString{} : QString::fromStdString(c.args[0]);
 
     if (policyTarget) {
-      const auto& baseline = policy ? policy->baseline() : OverlayPolicySnapshot{};
-      const bool readable = *policyTarget == OverlayPolicyField::Reset ? baseline.resetPersistentState.status == PolicyObservationStatus::Available
-                                                                       : baseline.next.flags.status == PolicyObservationStatus::Available;
-      if (!policy || !readable || c.args.size() != 1 || (a0 != QStringLiteral("on") && a0 != QStringLiteral("off"))) {
-        r.status = ImportResult::Status::Failed;
-        r.detail = ApplicationText::tr("The overlay configuration could not be read. Refresh before editing.");
-      } else if (!policy->editingAllowed()) {
-        r.status = ImportResult::Status::Failed;
-        r.detail = ApplicationText::tr("Read-only");
-      } else {
-        OverlayPolicyDelta delta;
-        const bool value = a0 == QStringLiteral("on");
-        OverlayPolicyEditor::setValue(delta, *policyTarget, value);
-        const auto before = configurationValues(nullptr, policy);
-        const auto pendingBefore = policy->pendingChanges();
-        if (!policy->importChanges(delta)) {
-          r.status = ImportResult::Status::Failed;
-          r.detail = ApplicationText::tr("The overlay configuration could not be read. Refresh before editing.");
-          appendResult(std::move(r));
-          continue;
-        }
-        const bool changed = pendingBefore != policy->pendingChanges();
-        effects.append({out.size(), *field, value, before[static_cast<std::size_t>(*field)].value, changed});
-        r.status = changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
-      }
-      appendResult(std::move(r));
+      appendResult(evaluateOverlayPolicyCommand(c, *field, *policyTarget, a0, policy, out.size(), effects));
       continue;
     }
-
     if (field) {
-      const auto requested = requestedValue(*field, c.kind, a0);
-      if (!requested) {
-        r.status = ImportResult::Status::Failed;
-        r.detail = ApplicationText::tr("Invalid size value: %1").arg(a0);
-        appendResult(std::move(r));
-        continue;
-      }
-      const auto before = configurationValues(global, nullptr);
-      const auto result = applyGlobalValue(*global, *field, *requested);
-      if (result.outcome == GlobalEditOutcome::Rejected) {
-        r.status = ImportResult::Status::Failed;
-        r.detail = result.reason;
-        appendResult(std::move(r));
-        continue;
-      }
-      const bool changed = result.outcome == GlobalEditOutcome::Applied;
-      effects.append({out.size(), *field, *requested, before[static_cast<std::size_t>(*field)].value, changed});
-      r.status = changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
-      appendResult(std::move(r));
+      appendResult(evaluateGlobalCommand(c, *field, a0, global, policy, out.size(), effects));
       continue;
     }
 
     switch (c.kind) {
       case app::UwfmgrKind::VolumeProtectAll:
-        if (stageAll) {
-          try {
-            r = outcomeToRow(c, stageAll(true), ApplicationText::tr("Volume protection"));
-          } catch (const std::exception& error) {
-            r.status = ImportResult::Status::Failed;
-            r.detail = QString::fromUtf8(error.what());
-          }
-        } else {
-          r.status = ImportResult::Status::Unsupported;
-          r.detail = parseErrorMessage(ParseError::Unsupported, {});
+        try {
+          const auto outcome = stageAllVolumes(maintenance, volumeEditors);
+          if (outcome != ExclusionImportOutcome::RejectedReadOnly) ConfigurationEditSession::updateBulkProtection(state, true);
+          r = outcomeToRow(c, outcome, ApplicationText::tr("Volume protection"));
+        } catch (const std::exception& error) {
+          r.status = ImportResult::Status::Failed;
+          r.detail = QString::fromUtf8(error.what());
         }
         break;
       case app::UwfmgrKind::VolumeProtect:
-      case app::UwfmgrKind::VolumeUnprotect: {
-        auto editor = findVolumeEditor(volumeEditors, a0);
-        if (!editor) {
-          r.status = ImportResult::Status::Failed;
-          r.detail = ApplicationText::tr("Unknown volume %1 (no matching volume configuration)").arg(a0);
-          break;
-        }
-        if (!editor->protectionEditingAllowed()) {
-          r.status = ImportResult::Status::Failed;
-          r.detail = ApplicationText::tr("Read-only");
-          break;
-        }
-        const bool want = c.kind == app::UwfmgrKind::VolumeProtect;
-        const bool changed = editor->importProtect(want, a0);
-        r.status = changed ? ImportResult::Status::Success : ImportResult::Status::Duplicate;
-        r.detail = changed ? ApplicationText::tr("Updated volume %1 protection draft → %2").arg(a0, valueText(ImportValue{want}))
-                           : ApplicationText::tr("Volume %1 is already in the target protection state").arg(a0);
+      case app::UwfmgrKind::VolumeUnprotect:
+        r = evaluateVolumeProtectionCommand(c, a0, volumeEditors);
         break;
-      }
       case app::UwfmgrKind::FileAddExclusion:
-      case app::UwfmgrKind::FileRemoveExclusion: {
-        if (c.kind == app::UwfmgrKind::FileAddExclusion && a0.contains(u'/')) {
-          r.status = ImportResult::Status::Failed;
-          r.detail = FileExclusionRules::rejectionReason(a0, {}, {});
-          break;
-        }
-        const QString native = paths::windowsSeparators(a0);
-        const auto target = paths::splitVolumeFilePath(a0);
-        std::shared_ptr<VolumeConfigurationEditing> editor;
-        QString pattern = a0;
-        if (target && compat::parseVolumeId(target->volume)) {
-          // The explicit GUID selects the configuration in memory. Only its
-          // address changes for the editor; the original pattern stays literal.
-          const auto identity = QString::fromStdString(target->volume);
-          editor = findVolumeEditor(volumeEditors, identity);
-          if (!editor) {
-            r.status = ImportResult::Status::Failed;
-            r.detail = ApplicationText::tr("Unknown volume %1 (no matching volume configuration)").arg(identity);
-            break;
-          }
-          pattern = editor->driveLetter() + target->relativePath;
-        } else {
-          QString dl;
-          try {
-            dl = QString::fromStdString(resolveDrive(native.toStdString()));
-          } catch (const std::exception& error) {
-            r.status = ImportResult::Status::Failed;
-            r.detail = ApplicationText::tr("Failed to resolve the volume for path %1: %2").arg(native, QString::fromUtf8(error.what()));
-            break;
-          }
-          if (dl.isEmpty()) {
-            r.status = ImportResult::Status::Failed;
-            r.detail = ApplicationText::tr("Path %1 has no drive letter; its volume tab cannot be identified.").arg(native);
-            break;
-          }
-          editor = findVolumeEditor(volumeEditors, dl);
-          if (!editor) {
-            r.status = ImportResult::Status::Failed;
-            r.detail = ApplicationText::tr("No UWF-eligible disk for drive letter %1").arg(dl);
-            break;
-          }
-          if (target) pattern = QString::fromStdString(target->volume) + target->relativePath;
-        }
-        // Path resolution may revoke admission; recheck before editing the resolved target.
-        if (global && !global->editingAllowed()) {
-          r.status = ImportResult::Status::Failed;
-          r.detail = ApplicationText::tr("Read-only");
-          break;
-        }
-        const auto outcome = c.kind == app::UwfmgrKind::FileAddExclusion ? editor->importAddFileExclusion(pattern) : editor->importRemoveFileExclusion(pattern);
-        r = outcomeToRow(c, outcome, ApplicationText::tr("file exclusion"));
+      case app::UwfmgrKind::FileRemoveExclusion:
+        r = evaluateFileExclusionCommand(c, a0, volumeEditors, prepared.resolvedDrives, state->resolveDrive);
         break;
-      }
       case app::UwfmgrKind::RegistryAddExclusion:
       case app::UwfmgrKind::RegistryRemoveExclusion: {
-        if (registry) {
-          const auto outcome = c.kind == app::UwfmgrKind::RegistryAddExclusion ? registry->importAdd(a0) : registry->importRemove(a0);
-          r = outcomeToRow(c, outcome, ApplicationText::tr("registry exclusion"));
-        } else {
-          r.status = ImportResult::Status::Failed;
-          r.detail = ApplicationText::tr("Registry exclusions are only available on the registry tab, which is not present");
-        }
+        const auto outcome = c.kind == app::UwfmgrKind::RegistryAddExclusion ? registry.importAdd(a0) : registry.importRemove(a0);
+        r = outcomeToRow(c, outcome, ApplicationText::tr("registry exclusion"));
         break;
       }
       case app::UwfmgrKind::Unknown:
@@ -527,27 +614,32 @@ QList<ImportResult> applyImportCommands(const QList<app::UwfmgrCommand>& cmds, G
   }
 
   // Normalize once after the batch so intermediate thresholds do not clamp later targets.
-  if (global) global->finishImport();
+  global.finishImport();
+  policy.setOverlayChanges(global.pendingOverlay());
   // Type/storage side effects can change the meaning of an earlier option
   // command. Settle every field against the complete draft after normalization.
   const auto final = configurationValues(global, policy);
-  std::array<bool, static_cast<std::size_t>(ImportField::Count)> described{};
+  std::array<std::optional<qsizetype>, static_cast<std::size_t>(ImportField::Count)> latestRow{};
   for (auto effect = effects.crbegin(); effect != effects.crend(); ++effect) {
     auto& report = out[effect->reportIndex];
-    if (!policyField(effect->field) && global && !global->available()) {
-      report.status = ImportResult::Status::Failed;
-      report.detail = ApplicationText::tr("Global configuration is unavailable; the command was not queued.");
-      continue;
-    }
     const auto index = static_cast<std::size_t>(effect->field);
     if (!final[index].value) {
       report.status = ImportResult::Status::Failed;
       report.detail = ApplicationText::tr("The overlay configuration could not be read. Refresh before editing.");
       continue;
     }
-    const bool latest = !std::exchange(described[index], true);
+    const bool latest = !latestRow[index].has_value();
+    if (latest) latestRow[index] = effect->reportIndex;
     describeEffect(report, *effect, initial[index], final[index], latest);
   }
+  const auto appendImplicitAdjustment = [&](const ImportField cause, const ImportField adjusted) {
+    const auto causeRow = latestRow[static_cast<std::size_t>(cause)];
+    const auto adjustedIndex = static_cast<std::size_t>(adjusted);
+    if (!causeRow || latestRow[adjustedIndex] || !final[adjustedIndex].value || final[adjustedIndex].value == initial[adjustedIndex].value) return;
+    out[*causeRow].detail += QStringLiteral("; ") + ApplicationText::tr("Final draft %1 → %2").arg(fieldName(adjusted), valueText(*final[adjustedIndex].value));
+  };
+  appendImplicitAdjustment(ImportField::OverlayType, ImportField::MaximumSize);
+  appendImplicitAdjustment(ImportField::CriticalThreshold, ImportField::WarningThreshold);
   return out;
 }
 

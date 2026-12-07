@@ -38,6 +38,7 @@
 #include "presentation/viewmodels/configuration/ExclusionListViewModel.h"
 #include "presentation/viewmodels/files/FilePickerViewModel.h"
 #include "simulation/app/MemoryFileStagingStore.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/WorkerGate.h"
 #include "support/windows/LiteralFileBrowserFixture.h"
@@ -798,11 +799,12 @@ class FilePickerViewModelTests final : public QObject {
                                                        .volume = {volumeId, "C:", true, false, false}, .fileExclusions = {}, .swapfileSize = 0});
     initialState.next = initialState.current;
     initialState.next.filterEnabled = true;
-    initialState.runtime.fileMaintenancePrefixes[volumeId] = "C:";
-    const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>(initialState);
+    initialState.runtime.host.fileMaintenancePrefixes[volumeId] = "C:";
+    const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initialState);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
     const auto relative = [](const QString& path) { return app::toUwfFilePath(QDir::toNativeSeparators(path).toStdString(), "C:"); };
     for (const auto& [path, object] : browser->objects)
-      if (!object.directory) system->seedFile(volumeId, relative(path), "base");
+      if (!object.directory) backend->seedFile(volumeId, relative(path), "base");
     const auto baseline = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
     app::ConfigurationEditSession session;
     session.globalEditor()->reset(baseline.next);
@@ -824,17 +826,17 @@ class FilePickerViewModelTests final : public QObject {
     QCOMPARE(plan.changes.addFileExclusions.at(volumeId), std::vector<std::string>{selected.toStdString()});
     const auto result = app::ConfigurationExecutor(app::uwfConfigurationRepository(system)).apply(plan);
     QCOMPARE(result.failedOperations(), 0);
-    QCOMPARE(system->snapshot().next.volumes.at(volumeId).fileExclusions, std::vector<std::string>{relative(selected)});
-    system->simulateRestart();
+    QCOMPARE(backend->snapshot().next.volumes.at(volumeId).fileExclusions, std::vector<std::string>{relative(selected)});
+    backend->simulateRestart();
     for (const auto& [path, object] : browser->objects)
       if (!object.directory) {
-        system->writeFile(volumeId, relative(path), "changed");
-        QCOMPARE(system->readFile(volumeId, relative(path)), std::optional<std::string>{relative(path) == relative(selected) ? "changed" : "base"});
+        backend->writeFile(volumeId, relative(path), "changed");
+        QCOMPARE(backend->readFile(volumeId, relative(path)), std::optional<std::string>{relative(path) == relative(selected) ? "changed" : "base"});
       }
-    system->simulateRestart();
+    backend->simulateRestart();
     for (const auto& [path, object] : browser->objects)
       if (!object.directory)
-        QCOMPARE(system->visibleFile(volumeId, relative(path)), std::optional<std::string>{relative(path) == relative(selected) ? "changed" : "base"});
+        QCOMPARE(backend->visibleFile(volumeId, relative(path)), std::optional<std::string>{relative(path) == relative(selected) ? "changed" : "base"});
     model.refresh();
     QTRY_COMPARE(model.loadState(), State::Ready);
     QCOMPARE(model.path(), directoryPath);
@@ -1384,6 +1386,76 @@ class FilePickerViewModelTests final : public QObject {
     model.navigate(QStringLiteral("C:/current"));
     QTRY_COMPARE(model.loadState(), State::Ready);
     QCOMPARE(model.data(model.index(0, 0)).toString(), QStringLiteral("current.txt"));
+  }
+  void refreshPreservesQueryAndSaveFilenameWhileDirectoryDoesNotOverwriteIt() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("SubDir")));
+    writeFile(QDir(dir.path()).filePath(QStringLiteral("alpha.cmd")));
+    Model model(Model::Mode::SaveFile, windows::systemFileBrowser());
+    model.start(dir.path());
+    QTRY_COMPARE(model.loadState(), State::Ready);
+
+    model.setFilename(QStringLiteral("report.cmd"));
+    const int folderRow = findRow(model, QStringLiteral("SubDir"));
+    QVERIFY(folderRow >= 0);
+    model.selectRows({folderRow});
+    QCOMPARE(model.filename(), QStringLiteral("report.cmd"));
+    QVERIFY(model.canAccept());
+
+    model.setQuery(QStringLiteral("alpha"));
+    QTRY_COMPARE(model.rowCount(), 1);
+    model.refresh();
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.loadState(), State::Ready);
+    QCOMPARE(model.query(), QStringLiteral("alpha"));
+    QCOMPARE(model.filename(), QStringLiteral("report.cmd"));
+    QCOMPARE(model.rowCount(), 1);
+  }
+  void writeEntrySelectsCreatedAndRenamedEntriesAcrossImmediateReload() {
+    class ImmediateListingBrowser final : public app::FileBrowser {
+     public:
+      mutable std::mutex mutex;
+      mutable QStringList folders;
+      mutable QStringList files{QStringLiteral("original.txt")};
+      QVector<app::FileBrowserEntry> list(const QString& path, std::stop_token) const override {
+        std::scoped_lock lock(mutex);
+        QVector<app::FileBrowserEntry> entries;
+        for (const auto& name : std::as_const(folders)) entries.append({path + u'/' + name, name, true});
+        for (const auto& name : std::as_const(files)) entries.append({path + u'/' + name, name, false});
+        return entries;
+      }
+      app::FileBrowserEntry inspect(const QString& path) const override { return {path, QFileInfo(path).fileName(), true}; }
+      QVector<app::FileBrowserPlace> places() const override { return {}; }
+      void createDirectory(const QString& path) const override {
+        std::scoped_lock lock(mutex);
+        folders.append(QFileInfo(path).fileName());
+      }
+      void renameEntry(const QString& source, const QString& target) const override {
+        std::scoped_lock lock(mutex);
+        const auto oldName = QFileInfo(source).fileName();
+        const auto newName = QFileInfo(target).fileName();
+        if (const auto idx = files.indexOf(oldName); idx >= 0) files[idx] = newName;
+      }
+    };
+    const auto browser = std::make_shared<ImmediateListingBrowser>();
+    Model model(Model::Mode::Mixed, browser);
+    model.start(QStringLiteral("C:/work"));
+    QTRY_COMPARE(model.loadState(), State::Ready);
+
+    model.createDirectory(QStringLiteral("FreshFolder"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.loadState(), State::Ready);
+    QCOMPARE(model.selectedEntries(), QStringList{QStringLiteral("C:/work/FreshFolder")});
+    QCOMPARE(model.filename(), QStringLiteral("FreshFolder"));
+
+    const int originalRow = findRow(model, QStringLiteral("original.txt"));
+    QVERIFY(originalRow >= 0);
+    model.renameEntry(originalRow, QStringLiteral("renamed.txt"));
+    QTRY_VERIFY(!model.busy());
+    QCOMPARE(model.loadState(), State::Ready);
+    QCOMPARE(model.selectedEntries(), QStringList{QStringLiteral("C:/work/renamed.txt")});
+    QCOMPARE(model.filename(), QStringLiteral("renamed.txt"));
   }
 };
 QTEST_GUILESS_MAIN(FilePickerViewModelTests)

@@ -4,7 +4,6 @@
 
 #include <QFutureWatcher>
 #include <QObject>
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <stop_token>
@@ -46,7 +45,7 @@ class AsyncTask final : public QObject {
     connect(watcher, &QFutureWatcher<Result>::finished, this, [watcher, run, completion = std::move(completion)]() mutable {
       watcher->deleteLater();
       run->running = false;
-      if (run->deliver) std::invoke(completion, watcher->future().takeResult());
+      if (run->deliver) std::invoke(completion, app::takeBackgroundOutcome(watcher->future()));
     });
     watcher->setFuture(app::launchBackground(std::move(work), token));
   }
@@ -54,7 +53,7 @@ class AsyncTask final : public QObject {
  private:
   struct Run {
     std::stop_source stop;
-    std::atomic_bool deliver{true};
+    bool deliver = true;
     bool running = true;
   };
   std::shared_ptr<Run> m_run;

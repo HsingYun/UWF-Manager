@@ -7,64 +7,54 @@
 #include <stdexcept>
 #include <utility>
 
+#include "application/configuration/contracts/ConfigurationPlan.h"
+#include "application/configuration/editing/DraftMerge.h"
 #include "application/overlay/HormEligibility.h"
 #include "domain/uwf/model/UwfModel.h"
 #include "domain/uwf/policies/ConfigurationModePolicy.h"
 
 namespace uwf::app {
 namespace {
-template <class Work>
-void maintenanceFields(Work work) {
-  using Draft = OverlayMaintenanceChanges;
-  work(&Draft::storageVolume);
-  work(&Draft::hormEnabled);
-  work(&Draft::allVolumesProtected);
-  work(&Draft::fullCommit);
+using MaintenanceMerge = ThreeWayDraft<OverlayMaintenanceChanges, &OverlayMaintenanceChanges::storageVolume, &OverlayMaintenanceChanges::hormEnabled,
+                                       &OverlayMaintenanceChanges::allVolumesProtected, &OverlayMaintenanceChanges::fullCommit>;
+
+OverlayMaintenanceEditor::Restriction planRestriction(const OverlayMaintenanceSnapshot& observed, OverlayMaintenanceChanges changes) {
+  ConfigurationPlan plan;
+  plan.maintenance = std::move(changes);
+  try {
+    validateOverlayMaintenancePlan(plan, {&observed, observed.policy.current, observed.policy.currentCommitState(observed.runtime)});
+  } catch (const MaintenanceValidationError& error) {
+    return error.issue();
+  }
+  return {};
 }
 }  // namespace
-OverlayMaintenanceEditor::Update::Update(OverlayMaintenanceEditor& editor) : EditorUpdate(editor) {}
-bool OverlayMaintenanceEditor::Update::publishSnapshot(const std::function<bool()>& continuePublishing) {
-  return publish(continuePublishing, [&] { emit m_editor->pendingChanged(); }, [&] { emit m_editor->stateChanged(); });
+OverlayMaintenanceEditor::Update OverlayMaintenanceEditor::beginUpdate() {
+  static constexpr Update::Signal snapshot[] = {&OverlayMaintenanceEditor::pendingChanged, &OverlayMaintenanceEditor::stateChanged};
+  return Update::begin<snapshot>(*this);
 }
 
 OverlayMaintenanceEditor::OverlayMaintenanceEditor(std::shared_ptr<OverlayMaintenanceEditor> source)
     : m_observation(source->m_observation), m_source(std::move(source)), m_origin(m_source->draft()), m_draft(m_origin) {
   connect(m_source.get(), &OverlayMaintenanceEditor::pendingChanged, this, &OverlayMaintenanceEditor::rebaseDraft);
   connect(m_source.get(), &OverlayMaintenanceEditor::stateChanged, this, &OverlayMaintenanceEditor::stateChanged);
-  connect(m_source.get(), &OverlayMaintenanceEditor::busyChanged, this, &OverlayMaintenanceEditor::busyChanged);
-  connect(m_source.get(), &OverlayMaintenanceEditor::refreshFinished, this, &OverlayMaintenanceEditor::refreshFinished);
 }
 std::shared_ptr<OverlayMaintenanceEditor> OverlayMaintenanceEditor::editDraft(std::shared_ptr<OverlayMaintenanceEditor> source) {
   if (!source) throw std::invalid_argument("A maintenance draft edit requires a source");
   return std::shared_ptr<OverlayMaintenanceEditor>(new OverlayMaintenanceEditor(std::move(source)));
 }
-OverlayMaintenanceEditor::BatchUpdate::BatchUpdate(OverlayMaintenanceEditor& editor) : m_editor(&editor) { ++editor.m_batchDepth; }
-OverlayMaintenanceEditor::BatchUpdate::BatchUpdate(BatchUpdate&& other) noexcept : m_editor(std::exchange(other.m_editor, {})) {}
-OverlayMaintenanceEditor::BatchUpdate::~BatchUpdate() {
-  if (m_editor) m_editor->finishBatch();
-}
 void OverlayMaintenanceEditor::finishBatch() {
-  if (--m_batchDepth == 0 && std::exchange(m_batchChanged, false)) notifyDraftChanged();
+  if (m_batch.finish()) notifyDraftChanged();
 }
 void OverlayMaintenanceEditor::notifyDraftChanged() {
-  if (m_batchDepth > 0) {
-    m_batchChanged = true;
-    return;
-  }
+  if (m_batch.defer()) return;
   const QPointer self(this);
   emit pendingChanged();
   if (self) emit stateChanged();
 }
 bool OverlayMaintenanceEditor::draftEdited() const { return m_source && m_draft != m_origin; }
 
-bool OverlayMaintenanceEditor::draftConflicted() const {
-  if (!m_source) return false;
-  bool conflict = false;
-  maintenanceFields([&](auto field) {
-    if (m_draft.*field != m_origin.*field && m_source->draft().*field != m_origin.*field && m_source->draft().*field != m_draft.*field) conflict = true;
-  });
-  return conflict;
-}
+bool OverlayMaintenanceEditor::draftConflicted() const { return m_source && MaintenanceMerge::merge(m_origin, m_draft, m_source->draft()).conflicted; }
 
 bool OverlayMaintenanceEditor::canCommitDraft() const {
   if (!m_source) return false;
@@ -73,11 +63,11 @@ bool OverlayMaintenanceEditor::canCommitDraft() const {
 
 OverlayMaintenanceEditor::Restriction OverlayMaintenanceEditor::draftCommitRestriction() const {
   if (!draftEdited()) return {};
-  if (draftConflicted()) return Issue::DraftChanged;
+  if (draftConflicted()) return EditIssue::DraftChanged;
   if (const auto reason = commonRestriction(); !reason.empty()) return reason;
   if (m_draft.storageVolume != m_origin.storageVolume && m_draft.storageVolume) {
     if (const auto reason = storageRestriction(); !reason.empty()) return reason;
-    if (!storageVolumeEligible(*m_draft.storageVolume)) return Issue::StorageVolumeUnavailable;
+    if (!storageVolumeEligible(*m_draft.storageVolume)) return MaintenancePlanIssue::StorageVolumeUnavailable;
   }
   if (m_draft.hormEnabled != m_origin.hormEnabled && m_draft.hormEnabled)
     if (const auto reason = hormRestriction(*m_draft.hormEnabled); !reason.empty()) return reason;
@@ -89,10 +79,7 @@ OverlayMaintenanceEditor::Restriction OverlayMaintenanceEditor::draftCommitRestr
 
 bool OverlayMaintenanceEditor::commitDraft() {
   if (!canCommitDraft()) return false;
-  auto merged = m_source->draft();
-  maintenanceFields([&](auto field) {
-    if (m_draft.*field != m_origin.*field) merged.*field = m_draft.*field;
-  });
+  auto merged = MaintenanceMerge::merge(m_origin, m_draft, m_source->draft()).draft;
   m_origin = merged;
   m_draft = merged;
   const auto source = m_source;
@@ -102,87 +89,98 @@ bool OverlayMaintenanceEditor::commitDraft() {
 
 void OverlayMaintenanceEditor::rebaseDraft() {
   const auto before = m_draft;
-  maintenanceFields([&](auto field) {
-    if (m_draft.*field == m_origin.*field) m_draft.*field = m_origin.*field = m_source->draft().*field;
-  });
+  MaintenanceMerge::rebase(m_origin, m_draft, m_source->draft(), [](auto) {});
   publishDraft(before);
 }
 
 bool OverlayMaintenanceEditor::currentRomLoaded() const {
-  return m_observation->snapshot.filterEnabled == true && m_observation->snapshot.currentFlags && m_observation->snapshot.currentFlags->readOnlyMedia();
+  const auto& current = snapshot().policy.current;
+  const auto flags = current.flags.observedValue();
+  return current.filterEnabled.observedValue() == true && flags && flags->readOnlyMedia();
 }
 
 bool OverlayMaintenanceEditor::swapRestartRequired() const {
-  return m_observation->swapConfigured || (core::overlayTypeFromValue(m_observation->snapshot.nextOverlayType) == core::OverlayType::Disk &&
-                                           std::ranges::any_of(m_observation->snapshot.volumes, [](const auto& volume) {
-                                             return volume.nextMarker == 1 && volume.currentMarker && *volume.currentMarker != 1;
-                                           }));
+  if (m_observation->swapConfigured) return true;
+  const auto& observed = snapshot();
+  if (core::overlayTypeFromValue(observed.policy.next.overlayType.observedValue()) != core::OverlayType::Disk) return false;
+  if (observed.storage.volumes && std::ranges::any_of(*observed.storage.volumes, [](const auto& volume) {
+        return (volume.nextMarker && *volume.nextMarker != 0) && volume.currentMarker && *volume.currentMarker == 0;
+      }))
+    return true;
+  if (observed.storage.next.origin == OverlayStorageOrigin::ConfiguredMarker && observed.storage.next.issue == OverlayStorageIssue::None &&
+      observed.storage.next.volumeId && observed.storage.current.origin != OverlayStorageOrigin::Unknown &&
+      observed.storage.current.issue == OverlayStorageIssue::None) {
+    if (observed.storage.current.origin == OverlayStorageOrigin::NotUsed) return true;
+    if (observed.storage.current.volumeId && !sameVolumeId(*observed.storage.current.volumeId, *observed.storage.next.volumeId)) return true;
+  }
+  return false;
 }
 
 OverlayMaintenanceEditor::Restriction OverlayMaintenanceEditor::commonRestriction() const {
-  if (m_observation->busy) return Issue::Busy;
-  if (!m_observation->elevated) return Issue::AdministratorRequired;
-  if (!m_observation->hasSnapshot) return Issue::SnapshotRequired;
-  if (m_observation->writesBlocked) return Issue::WritesBlocked;
+  if (!m_observation->elevated) return EditIssue::AdministratorRequired;
+  if (!hasSnapshot()) return EditIssue::SnapshotRequired;
+  if (m_observation->writesBlocked) return EditIssue::WritesBlocked;
   return {};
 }
 
 OverlayMaintenanceEditor::Restriction OverlayMaintenanceEditor::fullCommitRestriction() const {
-  if (m_observation->snapshot.overlayCommit == true) return Issue::FullCommitStarted;
+  const auto& observed = snapshot();
+  if (observed.runtime.fullCommitActive()) return EditIssue::FullCommitStarted;
   if (const auto reason = commonRestriction(); !reason.empty()) return reason;
-  if (!m_observation->snapshot.fullCommitCapability.canAttempt()) return Issue::FullCommitUnsupported;
-  if (!m_observation->snapshot.filterEnabled || !m_observation->snapshot.currentFlags) return Issue::ProtectionUnknown;
-  if (!currentRomLoaded()) return Issue::FullCommitRequiresRom;
-  if (m_observation->restartRequired || hormActive()) return Issue::FullCommitRequiresRestart;
-  if (!m_observation->snapshot.hormEnabled || !m_observation->snapshot.overlayCommit) return Issue::CommitStateUnknown;
-  if (!m_observation->snapshot.romDisposition) return Issue::CommitStateUnknown;
-  if (*m_observation->snapshot.romDisposition != 0) return Issue::FullCommitRequiresRestart;
-  return {};
+  if (!observed.capabilities.fullCommit.canAttempt() || observed.policy.current.flags.isUnsupported()) return MaintenancePlanIssue::FullCommitUnsupported;
+  if (!observed.policy.current.filterEnabled.observedValue() || !observed.policy.current.flags.observedValue()) return EditIssue::ProtectionUnknown;
+  if (!currentRomLoaded()) return MaintenancePlanIssue::FullCommitRequiresReadOnlyMedia;
+  if (m_observation->restartRequired || hormActive()) return MaintenancePlanIssue::FullCommitRequiresHormDisabled;
+  // Require both OverlayCommit and control-device romDisposition observations before staging a new Full Commit.
+  if (!observed.runtime.hormEnabled || !observed.runtime.fullCommit || !observed.runtime.romDisposition) return EditIssue::CommitStateUnknown;
+  return planRestriction(observed, {.fullCommit = true});
 }
 
 OverlayMaintenanceEditor::Restriction OverlayMaintenanceEditor::storageRestriction() const {
   if (const auto reason = commonRestriction(); !reason.empty()) return reason;
-  if (!m_observation->snapshot.swapCapability.canAttempt()) return Issue::StorageUnsupported;
-  if (!m_observation->snapshot.filterEnabled) return Issue::FilterUnknown;
-  if (*m_observation->snapshot.filterEnabled) return Issue::StorageRequiresFilterDisabled;
-  if (m_observation->restartRequired || hormActive()) return Issue::StorageRequiresRestart;
-  if (!m_observation->snapshot.hormEnabled) return Issue::HormUnknown;
+  const auto& observed = snapshot();
+  if (!observed.capabilities.swap.canAttempt()) return MaintenancePlanIssue::StorageUnsupported;
+  const auto filter = observed.policy.current.filterEnabled.observedValue();
+  if (!filter) return MaintenancePlanIssue::StorageStateUnavailable;
+  if (*filter) return MaintenancePlanIssue::StorageRequiresFilterDisabled;
+  if (m_observation->restartRequired || hormActive()) return MaintenancePlanIssue::StorageRequiresHormDisabled;
+  if (!observed.runtime.hormEnabled) return MaintenancePlanIssue::HormStateUnavailable;
   // Capacity may be edited in the same ordinary configuration draft. The
   // combined review validates the final Disk capacity before any execution.
-  if (!m_observation->snapshot.volumesReadable || std::ranges::none_of(m_observation->snapshot.volumes, [](const auto& volume) { return volume.eligible; }))
-    return Issue::StorageInventoryUnavailable;
+  if (!observed.storage.volumes || std::ranges::none_of(*observed.storage.volumes, [](const auto& volume) { return volume.eligible; }))
+    return EditIssue::NoEligibleStorageVolume;
   return {};
 }
 
-OverlayMaintenanceEditor::Restriction OverlayMaintenanceEditor::hormRestriction(const bool enabled) const {
+OverlayMaintenanceEditor::HormEvaluation OverlayMaintenanceEditor::evaluateHorm(const bool enabled) const {
+  auto eligibility = hormEligibility(enabled);
   // Returning to the observed state only removes an in-memory intent.
-  if (m_draft.hormEnabled && m_observation->snapshot.hormEnabled == enabled) return {};
-  if (const auto reason = commonRestriction(); !reason.empty()) return reason;
-  if (enabled && m_observation->restartRequired) return Issue::HormRequiresRestart;
-  const auto eligibility = hormEligibility(enabled);
-  return eligibility.allowed() ? Restriction{} : Restriction{Issue::HormRequirement, eligibility.issue};
+  if (m_draft.hormEnabled && snapshot().runtime.hormEnabled == enabled) return {std::move(eligibility), {}};
+  if (const auto reason = commonRestriction(); !reason.empty()) return {std::move(eligibility), reason};
+  if (enabled && m_observation->restartRequired) return {std::move(eligibility), EditIssue::HormRequiresRestart};
+  const auto issue = eligibility.allowed() ? Restriction{} : Restriction{eligibility.issue};
+  return {std::move(eligibility), issue};
 }
+
+OverlayMaintenanceEditor::Restriction OverlayMaintenanceEditor::hormRestriction(const bool enabled) const { return evaluateHorm(enabled).restriction; }
 
 OverlayMaintenanceEditor::Restriction OverlayMaintenanceEditor::allVolumesProtectionRestriction(const bool enabled) const {
   if (const auto reason = commonRestriction(); !reason.empty()) return reason;
-  const auto& capability = enabled ? m_observation->snapshot.protectAllCapability : m_observation->snapshot.unprotectAllCapability;
-  if (!capability.canAttempt()) return Issue::BulkProtectionUnsupported;
-  if (!m_observation->snapshot.hormEnabled) return Issue::HormUnknown;
-  if (hormActive()) return Issue::BulkProtectionRequiresRestart;
-  const auto& state = m_observation->snapshot;
-  const core::ConfigurationModeState mode{state.filterEnabled, state.systemVolumeProtected,
-      {state.hormEnabled, state.currentFlags ? std::optional{state.currentFlags->raw} : std::nullopt, state.romDisposition, state.overlayCommit}};
+  const auto& state = snapshot();
+  const auto& capability = enabled ? state.capabilities.protectAll : state.capabilities.unprotectAll;
+  if (!capability.canAttempt()) return MaintenancePlanIssue::BatchProtectionUnsupported;
+  if (!state.runtime.hormEnabled) return MaintenancePlanIssue::HormStateUnavailable;
+  if (hormActive()) return EditIssue::BulkProtectionRequiresRestart;
+  const core::ConfigurationModeState mode{state.policy.current.filterEnabled.observedValue(), state.systemVolumeProtected,
+                                          state.policy.currentCommitState(state.runtimeState())};
   const auto persistence = core::configurationWriteRestriction(mode);
-  if (persistence == core::ConfigurationWriteRestriction::RomVolatile) return Issue::ConfigurationNotPersistent;
-  if (persistence == core::ConfigurationWriteRestriction::Unknown) return Issue::ProtectionUnknown;
+  if (persistence == core::ConfigurationWriteRestriction::RomVolatile) return EditIssue::ConfigurationNotPersistent;
+  if (persistence == core::ConfigurationWriteRestriction::RomUnverifiable) return EditIssue::ConfigurationPersistenceUnverifiable;
+  if (persistence == core::ConfigurationWriteRestriction::Unknown) return EditIssue::ProtectionUnknown;
   return {};
 }
 
-HormEligibility OverlayMaintenanceEditor::hormEligibility(const bool enabled) const { return evaluateHormEligibility(m_observation->snapshot, enabled); }
-
-bool OverlayMaintenanceEditor::hormRestrictionCoveredByChecklist() const {
-  return commonRestriction().empty() && !m_observation->restartRequired && hormEligibility(true).checklistCoversIssue();
-}
+HormEligibility OverlayMaintenanceEditor::hormEligibility(const bool enabled) const { return evaluateHormEligibility(snapshot(), enabled); }
 
 void OverlayMaintenanceEditor::setInteractionContext(const bool elevated, const bool writesBlocked) {
   if (m_source) {
@@ -195,22 +193,19 @@ void OverlayMaintenanceEditor::setInteractionContext(const bool elevated, const 
   emit stateChanged();
 }
 
-void OverlayMaintenanceEditor::setBusy(const bool busy) {
-  if (m_observation->busy == busy) return;
-  m_observation->busy = busy;
-  emit busyChanged();
-}
-
-void OverlayMaintenanceEditor::publishDraft(const OverlayMaintenanceChanges& before) {
-  if (m_draft == before) return;
+void OverlayMaintenanceEditor::publishDraft(const OverlayMaintenanceChanges& before, const bool observedScope) {
   const QPointer self(this);
-  if (m_draft.allVolumesProtected != before.allVolumesProtected) emit bulkProtectionChanged(true);
+  const bool bulkChanged = m_draft.allVolumesProtected != before.allVolumesProtected;
+  if (bulkChanged || (observedScope && m_draft.allVolumesProtected)) emit bulkProtectionChanged(bulkChanged);
   if (!self) return;
-  notifyDraftChanged();
+  if (m_draft != before)
+    notifyDraftChanged();
+  else if (observedScope)
+    emit stateChanged();
 }
 
 bool OverlayMaintenanceEditor::stageFullCommit() {
-  if (m_observation->snapshot.overlayCommit == true) return false;
+  if (snapshot().runtime.fullCommitActive()) return false;
   if (m_draft.fullCommit) return true;
   if (!canFullCommit()) return false;
   const auto before = m_draft;
@@ -234,16 +229,31 @@ bool OverlayMaintenanceEditor::stageStorageLocation(const QString& volume) {
   return true;
 }
 
+bool OverlayMaintenanceEditor::unstageStorageLocation() {
+  const auto before = m_draft;
+  m_draft.storageVolume.reset();
+  publishDraft(before);
+  return before.storageVolume.has_value();
+}
+
 bool OverlayMaintenanceEditor::storageVolumeEligible(const QString& volume) const {
-  return std::ranges::any_of(snapshot().volumes, [&](const auto& item) { return item.id == volume && item.eligible; });
+  return snapshot().storage.volumes &&
+         std::ranges::any_of(*snapshot().storage.volumes, [&](const auto& item) { return sameVolumeId(item.id, volume) && item.eligible; });
 }
 
 bool OverlayMaintenanceEditor::stageHorm(const bool enabled) {
   if (!canSetHorm(enabled)) return false;
   const auto before = m_draft;
-  m_draft.hormEnabled = m_observation->snapshot.hormEnabled == enabled ? std::nullopt : std::optional<bool>{enabled};
+  m_draft.hormEnabled = snapshot().runtime.hormEnabled == enabled ? std::nullopt : std::optional<bool>{enabled};
   publishDraft(before);
   return true;
+}
+
+bool OverlayMaintenanceEditor::unstageHorm() {
+  const auto before = m_draft;
+  m_draft.hormEnabled.reset();
+  publishDraft(before);
+  return before.hormEnabled.has_value();
 }
 
 bool OverlayMaintenanceEditor::stageAllVolumesProtection(const bool enabled) {
@@ -265,26 +275,20 @@ void OverlayMaintenanceEditor::replaceDraft(const OverlayMaintenanceChanges& dra
   const auto before = m_draft;
   if (before == draft) return;
   m_draft = draft;
-  if (m_observation->snapshot.overlayCommit == true) m_draft.fullCommit = false;
+  if (snapshot().runtime.fullCommitActive()) m_draft.fullCommit = false;
   publishDraft(before);
 }
 
-bool OverlayMaintenanceEditor::storageMatches(const OverlayMaintenanceSnapshot& observed, const QString& volume) {
-  return observed.volumesReadable && core::overlayTypeFromValue(observed.nextOverlayType) == core::OverlayType::Disk &&
-         std::ranges::any_of(observed.volumes, [&](const auto& item) { return item.id == volume && item.nextMarker == 1; });
-}
-
 void OverlayMaintenanceEditor::adoptObservation(OverlayMaintenanceSnapshot observed, const bool reconcileFullCommit) {
-  const auto oldHorm = m_observation->snapshot.hormEnabled;
-  if (oldHorm == true && observed.hormEnabled == false) m_observation->restartRequired = true;
-  if (observed.overlayCommit == true) m_observation->fullCommitObserved = true;
-  if (m_observation->fullCommitObserved) observed.overlayCommit = true;
+  const auto oldHorm = snapshot().runtime.hormEnabled;
+  if (oldHorm == true && observed.runtime.hormEnabled == false) m_observation->restartRequired = true;
+  if (observed.runtime.fullCommitActive()) m_observation->fullCommitObserved = true;
+  if (m_observation->fullCommitObserved) observed.runtime.fullCommit = true;
   m_observation->snapshot = std::move(observed);
-  m_observation->hasSnapshot = true;
   // Full Commit's observed trigger must prevent any repeat. Storage markers
   // and the HORM flag are scalar observations, not complete workflow receipts:
   // they may match after a failed or only partially completed operation.
-  if (reconcileFullCommit && m_draft.fullCommit && m_observation->snapshot.overlayCommit == true) m_draft.fullCommit = false;
+  if (reconcileFullCommit && m_draft.fullCommit && snapshot().runtime.fullCommitActive()) m_draft.fullCommit = false;
 }
 
 void OverlayMaintenanceEditor::reconcileAppliedDraft(const OverlayMaintenanceChanges& confirmed, const OverlayMaintenanceSnapshot& observed) {
@@ -292,56 +296,36 @@ void OverlayMaintenanceEditor::reconcileAppliedDraft(const OverlayMaintenanceCha
     m_source->reconcileAppliedDraft(confirmed, observed);
     return;
   }
-  // A dialog's earlier read must not overwrite the executor's newer readback.
-  ++m_observationGeneration;
-  const bool wasBusy = std::exchange(m_observation->busy, false);
   const auto before = m_draft;
   adoptObservation(observed, false);
-  if (confirmed.storageVolume && storageMatches(observed, *confirmed.storageVolume)) {
+  if (confirmed.storageVolume && storageTargetSatisfied(observed, *confirmed.storageVolume)) {
     m_observation->swapConfigured = true;
-    if (m_draft.storageVolume == confirmed.storageVolume) m_draft.storageVolume.reset();
+    if (m_draft.storageVolume && sameVolumeId(*m_draft.storageVolume, *confirmed.storageVolume)) m_draft.storageVolume.reset();
   }
-  if (confirmed.hormEnabled && observed.hormEnabled == confirmed.hormEnabled) {
+  if (confirmed.hormEnabled && observed.runtime.hormEnabled == confirmed.hormEnabled) {
     if (!*confirmed.hormEnabled) m_observation->restartRequired = true;
     if (m_draft.hormEnabled == confirmed.hormEnabled) m_draft.hormEnabled.reset();
   }
-  if (confirmed.fullCommit && observed.overlayCommit == true && m_draft.fullCommit) m_draft.fullCommit = false;
+  if (confirmed.fullCommit && observed.runtime.fullCommitActive() && m_draft.fullCommit) m_draft.fullCommit = false;
   // Confirmation names a successful workflow receipt. Later single-volume
   // overrides can legitimately make the final aggregate differ from the bulk.
   if (confirmed.allVolumesProtected && m_draft.allVolumesProtected == confirmed.allVolumesProtected) m_draft.allVolumesProtected.reset();
   const QPointer self(this);
-  if (wasBusy) emit busyChanged();
+  emit receiptApplied();
   if (!self) return;
-  publishDraft(before);
-  if (self) emit stateChanged();
+  publishDraft(before, true);
 }
-std::optional<std::uint64_t> OverlayMaintenanceEditor::beginObservation() {
-  if (m_source) return m_source->beginObservation();
-  if (busy()) return {};
-  const auto generation = ++m_observationGeneration;
-  const QPointer self(this);
-  setBusy(true);
-  if (!self || generation != m_observationGeneration) return {};
-  emit stateChanged();
-  if (!self || generation != m_observationGeneration) return {};
-  return generation;
-}
-void OverlayMaintenanceEditor::finishObservation(const std::uint64_t generation, OverlayMaintenanceSnapshot observed) {
+void OverlayMaintenanceEditor::applySnapshot(OverlayMaintenanceSnapshot observed, const std::function<void()>& afterInstall) {
   if (m_source) {
-    m_source->finishObservation(generation, std::move(observed));
+    m_source->applySnapshot(std::move(observed), afterInstall);
     return;
   }
-  if (generation != m_observationGeneration) return;
-  const bool succeeded = observed.readError.isEmpty() && (observed.filterEnabled.has_value() || observed.hormEnabled.has_value());
   const auto before = m_draft;
   const QPointer self(this);
   adoptObservation(std::move(observed), true);
-  setBusy(false);
+  if (afterInstall) afterInstall();
   if (!self) return;
-  publishDraft(before);
-  if (!self || generation != m_observationGeneration) return;
-  emit stateChanged();
-  if (self && generation == m_observationGeneration) emit refreshFinished(succeeded);
+  publishDraft(before, true);
 }
 }  // namespace uwf::app
 #include "moc_OverlayMaintenanceEditor.cpp"

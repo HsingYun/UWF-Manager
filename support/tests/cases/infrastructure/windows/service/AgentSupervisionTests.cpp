@@ -30,7 +30,7 @@ struct ControlledEnvironment {
 
   AgentSupervisionEnvironment ports() {
     return {.now = [this] { return now; },
-            .activeSession = [this] { return session; },
+            .sessionIsActive = [this](std::uint32_t id) { return id == session; },
             .healthyAgent = [this] { return healthy; },
             .launch =
                 [this] {
@@ -47,11 +47,12 @@ struct ControlledEnvironment {
                   ++idleWaits;
                   return idle();
                 },
-            .waitBeforeRetry =
-                [this](const Duration delay) {
-                  retryDelays.push_back(delay);
+            .waitForLaunchOpportunity =
+                [this](const std::optional<Duration> delay) {
+                  if (!delay) return idle();
+                  retryDelays.push_back(*delay);
                   const auto event = retry();
-                  if (event == Event::TimedOut) now += delay;
+                  if (event == Event::TimedOut) now += *delay;
                   return event;
                 }};
   }
@@ -61,6 +62,39 @@ struct ControlledEnvironment {
 class AgentSupervisionTests final : public QObject {
   Q_OBJECT
  private slots:
+  void unavailableSessionWaitsForLogonWithoutRetryingLaunch() {
+    ControlledEnvironment fixture;
+    auto environment = fixture.ports();
+    int attempts = 0;
+    environment.launch = [&]() -> std::optional<AgentLaunch> {
+      ++attempts;
+      return std::nullopt;
+    };
+    runAgentSupervision(environment, {});
+    QCOMPARE(attempts, 1);
+    QVERIFY(fixture.retryDelays.empty());
+  }
+
+  void switchingFromAConnectedAgentRechecksTheArrivingSessionOnce() {
+    ControlledEnvironment fixture;
+    fixture.healthy = 1;
+    fixture.idle = [&] {
+      if (!fixture.healthy) return Event::Stopped;
+      fixture.healthy.reset();
+      return Event::Requested;
+    };
+    fixture.retry = [] { return Event::TimedOut; };
+    auto environment = fixture.ports();
+    int attempts = 0;
+    environment.launch = [&]() -> std::optional<AgentLaunch> {
+      ++attempts;
+      return std::nullopt;
+    };
+    runAgentSupervision(environment, {});
+    QCOMPARE(attempts, 2);
+    QCOMPARE(fixture.retryDelays, std::vector<Duration>{2s});
+  }
+
   void failedStartsBackOffWithoutExceedingTheCap_data() {
     QTest::addColumn<int>("failure");
     QTest::newRow("launch-failure") << 0;

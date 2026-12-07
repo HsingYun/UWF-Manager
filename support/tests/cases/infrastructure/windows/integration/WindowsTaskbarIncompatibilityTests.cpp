@@ -15,10 +15,11 @@
 
 #include "domain/uwf/model/UwfModel.h"
 #include "foundation/logging/Log.h"
+#include "infrastructure/windows/compatibility/WindowsVersion.h"
+#include "presentation/platform/windows/taskbar/OverlayTaskbarWidget.h"
+#include "presentation/platform/windows/taskbar/Win11TaskbarEnvironment.h"
 #include "presentation/views/overlay/coordination/OverlayHub.h"
 #include "presentation/views/overlay/hud/OverlayFloatingWidget.h"
-#include "presentation/views/overlay/hud/OverlayTaskbarWidget.h"
-#include "presentation/views/overlay/taskbar/Win11TaskbarEnvironment.h"
 
 namespace uwf::ui {
 
@@ -106,6 +107,7 @@ class WindowsTaskbarIncompatibilityTests final : public QObject {
 
  private slots:
   void initTestCase() {
+    QVERIFY2(windows::windowsVersionInfo().family == app::WindowsFamily::Windows11, "the Windows UI incompatibility gate requires Windows 11");
     const auto probe = win11_taskbar::probeEnvironment();
     QVERIFY2(probe.availability == win11_taskbar::RuntimeAvailability::Available && probe.environment,
              "the Windows UI incompatibility gate requires a live Explorer taskbar");
@@ -117,7 +119,7 @@ class WindowsTaskbarIncompatibilityTests final : public QObject {
     uwf::clearLogLines();
     {
       OverlayHub hub;
-      auto taskbar = std::make_unique<OverlayTaskbarWidget>();
+      auto taskbar = std::make_unique<OverlayTaskbarWidget>(true);
       OverlayTaskbarWidget* const taskbarView = taskbar.get();
       auto floating = std::make_unique<OverlayFloatingWidget>();
       OverlayFloatingWidget* const floatingView = floating.get();

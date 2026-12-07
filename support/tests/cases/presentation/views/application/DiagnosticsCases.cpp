@@ -20,6 +20,7 @@
 #include <QTableView>
 #include <QTest>
 #include <QTextEdit>
+#include <QThreadPool>
 #include <QTimer>
 #include <QWindow>
 #include <algorithm>
@@ -36,8 +37,7 @@
 #include "application/uwf/contracts/UwfCapability.h"
 #include "cases/presentation/views/application/ApplicationUiFixture.h"
 #include "cases/presentation/views/application/ApplicationUiTest.h"
-#include "composition/desktop/MainWindowComposition.h"
-#include "composition/desktop/ViewModelComposition.h"
+#include "composition/desktop/DesktopComposition.h"
 #include "domain/uwf/model/UwfModel.h"
 #include "foundation/logging/Log.h"
 #include "presentation/appearance/I18n.h"
@@ -50,6 +50,8 @@
 #include "presentation/models/ItemRoles.h"
 #include "presentation/views/commit/CommitReportDialog.h"
 #include "presentation/views/diagnostics/AboutDialog.h"
+#include "presentation/viewmodels/diagnostics/DiagnosticReportFormatter.h"
+#include "presentation/viewmodels/diagnostics/SystemInformationViewModel.h"
 #include "presentation/views/diagnostics/LogViewerDialog.h"
 #include "presentation/views/diagnostics/SystemInformationDialog.h"
 #include "presentation/views/shell/MainWindow.h"
@@ -57,8 +59,10 @@
 #include "simulation/app/ConfigurationState.h"
 #include "simulation/app/EnhancedMode.h"
 #include "simulation/app/MemoryFileStagingStore.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/ConfigurationFixture.h"
+#include "support/app/WorkerGate.h"
 #include "support/ui/DesktopPlatformFixture.h"
 #include "support/ui/DialogControls.h"
 #include "support/ui/LayoutSettling.h"
@@ -78,6 +82,7 @@ class ApplicationDiagnosticsTests final : public ApplicationUiTest {
   void logBufferAndViewerPreserveMalformedAndStructuredLines();
   void logViewerFilteringSelectionAndClearConfirmation();
   void mainWindowMoreMenuOpensSystemInformation();
+  void closingSystemInformationDialogCancelsInFlightReport();
   void systemInformationFieldsPreserveLiteralSelectableText_data();
   void systemInformationFieldsPreserveLiteralSelectableText();
   void systemSummaryPrioritizesFieldsAndPinsCompleteStatus_data();
@@ -162,14 +167,15 @@ void ApplicationDiagnosticsTests::systemSummaryPrioritizesFieldsAndPinsCompleteS
     uint32_t totalRamMb() const override { return 32768; }
     QString systemDriveLetter() const override { return QStringLiteral("C:"); }
     const app::WindowsVersionInfo& windowsVersion() const override { return version; }
-    const app::SystemHardwareInfo& hardware() const override { return hardwareInfo; }
+    app::SystemHardwareInfo hardware(std::stop_token = {}) const override { return hardwareInfo; }
     app::SystemDiagnosticFacts diagnostics() const override { return {}; }
   };
   const auto information = std::make_shared<SystemInformation>();
   information->version.productName = product.toStdString();
   information->hardwareInfo.totalMemoryBytes = 32ULL << 30;
   information->hardwareInfo.graphicsAdapter.name = "NVIDIA GeForce RTX 4060";
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto& staging = *stagingOwner;
   MutableApplicationStateSource source;
@@ -181,9 +187,9 @@ void ApplicationDiagnosticsTests::systemSummaryPrioritizesFieldsAndPinsCompleteS
                      core::VolumeSupport::Supported}};
   auto ports = uwf::test::localDesktopPorts();
   ports.systemInformation = information;
-  auto services = composition::mainWindowServices(system, source, stagingOwner, ports);
+  auto services = composition::mainWindowServices({.system = system, .state = &source, .staging = stagingOwner, .ports = ports});
   services.viewModelFactory = composition::createViewModelFactory(system, ports);
-  ui::MainWindow window(std::move(services), {.uwfCapability = app::UwfCapability::Available, .compatibilityMode = false, .hubVisible = false});
+  ui::MainWindow window(std::move(services), {.compatibilityMode = false, .hubVisible = false});
   window.show();
   QVERIFY(QTest::qWaitForWindowExposed(&window));
   const auto requested = test::boundedWindowSize(window, QSize(windowWidth, 900));
@@ -255,20 +261,22 @@ void ApplicationDiagnosticsTests::systemSummaryPrioritizesFieldsAndPinsCompleteS
   QTRY_COMPARE_WITH_TIMEOUT(label->text(), fullText, 4000);
   window.resize(requested);
   QTRY_COMPARE(summary->text(), displayed);
-  QCOMPARE(uwf::test::writeRequests(*system).size(), std::size_t{0});
+  QCOMPARE(uwf::test::writeRequests(*backend).size(), std::size_t{0});
   QCOMPARE(staging.writes, 0);
 }
 
 void ApplicationDiagnosticsTests::mainWindowMoreMenuOpensSystemInformation() {
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>();
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   auto stagingOwner = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   auto& staging = *stagingOwner;
   MutableApplicationStateSource source;
   source.snapshot = uwf::simulation::application::editableSnapshot();
   source.snapshot.current.filter.enabled = false;
   source.snapshot.next.filter.enabled = false;
-  ui::MainWindow window(composition::mainWindowServices(system, source, stagingOwner, uwf::test::localDesktopPorts()),
-                        {.uwfCapability = app::UwfCapability::Available, .compatibilityMode = false, .hubVisible = false});
+  ui::MainWindow window(
+      composition::mainWindowServices({.system = system, .state = &source, .staging = stagingOwner, .ports = uwf::test::localDesktopPorts()}),
+      {.compatibilityMode = false, .hubVisible = false});
   window.show();
   QTRY_COMPARE_WITH_TIMEOUT(window.windowOpacity(), 1.0, 2000);
   QSignalSpy parentVisibility(window.windowHandle(), &QWindow::visibleChanged);
@@ -285,6 +293,7 @@ void ApplicationDiagnosticsTests::mainWindowMoreMenuOpensSystemInformation() {
         auto* dialog = &modal;
         QCOMPARE(dialog->objectName(), QStringLiteral("systemInformationDialog"));
         QVERIFY(window.isVisible());
+        QTRY_VERIFY(dialog->findChild<QPushButton*>(QStringLiteral("systemInformationCopyButton")));
         auto* tabs = dialog->findChild<QTabWidget*>(QStringLiteral("systemInformationTabs"));
         auto* report = dialog->findChild<QTextEdit*>(QStringLiteral("systemInformationReport"));
         auto* copy = dialog->findChild<QPushButton*>(QStringLiteral("systemInformationCopyButton"));
@@ -304,8 +313,41 @@ void ApplicationDiagnosticsTests::mainWindowMoreMenuOpensSystemInformation() {
         dialog.reject();
       }));
   for (const auto& change : std::as_const(parentVisibility)) QVERIFY(change.front().toBool());
-  QVERIFY(uwf::test::writeRequests(*system).empty());
+  QVERIFY(uwf::test::writeRequests(*backend).empty());
   QCOMPARE(staging.writes, 0);
+}
+
+void ApplicationDiagnosticsTests::closingSystemInformationDialogCancelsInFlightReport() {
+  class BlockingSystemInformation final : public app::SystemInformationSource {
+   public:
+    std::shared_ptr<test::WorkerGate> gate = std::make_shared<test::WorkerGate>();
+    app::WindowsVersionInfo version;
+    uint32_t totalRamMb() const override { return 16384; }
+    QString systemDriveLetter() const override { return QStringLiteral("C:"); }
+    const app::WindowsVersionInfo& windowsVersion() const override { return version; }
+    app::SystemHardwareInfo hardware(const std::stop_token stop = {}) const override {
+      gate->wait(stop);
+      return {};
+    }
+    app::SystemDiagnosticFacts diagnostics() const override { return {}; }
+  };
+  const auto source = std::make_shared<BlockingSystemInformation>();
+  const auto release = qScopeGuard([&] {
+    source->gate->release();
+    QThreadPool::globalInstance()->waitForDone(2000);
+  });
+  presentation::SystemInformationViewModel model(source);
+  QSignalSpy ready(&model, &presentation::SystemInformationViewModel::diagnosticDocumentReady);
+  {
+    ui::SystemInformationDialog dialog(ui::SystemInformationDialog::LiveRequest{model, {}});
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QTRY_COMPARE(source->gate->started.load(), 1);
+    dialog.reject();
+    QTRY_COMPARE(source->gate->canceled.load(), 1);
+  }
+  QCoreApplication::processEvents();
+  QCOMPARE(ready.count(), 0);
 }
 
 void ApplicationDiagnosticsTests::reportDetailsPreserveCompleteText_data() {
@@ -420,11 +462,7 @@ void ApplicationDiagnosticsTests::reportDetailsPreserveCompleteText() {
 }
 
 void ApplicationDiagnosticsTests::aboutDialogExposesVersionLicenseAndSafeClose() {
-  ui::AboutDialog dialog([] {
-    return uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())
-        ->systemInformation()
-        ->diagnosticDocument({});
-  });
+  ui::AboutDialog dialog;
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
   bool hasVersion = false;
@@ -457,15 +495,20 @@ void ApplicationDiagnosticsTests::aboutDialogExposesVersionLicenseAndSafeClose()
   QVERIFY(save && save->isVisible() && !save->isEnabled());
   QVERIFY(save->mapTo(&dialog, QPoint()).x() > copy->mapTo(&dialog, QPoint()).x());
   using Outcome = app::TextFileCreationResult::Outcome;
-  presentation::UserConfigExportViewModel::Result exportResult{Outcome::Created, QStringLiteral("C:/Preview/UWF.ini"), {}};
+  app::TextFileCreationResult exportResult;
+  const auto directory = QDir::tempPath();
+  const auto configPath = QDir::toNativeSeparators(app::userConfigPath(directory));
   int exports = 0;
   int throwFailure = 0;
-  dialog.setConfigurationExporter([&]() -> presentation::UserConfigExportViewModel::Result {
+  presentation::UserConfigExportViewModel exporter(directory, [&](const QString&, const QString&) {
     ++exports;
     if (throwFailure == 1) throw std::runtime_error("Injected export failure");
     if (throwFailure == 2) throw 42;
     return exportResult;
   });
+  connect(&dialog, &ui::AboutDialog::configurationExportRequested, &exporter, [&] { exporter.exportConfig({}); });
+  connect(&exporter, &presentation::UserConfigExportViewModel::exportFinished, &dialog, &ui::AboutDialog::showConfigurationResult);
+  dialog.setConfigurationExportEnabled(true);
   QVERIFY(save->isEnabled());
   const auto inspectFeedback = [&](const QString& title, const QString& expectedText) {
     bool observed = false;
@@ -484,19 +527,19 @@ void ApplicationDiagnosticsTests::aboutDialogExposesVersionLicenseAndSafeClose()
     QVERIFY(observed);
     QVERIFY(dialog.isVisible());
   };
-  inspectFeedback(QStringLiteral("Interface settings saved"), QStringLiteral("Saved the current interface settings to:\nC:\\Preview\\UWF.ini"));
+  inspectFeedback(QStringLiteral("Interface settings saved"), QStringLiteral("Saved the current interface settings to:\n%1").arg(configPath));
   exportResult.outcome = Outcome::AlreadyExists;
   inspectFeedback(QStringLiteral("Export interface settings"),
-                  QStringLiteral("UWF.ini already exists. The existing file was not changed:\nC:\\Preview\\UWF.ini"));
+                  QStringLiteral("UWF.ini already exists. The existing file was not changed:\n%1").arg(configPath));
   exportResult.outcome = Outcome::Failed;
   exportResult.error = QStringLiteral("Access denied (0x80070005)");
-  inspectFeedback(QStringLiteral("Export failed"), QStringLiteral("Could not save UWF.ini:\nC:\\Preview\\UWF.ini\nAccess denied (0x80070005)"));
+  inspectFeedback(QStringLiteral("Export failed"), QStringLiteral("Could not save UWF.ini:\n%1\nAccess denied (0x80070005)").arg(configPath));
   throwFailure = 1;
   inspectFeedback(QStringLiteral("Export failed"), QStringLiteral("Injected export failure"));
   throwFailure = 2;
   inspectFeedback(QStringLiteral("Export failed"), QStringLiteral("The operation failed with an unknown error."));
   QCOMPARE(exports, 5);
-  dialog.setConfigurationExporter({});
+  dialog.setConfigurationExportEnabled(false);
   QVERIFY(!save->isEnabled());
   auto* close = dialog.closeButton();
   QVERIFY(close);
@@ -508,9 +551,11 @@ void ApplicationDiagnosticsTests::aboutDialogExposesVersionLicenseAndSafeClose()
 
 void ApplicationDiagnosticsTests::diagnosticReportDistinguishesMissingStateAndBoundsLogs() {
   clearLogLines();
-  const QString missingReport = uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())
-                                    ->systemInformation()
-                                    ->diagnosticReport({});
+  const auto systemInformation = test::localDesktopPorts().systemInformation;
+  const auto reportFor = [&](const app::DiagnosticReportContext& context) {
+    return presentation::DiagnosticReportFormatter::format(app::DiagnosticReportService(*systemInformation).collect(context));
+  };
+  const QString missingReport = reportFor({});
   QVERIFY(missingReport.contains(QStringLiteral("snapshot.available = no")));
   QVERIFY(!missingReport.contains(QStringLiteral("user.account = <empty>")));
   QVERIFY(!missingReport.contains(QStringLiteral("user.sid = <empty>")));
@@ -522,12 +567,12 @@ void ApplicationDiagnosticsTests::diagnosticReportDistinguishesMissingStateAndBo
 
   const core::UwfSnapshot snapshot = uwf::simulation::application::editableSnapshot();
   const app::EnhancedModeStatus enhancedMode = uwf::simulation::application::completeEnhancedModeStatus();
-  const auto context = app::DiagnosticReportService::capture(uwf::app::UwfCapability::Available, &snapshot, &enhancedMode, true);
-  QString report = uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())
-                       ->systemInformation()
-                       ->diagnosticReport(context);
+  const auto context = app::DiagnosticReportService::capture(
+      {.capability = app::UwfCapability::Available, .snapshot = &snapshot, .enhancedMode = &enhancedMode, .compatibilityMode = true});
+  QString report = reportFor(context);
   QVERIFY(report.contains(QStringLiteral("snapshot.available = yes")));
   QVERIFY(report.contains(QStringLiteral("current.filter.enabled = yes")));
+  QVERIFY(report.contains(QStringLiteral("current.protected_volumes = ")));
   QVERIFY(report.contains(QStringLiteral("next.overlay.type = disk")));
   QVERIFY(report.contains(QStringLiteral("service.contract_satisfied = yes")));
 
@@ -535,9 +580,7 @@ void ApplicationDiagnosticsTests::diagnosticReportDistinguishesMissingStateAndBo
   logLine('I', "diagnostic-test", "diagnostic-oldest-marker");
   for (int index = 0; index < 68; ++index) logLine('I', "diagnostic-test", "diagnostic-middle-" + std::to_string(index));
   logLine('W', "diagnostic-test", "diagnostic-newest-marker-" + std::string(2048, 'x'));
-  report = uwf::composition::createViewModelFactory(std::make_shared<uwf::simulation::FakeUwfBackend>(), uwf::test::localDesktopPorts())
-               ->systemInformation()
-               ->diagnosticReport(context);
+  report = reportFor(context);
   QVERIFY(report.contains(QStringLiteral("lines.count = 64")));
   QVERIFY(!report.contains(QStringLiteral("diagnostic-oldest-marker")));
   QVERIFY(report.contains(QStringLiteral("diagnostic-newest-marker")));
@@ -601,6 +644,8 @@ void ApplicationDiagnosticsTests::logViewerFilteringSelectionAndClearConfirmatio
   dialog.show();
   QVERIFY(QTest::qWaitForWindowExposed(&dialog));
   QTRY_VERIFY_WITH_TIMEOUT(!model->loading(), 2500);
+  auto* close = test::buttonByRole(&dialog, QDialogButtonBox::RejectRole);
+  QVERIFY(close && close->isDefault());
   auto* table = dialog.findChild<QTableView*>(QStringLiteral("logTable"));
   auto* search = dialog.findChild<ui::SearchField*>(QStringLiteral("logSearch"));
   auto* levels = dialog.findChild<ui::SelectBox*>(QStringLiteral("logLevelFilter"));
@@ -639,14 +684,18 @@ void ApplicationDiagnosticsTests::logViewerFilteringSelectionAndClearConfirmatio
   QVERIFY(QApplication::clipboard()->text().contains(fullMessage));
   levels->setCurrentIndex(levels->findData(static_cast<int>(presentation::LogLevelFilter::Warning)));
   QCOMPARE(table->model()->rowCount(), 0);
+  auto* copyAll = buttonWithText(&dialog, QStringLiteral("Copy all"));
+  auto* clear = buttonWithText(&dialog, QStringLiteral("Clear…"));
+  QVERIFY(copyAll && copyAll->isEnabled());
+  QVERIFY(clear && clear->isEnabled());
+  QTest::mouseClick(copyAll, Qt::LeftButton);
+  QCOMPARE(QApplication::clipboard()->text(), model->allRowsToText());
   auto* reset = buttonWithText(&dialog, QStringLiteral("Clear filters"));
   QVERIFY(reset && reset->isVisible());
   QTest::mouseClick(reset, Qt::LeftButton);
   QCOMPARE(table->model()->rowCount(), 3);
   QVERIFY(model->query().isEmpty());
   QCOMPARE(model->levelFilter(), presentation::LogLevelFilter::All);
-  auto* clear = buttonWithText(&dialog, QStringLiteral("Clear…"));
-  QVERIFY(clear);
   for (const bool accept : {false, true}) {
     QVERIFY(test::driveModalDialog(
         dialog, [&] { QTest::mouseClick(clear, Qt::LeftButton); },

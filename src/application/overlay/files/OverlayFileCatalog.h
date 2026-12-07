@@ -6,9 +6,12 @@
 
 namespace uwf::app {
 
-// Merge NTFS streams per object, retain the first raw name, and sort by absolute path.
-[[nodiscard]] QVector<OverlayFileEntry> buildOverlayFileCatalog(const QString& driveLetter, QVector<OverlayFileEntry> entries);
+struct OverlayFileCatalog {
+  QVector<OverlayFileEntry> entries;
+  qulonglong totalBytes = 0;
+};
 
-[[nodiscard]] qulonglong overlayFileCatalogSize(const QVector<OverlayFileEntry>& entries);
+// Merge NTFS streams per object, retain the first raw name, and sort by absolute path.
+[[nodiscard]] OverlayFileCatalog buildOverlayFileCatalog(const QString& driveLetter, QVector<OverlayFileEntry> entries);
 
 }  // namespace uwf::app

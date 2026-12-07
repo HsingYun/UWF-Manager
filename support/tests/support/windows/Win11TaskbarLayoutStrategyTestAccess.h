@@ -5,9 +5,9 @@
 #include <QSize>
 #include <QWindow>
 
-#include "presentation/views/overlay/taskbar/TaskbarLayoutStrategy.h"
-#include "presentation/views/overlay/taskbar/Win11TaskbarEnvironment.h"
-#include "presentation/views/overlay/taskbar/Win11TaskbarLayoutStrategy.h"
+#include "presentation/platform/windows/taskbar/TaskbarLayoutStrategy.h"
+#include "presentation/platform/windows/taskbar/Win11TaskbarEnvironment.h"
+#include "presentation/platform/windows/taskbar/Win11TaskbarLayoutStrategy.h"
 
 namespace uwf::ui {
 

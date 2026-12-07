@@ -17,7 +17,6 @@ struct VolumeAdmission {
   bool protectionEligible = false;
   bool operator==(const VolumeAdmission&) const = default;
 };
-enum class VolumeAdmissionPurpose { Registration, Binding };
 using VolumeAdmissionResult = std::variant<VolumeAdmission, Failure>;
 
 enum class FileMaintenanceKind { Missing, File, EmptyDirectory, NonemptyDirectory };
@@ -28,7 +27,7 @@ struct FileMaintenanceFacts {
 };
 
 namespace servicingStatus {
-// UwfServicingSvc runtime Status values. Keep observations as raw DWORD values
+// UWF servicing runtime status values. Keep observations as raw numeric values
 // so an unrecognized provider status remains distinguishable from these states.
 inline constexpr std::uint32_t notStarted = 0, started = 1, completed = 2, failed = 3;
 }  // namespace servicingStatus

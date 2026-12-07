@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "application/configuration/editing/OverlayMaintenanceEditor.h"
-#include "application/configuration/overlay/OverlayPolicyEditor.h"
+#include "application/configuration/editing/OverlayPolicyEditor.h"
 
 namespace uwf::app {
 

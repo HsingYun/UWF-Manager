@@ -15,7 +15,6 @@
 #include "foundation/logging/Log.h"
 #include "foundation/paths/DriveLetter.h"
 #include "foundation/paths/RegistryPath.h"
-#include "foundation/text/ByteFormat.h"
 #include "foundation/text/StringUtil.h"
 #include "foundation/text/Utf8.h"
 
@@ -35,8 +34,8 @@ class SharedValueTests final : public QObject {
   void utf8ByteBudgetsPreserveScalarsAndCompleteSuffixes();
   void stringAndDriveNormalization();
   void asciiAndDrivePropertiesCoverTheInputSpace();
-  void byteFormattingUsesStableUnitBoundaries();
   void logBufferPreservesOrderAndOversizedTail();
+  void logQuotedEscapesMultilineDiagnosticFields();
   void logByteBudgetsPreserveUtf8_data();
   void logByteBudgetsPreserveUtf8();
 };
@@ -227,22 +226,6 @@ void SharedValueTests::asciiAndDrivePropertiesCoverTheInputSpace() {
   for (const auto& value : invalid) QVERIFY2(uwf::drive::normalize(value).empty(), value.c_str());
 }
 
-void SharedValueTests::byteFormattingUsesStableUnitBoundaries() {
-  QCOMPARE(text(uwf::formatBytes(0)), QStringLiteral("0 B"));
-  QCOMPARE(text(uwf::formatBytes(1023)), QStringLiteral("1023 B"));
-  QCOMPARE(text(uwf::formatBytes(1024)), QStringLiteral("1.0 KB"));
-  QCOMPARE(text(uwf::formatBytes(3ULL * 1024 * 1024 + 512ULL * 1024)), QStringLiteral("3.5 MB"));
-  QCOMPARE(text(uwf::formatBytes(5ULL * 1024 * 1024 * 1024)), QStringLiteral("5.00 GB"));
-
-  QCOMPARE(text(uwf::formatMb(0)), QStringLiteral("0 MB"));
-  QCOMPARE(text(uwf::formatMb(1024)), QStringLiteral("1 GB"));
-  QCOMPARE(text(uwf::formatMb(1536)), QStringLiteral("1.50 GB"));
-  QCOMPARE(text(uwf::formatMb(2U * 1024 * 1024)), QStringLiteral("2 TB"));
-  QCOMPARE(text(uwf::formatBytes(1024ULL * 1024 * 1024 * 1024)), QStringLiteral("1.00 TB"));
-  QCOMPARE(text(uwf::formatMb(1024U * 1024 * 1024)), QStringLiteral("1 PB"));
-  QVERIFY(text(uwf::formatBytes(std::numeric_limits<uint64_t>::max())).endsWith(QStringLiteral(" TB")));
-}
-
 void SharedValueTests::logBufferPreservesOrderAndOversizedTail() {
   uwf::clearLogLines();
   uwf::logLine('I', "core-test", "first");
@@ -277,6 +260,22 @@ void SharedValueTests::logBufferPreservesOrderAndOversizedTail() {
 
   uwf::clearLogLines();
   QVERIFY(uwf::recentLogLines().empty());
+}
+
+void SharedValueTests::logQuotedEscapesMultilineDiagnosticFields() {
+  uwf::clearLogLines();
+  const auto clearOnExit = qScopeGuard([] { uwf::clearLogLines(); });
+  {
+    uwf::LogStream log('E', "quoted");
+    log << "error=";
+    uwf::logQuoted(log, "first line\nsecond line\r\nthird\t\"quoted\"");
+  }
+  const auto lines = uwf::recentLogLines();
+  QCOMPARE(lines.size(), std::size_t{1});
+  QVERIFY(lines.front().find('\n') == std::string::npos);
+  QVERIFY(lines.front().find('\r') == std::string::npos);
+  const std::string expected = "error=\"first line\\nsecond line\\r\\nthird\\t\\\"quoted\\\"\"";
+  QVERIFY(lines.front().ends_with(expected));
 }
 
 void SharedValueTests::logByteBudgetsPreserveUtf8_data() {

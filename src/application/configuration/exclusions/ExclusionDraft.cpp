@@ -26,9 +26,10 @@ void sortList(QStringList& list) {
 }
 }  // namespace
 
-void ExclusionDraft::setBaseline(QStringList current, QStringList next) {
+void ExclusionDraft::setBaseline(QStringList current, QStringList next, const BaselineKnowledge known) {
   m_current = std::move(current);
   m_next = std::move(next);
+  m_baselineKnown = known;
   m_added.clear();
   m_removed.clear();
   qualifyFilePaths();
@@ -97,8 +98,7 @@ std::optional<paths::VolumeFilePath> ExclusionDraft::fileAddress(const QString& 
     const auto address = paths::resolveVolumeFilePath(path, m_volumes, m_volumeId);
     return address && address->volume == m_volumeId ? address : std::nullopt;
   }
-  if (m_selectedDrive.isEmpty() && path.startsWith(u'\\') && !path.startsWith(QStringLiteral("\\\\")))
-    return paths::VolumeFilePath{{}, path};
+  if (m_selectedDrive.isEmpty() && path.startsWith(u'\\') && !path.startsWith(QStringLiteral("\\\\"))) return paths::VolumeFilePath{{}, path};
   const auto address = paths::splitVolumeFilePath(path);
   return address && !m_selectedDrive.isEmpty() && QString::fromStdString(address->volume) == m_selectedDrive ? address : std::nullopt;
 }
@@ -106,6 +106,11 @@ QString ExclusionDraft::filePattern(const QString& path) const {
   if (!m_fileIdentity) return path;
   if (const auto address = fileAddress(path); address && !address->volume.empty()) return address->relativePath;
   throw std::invalid_argument("The file exclusion address cannot be assigned to this volume");
+}
+
+bool ExclusionDraft::wouldAdd(const QString& p) const {
+  const auto key = identityKey(p);
+  return m_removedByIdentity.contains(key) || (!m_nextByIdentity.contains(key) && !m_addedByIdentity.contains(key));
 }
 
 bool ExclusionDraft::add(const QString& p) {
@@ -139,6 +144,16 @@ bool ExclusionDraft::remove(const QString& p) {
   return changed;
 }
 
+bool ExclusionDraft::restoreRemoved(const QString& p) {
+  if (remove(p)) return true;
+  if (m_baselineKnown.next) return false;
+  const auto key = identityKey(p);
+  if (m_removedByIdentity.contains(key)) return false;
+  m_removed.insert(p);
+  m_removedByIdentity[key].append(p);
+  return true;
+}
+
 void ExclusionDraft::reset() {
   m_added.clear();
   m_removed.clear();
@@ -148,17 +163,24 @@ void ExclusionDraft::reset() {
   tscal.pendingNext.reset();
 }
 
-void ExclusionDraft::togglePersistence(PersistenceFlagDraft& flag) {
+void ExclusionDraft::setPersistence(PersistenceFlagDraft& flag, const bool enabled) {
+  if (flag.baseNext == enabled)
+    flag.pendingNext.reset();
+  else
+    flag.pendingNext = enabled;
+}
+
+void ExclusionDraft::cancelOrDisablePersistence(PersistenceFlagDraft& flag) {
   if (flag.pendingNext == true)
     flag.pendingNext.reset();
-  else if (flag.baseNext)
+  else if (flag.baseNext != false)
     flag.pendingNext = false;
 }
 
-void ExclusionDraft::enablePersistence(PersistenceFlagDraft& flag) {
+void ExclusionDraft::restorePersistence(PersistenceFlagDraft& flag) {
   if (flag.pendingNext == false)
     flag.pendingNext.reset();
-  else if (!flag.baseNext)
+  else if (flag.baseNext != true)
     flag.pendingNext = true;
 }
 

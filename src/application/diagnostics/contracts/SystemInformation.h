@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -60,8 +61,9 @@ struct SystemHardwareInfo {
   std::string cpuModel;
   GraphicsAdapterInfo graphicsAdapter;
   std::uint64_t totalMemoryBytes = 0;
-  std::vector<PhysicalMemoryModuleInfo> memoryModules;
-  std::uint32_t totalMemorySlots = 0;
+  std::uint64_t visibleMemoryBytes = 0;
+  std::optional<std::vector<PhysicalMemoryModuleInfo>> memoryModules;
+  std::optional<std::uint32_t> totalMemorySlots;
 };
 
 inline constexpr std::string_view physicalMemoryTypeName(const SmbiosMemoryType type) {

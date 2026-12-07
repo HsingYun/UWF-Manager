@@ -9,6 +9,6 @@ namespace uwf::ui {
 class OverlayHub;
 
 // Registers the application HUD endpoints without exposing concrete views to the controller.
-[[nodiscard]] std::unique_ptr<OverlayHub> createDefaultOverlayHub();
+[[nodiscard]] std::unique_ptr<OverlayHub> createDefaultOverlayHub(bool taskbarHubSupported);
 
 }  // namespace uwf::ui

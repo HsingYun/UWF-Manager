@@ -8,7 +8,7 @@
 #include "application/configuration/commands/UwfmgrCommand.h"
 
 namespace uwf::app {
-enum RecommendedExclusionSection {
+enum class RecommendedExclusionSection : int {
   Ceip = 1 << 0,
   Bits = 1 << 1,
   Network = 1 << 2,
@@ -17,6 +17,12 @@ enum RecommendedExclusionSection {
   Scep = 1 << 5,
   AllRecommendedSections = Ceip | Bits | Network | Dst | Defender | Scep
 };
+[[nodiscard]] constexpr int operator|(const RecommendedExclusionSection lhs, const RecommendedExclusionSection rhs) noexcept {
+  return static_cast<int>(lhs) | static_cast<int>(rhs);
+}
+[[nodiscard]] constexpr int operator|(const int lhs, const RecommendedExclusionSection rhs) noexcept { return lhs | static_cast<int>(rhs); }
+constexpr int& operator|=(int& lhs, const RecommendedExclusionSection rhs) noexcept { return lhs |= static_cast<int>(rhs); }
+[[nodiscard]] constexpr int operator&(const int lhs, const RecommendedExclusionSection rhs) noexcept { return lhs & static_cast<int>(rhs); }
 
 struct RecommendedExclusion {
   const char* description;

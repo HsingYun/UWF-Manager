@@ -24,6 +24,32 @@ enum class OperationFailureKind {
   Conflict,
   Protocol
 };
+[[nodiscard]] inline std::error_code operationErrorCode(const OperationFailureKind kind) noexcept {
+  switch (kind) {
+    case OperationFailureKind::Unsupported:
+      return std::make_error_code(std::errc::operation_not_supported);
+    case OperationFailureKind::Unavailable:
+      return std::make_error_code(std::errc::no_such_device);
+    case OperationFailureKind::AccessDenied:
+      return std::make_error_code(std::errc::permission_denied);
+    case OperationFailureKind::NotFound:
+      return std::make_error_code(std::errc::no_such_file_or_directory);
+    case OperationFailureKind::InvalidArgument:
+      return std::make_error_code(std::errc::invalid_argument);
+    case OperationFailureKind::Canceled:
+      return std::make_error_code(std::errc::operation_canceled);
+    case OperationFailureKind::ResourceExhausted:
+      return std::make_error_code(std::errc::not_enough_memory);
+    case OperationFailureKind::Conflict:
+      return std::make_error_code(std::errc::device_or_resource_busy);
+    case OperationFailureKind::Protocol:
+      return std::make_error_code(std::errc::protocol_error);
+    case OperationFailureKind::Failed:
+    case OperationFailureKind::Other:
+      return std::make_error_code(std::errc::io_error);
+  }
+  return std::make_error_code(std::errc::io_error);
+}
 struct OperationDiagnostic {
   int32_t code = 0;
   uint32_t result = 0;

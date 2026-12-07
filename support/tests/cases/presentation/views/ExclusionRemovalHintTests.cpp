@@ -62,17 +62,17 @@ struct Fixture {
 
   explicit Fixture(const Editor::Kind kind, const bool required = false, app::FileStagingConflictPolicy* conflicts = nullptr)
       : stagingRequired(required),
-        editor(std::make_shared<Editor>(kind, conflicts)),
+        editor(std::make_shared<Editor>(kind, app::ExclusionEditorDependencies{.conflicts = conflicts})),
         model(std::make_shared<presentation::ExclusionListViewModel>(editor)),
         widget(model, dialogs) {
     if (kind == Editor::Kind::File) {
-      model->setDriveLetter(QStringLiteral("Z:"));
+      editor->setDriveLetter(QStringLiteral("Z:"));
       path = QStringLiteral("Z:\\Data\\settings.bin");
     } else {
       editor->setFileStagingDataProbe([this] { return stagingRequired; });
       path = required ? QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\HsingYun\\UWF Manager") : QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\OrdinaryFixture");
     }
-    model->setBaseline({path}, {path});
+    editor->setBaseline({path}, {path});
     widget.resize(640, 320);
     widget.show();
     QCoreApplication::processEvents();
@@ -100,11 +100,11 @@ class ExclusionRemovalHintTests final : public QObject {
   void contextMenuWaitsForMetadataWithoutReadingOnTheUiThread() {
     auto browser = std::make_shared<MenuFileBrowser>();
     const auto release = qScopeGuard([browser] { browser->gate->release(); });
-    auto editor = std::make_shared<Editor>(Editor::Kind::File, nullptr, browser);
+    auto editor = std::make_shared<Editor>(Editor::Kind::File, app::ExclusionEditorDependencies{.files = browser});
     auto model = std::make_shared<presentation::ExclusionListViewModel>(editor);
     const QString path = QStringLiteral("Z:\\Data\\ready.bin");
-    model->setDriveLetter(QStringLiteral("Z:"));
-    model->setBaseline({}, {path});
+    editor->setDriveLetter(QStringLiteral("Z:"));
+    editor->setBaseline({}, {path});
     model->setCommitAvailability(true);
     uwf::simulation::FileDialogStub dialogs;
     ui::ExclusionListWidget widget(model, dialogs);
@@ -156,10 +156,11 @@ class ExclusionRemovalHintTests final : public QObject {
   void containingFolderRequiresAnAddressedVolume() {
     QFETCH(QString, drive);
     Fixture fixture(Editor::Kind::File);
-    fixture.model->setDriveLetter(drive);
+    fixture.editor->setDriveLetter(drive);
     fixture.widget.setReadOnly(true);
     QVERIFY(fixture.selectEntry());
     QCOMPARE(fixture.model->canBrowseFiles(), !drive.isEmpty());
+    QSignalSpy revealed(&fixture.widget, &ui::ExclusionListWidget::revealFileRequested);
     bool observed = false;
     bool enabled = false;
     QTimer::singleShot(0, &fixture.widget, [&] {
@@ -169,6 +170,7 @@ class ExclusionRemovalHintTests final : public QObject {
         if (action->text() == ui::I18n::tr("Open containing folder")) {
           observed = true;
           enabled = action->isEnabled();
+          if (enabled) action->trigger();
         }
       menu->close();
     });
@@ -177,6 +179,8 @@ class ExclusionRemovalHintTests final : public QObject {
     QVERIFY(QMetaObject::invokeMethod(fixture.list, "customContextMenuRequested", Qt::DirectConnection, Q_ARG(QPoint, point)));
     QVERIFY(observed);
     QCOMPARE(enabled, !drive.isEmpty());
+    QCOMPARE(revealed.size(), drive.isEmpty() ? 0 : 1);
+    if (!drive.isEmpty()) QCOMPARE(revealed.front().front().toString(), fixture.path);
     QVERIFY(fixture.dialogs.requests.isEmpty());
     QVERIFY(fixture.model->pendingAdded().isEmpty());
     QVERIFY(fixture.model->pendingRemoved().isEmpty());
@@ -190,7 +194,7 @@ class ExclusionRemovalHintTests final : public QObject {
   void volumeRegistrationControlsAddAndCurrentOnlyRestore() {
     QFETCH(bool, nextRegistered);
     Fixture fixture(Editor::Kind::File);
-    fixture.model->setBaseline({fixture.path}, nextRegistered ? QStringList{fixture.path} : QStringList{});
+    fixture.editor->setBaseline({fixture.path}, nextRegistered ? QStringList{fixture.path} : QStringList{});
     fixture.editor->setFileAddTargetAvailable(nextRegistered);
     auto* add = fixture.widget.findChild<QPushButton*>(QStringLiteral("primaryBtn"));
     QVERIFY(add);
@@ -290,7 +294,7 @@ class ExclusionRemovalHintTests final : public QObject {
     app::FileStagingConflictPolicy conflicts;
     Fixture fixture(Editor::Kind::File, false, &conflicts);
     QVERIFY(fixture.remove && fixture.list);
-    fixture.model->setBaseline(undo ? QStringList{} : QStringList{fixture.path}, undo ? QStringList{fixture.path} : QStringList{});
+    fixture.editor->setBaseline(undo ? QStringList{} : QStringList{fixture.path}, undo ? QStringList{fixture.path} : QStringList{});
     QVERIFY(fixture.selectEntry());
     if (undo) {
       fixture.remove->click();
@@ -298,8 +302,9 @@ class ExclusionRemovalHintTests final : public QObject {
       QVERIFY(fixture.selectEntry());
     }
     const auto selected = fixture.list->selectionModel()->selectedRows();
+    const auto expectedAction = undo ? QStringLiteral("Undo removal") : QStringLiteral("Restore for next session");
     QVERIFY(fixture.remove->isEnabled());
-    QCOMPARE(fixture.remove->toolTip(), QStringLiteral("Undo removal"));
+    QCOMPARE(fixture.remove->toolTip(), expectedAction);
     // A changed staged set updates eligibility without replacing the selected
     // rows or relying on a view to push editing state back into the model.
     conflicts.setStagedEntries({{app::FileStagingKind::File, fixture.path}});
@@ -315,12 +320,13 @@ class ExclusionRemovalHintTests final : public QObject {
     QVERIFY(fixture.editor->pendingAdded().isEmpty());
 
     // A delayed action revalidates the same state and presents the same reason.
+    const auto expectedLocalizedAction = undo ? ui::I18n::tr("Undo removal") : ui::I18n::tr("Restore for next session");
     bool failureShown = false;
     QVERIFY(test::driveModalDialog(
         fixture.widget, [&] { QVERIFY(QMetaObject::invokeMethod(&fixture.widget, "onRemove", Qt::DirectConnection)); },
         [&](QDialog& dialog) {
           const auto* body = dialog.findChild<ui::ContentHintBox*>();
-          failureShown = dialog.windowTitle() == ui::I18n::tr("Undo removal") && body && body->toPlainText() == reason;
+          failureShown = dialog.windowTitle() == expectedLocalizedAction && body && body->toPlainText() == reason;
           dialog.reject();
         }));
     QVERIFY(failureShown);
@@ -329,7 +335,7 @@ class ExclusionRemovalHintTests final : public QObject {
     QCOMPARE(fixture.list->selectionModel()->selectedRows(), selected);
     conflicts.setStagedEntries({});
     QVERIFY(fixture.remove->isEnabled());
-    QCOMPARE(fixture.remove->toolTip(), ui::I18n::tr("Undo removal"));
+    QCOMPARE(fixture.remove->toolTip(), expectedLocalizedAction);
     fixture.remove->click();
     QVERIFY(fixture.editor->pendingRemoved().isEmpty());
     QCOMPARE(fixture.editor->pendingAdded(), undo ? QStringList{} : QStringList{fixture.path});
@@ -370,19 +376,14 @@ class ExclusionRemovalHintTests final : public QObject {
     QStringList entries;
     for (int index = 0; index < 64; ++index)
       entries.append(registry ? QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Fixture%1").arg(index) : QStringLiteral("Z:\\Data\\entry%1.txt").arg(index));
-    fixture.model->setBaseline(entries, entries);
+    fixture.editor->setBaseline(entries, entries);
     QCoreApplication::processEvents();
     auto& pages = static_cast<ui::PathEntryListView*>(fixture.list)->pages();
     pages.setPageSize(5);
-    const auto pageButton = [&](const QString& name) -> QPushButton* {
-      for (auto buttons = fixture.widget.findChildren<QPushButton*>(); auto* button : std::as_const(buttons))
-        if (button->property("accessibleName").toString() == name) return button;
-      return nullptr;
-    };
-    auto* first = pageButton(QStringLiteral("First page"));
-    auto* previous = pageButton(QStringLiteral("Previous page"));
-    auto* next = pageButton(QStringLiteral("Next page"));
-    auto* last = pageButton(QStringLiteral("Last page"));
+    auto* first = uwf::test::buttonByAccessibleName(&fixture.widget, QStringLiteral("First page"));
+    auto* previous = uwf::test::buttonByAccessibleName(&fixture.widget, QStringLiteral("Previous page"));
+    auto* next = uwf::test::buttonByAccessibleName(&fixture.widget, QStringLiteral("Next page"));
+    auto* last = uwf::test::buttonByAccessibleName(&fixture.widget, QStringLiteral("Last page"));
     auto* add = fixture.widget.findChild<QPushButton*>(QStringLiteral("primaryBtn"));
     QVERIFY(first && previous && next && last && add);
     QVERIFY(!first->isEnabled());
@@ -432,6 +433,53 @@ class ExclusionRemovalHintTests final : public QObject {
     QVERIFY(fixture.editor->pendingRemoved().isEmpty());
     QVERIFY(!fixture.remove->isEnabled());
     QVERIFY(fixture.remove->toolTip().contains(QStringLiteral("File staging contains saved entries")));
+  }
+
+  void unknownNextBaselineBlocksCurrentOnlyRemovalWhileAllowingDraftUndo() {
+    Fixture fixture(Editor::Kind::File);
+    QVERIFY(fixture.remove && fixture.list);
+    const QString currentOnly = fixture.path;
+    const QString draftAdded = QStringLiteral("Z:\\Data\\draft.bin");
+    fixture.editor->setBaseline({currentOnly}, {}, {.next = false});
+
+    const auto selectPaths = [&](const QStringList& targets) {
+      fixture.list->clearSelection();
+      int matched = 0;
+      for (int row = 0; row < fixture.list->model()->rowCount(); ++row) {
+        const auto index = fixture.list->model()->index(row, 0);
+        const auto rowPath = index.data(presentation::PathRole).toString();
+        if (std::ranges::any_of(targets, [&](const QString& target) { return rowPath.compare(target, Qt::CaseInsensitive) == 0; })) {
+          fixture.list->selectionModel()->select(index, QItemSelectionModel::Select | QItemSelectionModel::Rows);
+          ++matched;
+        }
+      }
+      return matched == targets.size();
+    };
+
+    const QString expectedReason = QStringLiteral("The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.");
+    QVERIFY(selectPaths({currentOnly}));
+    QVERIFY(!fixture.remove->isEnabled());
+    QCOMPARE(fixture.remove->toolTip(), expectedReason);
+    QVERIFY(!fixture.editor->canRemoveSelection({currentOnly}));
+    QVERIFY(!fixture.editor->removeSelection({{currentOnly, std::nullopt}}));
+    QVERIFY(fixture.editor->pendingRemoved().isEmpty());
+
+    // A draft addition on the same volume can still be undone from the UI.
+    QCOMPARE(fixture.editor->addSelectedPath(draftAdded).outcome, Editor::ImportOutcome::Applied);
+    QCOMPARE(fixture.editor->pendingAdded(), QStringList{draftAdded});
+    QVERIFY(selectPaths({draftAdded}));
+    QVERIFY(fixture.remove->isEnabled());
+    fixture.remove->click();
+    QVERIFY(fixture.editor->pendingAdded().isEmpty());
+    QVERIFY(fixture.editor->pendingRemoved().isEmpty());
+
+    // Selecting both a draft addition and a Current-only entry blocks removal without partial edits.
+    QCOMPARE(fixture.editor->addSelectedPath(draftAdded).outcome, Editor::ImportOutcome::Applied);
+    QVERIFY(selectPaths({currentOnly, draftAdded}));
+    QVERIFY(!fixture.remove->isEnabled());
+    QCOMPARE(fixture.remove->toolTip(), expectedReason);
+    QVERIFY(!fixture.editor->removeSelection({{currentOnly, std::nullopt}, {draftAdded, std::nullopt}}));
+    QCOMPARE(fixture.editor->pendingAdded(), QStringList{draftAdded});
   }
 };
 }  // namespace

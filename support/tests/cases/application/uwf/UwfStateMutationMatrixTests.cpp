@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "UwfStateConsistencyFixture.h"
+#include "domain/uwf/model/OverlayType.h"
 
 namespace {
 using namespace uwf;
@@ -40,11 +41,11 @@ std::vector<Mutation> mutations() {
           SetBoolean{property, enabled}, std::move(state));
     }
   }
-  for (const auto type : {OverlayType::Ram, OverlayType::Disk}) {
+  for (const auto type : {core::OverlayType::RAM, core::OverlayType::Disk}) {
     auto state = initialState();
-    state.next.overlayType = static_cast<std::uint32_t>(type == OverlayType::Ram ? OverlayType::Disk : OverlayType::Ram);
-    state.next.overlayFlags = type == OverlayType::Ram ? 0x80000003u : 0x80000000u;
-    add(type == OverlayType::Ram ? "type-ram" : "type-disk", SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(type)}, std::move(state));
+    state.next.overlayType = static_cast<std::uint32_t>(type == core::OverlayType::RAM ? core::OverlayType::Disk : core::OverlayType::RAM);
+    state.next.overlayFlags = type == core::OverlayType::RAM ? 0x80000003u : 0x80000000u;
+    add(type == core::OverlayType::RAM ? "type-ram" : "type-disk", SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(type)}, std::move(state));
   }
   add("maximum-size", SetNumber{NumberProperty::MaximumOverlaySize, 6144}, initialState());
   add("warning-threshold", SetNumber{NumberProperty::WarningThreshold, 600}, initialState());
@@ -54,7 +55,7 @@ std::vector<Mutation> mutations() {
     state.current.filterEnabled = true;
     state.next = state.current;
     state.current.resetPersistentStateSavedMode = 1;
-    state.runtime.resetPersistentState = state.runtime.persistentRollbackState = mode == ResetMode::Preserve ? 1u : 0u;
+    state.runtime.reset.state = state.runtime.reset.rollbackState = mode == ResetMode::Preserve ? 1u : 0u;
     add(mode == ResetMode::Preserve ? "reset-preserve"
         : mode == ResetMode::Clear  ? "reset-clear"
                                     : "reset-saved",
@@ -67,7 +68,7 @@ std::vector<Mutation> mutations() {
                                                             : flags::readOnlyMedia;
     for (const bool enabled : {false, true}) {
       auto state = initialState();
-      state.next.overlayType = static_cast<std::uint32_t>(option == OverlayOption::ReadOnlyMedia ? OverlayType::Ram : OverlayType::Disk);
+      state.next.overlayType = static_cast<std::uint32_t>(option == OverlayOption::ReadOnlyMedia ? core::OverlayType::RAM : core::OverlayType::Disk);
       state.next.overlayFlags = 0x80000000u | (option == OverlayOption::Persistent ? flags::passthrough : 0u) | (enabled ? 0u : mask);
       const auto name = option == OverlayOption::Passthrough ? "passthrough" : option == OverlayOption::Persistent ? "persistent" : "rom";
       add(std::string(name) + (enabled ? "-enable" : "-disable"), SetOverlayOption{option, enabled}, std::move(state));
@@ -90,13 +91,13 @@ std::vector<Mutation> mutations() {
       add(std::string(registry ? "registry-" : "file-") + name, std::move(request), std::move(state), 0, action == ExclusionAction::Clear);
     }
   }
-  for (const auto type : {OverlayType::Ram, OverlayType::Disk}) {
+  for (const auto type : {core::OverlayType::RAM, core::OverlayType::Disk}) {
     auto state = initialState();
     state.next.overlayType = static_cast<std::uint32_t>(type);
     state.next.overlayFlags = 0x80000002u;
     state.next.volumes.at(volumeC).swapfileSize = 9;
     state.next.volumes.at(volumeD).swapfileSize = 1;
-    add(type == OverlayType::Ram ? "swap-existing-ram" : "swap-existing-disk", CreateSwapfile{volumeC}, std::move(state), 1);
+    add(type == core::OverlayType::RAM ? "swap-existing-ram" : "swap-existing-disk", CreateSwapfile{volumeC}, std::move(state), 1);
   }
   for (const int operation : {0, 1, 2, 3}) {
     auto state = initialState();
@@ -172,7 +173,7 @@ void verifyNativeMutation(const Request& request, const Fake::State& before, con
     switch (number->property) {
       case NumberProperty::OverlayType:
         QCOMPARE(after.next.overlayType, number->value);
-        if (number->value == static_cast<std::uint32_t>(OverlayType::Ram))
+        if (number->value == static_cast<std::uint32_t>(core::OverlayType::RAM))
           QCOMPARE(after.next.overlayFlags & (flags::passthrough | flags::persistent), 0u);
         else
           QVERIFY((after.next.overlayFlags & flags::passthrough) != 0);
@@ -190,15 +191,15 @@ void verifyNativeMutation(const Request& request, const Fake::State& before, con
         break;
       case NumberProperty::ResetPersistentState: {
         const auto desired = number->value == static_cast<std::uint32_t>(ResetMode::Saved) ? before.current.resetPersistentStateSavedMode : number->value;
-        QCOMPARE(after.runtime.resetPersistentState, desired);
+        QCOMPARE(after.runtime.reset.state, desired);
         // The header is native model data, deliberately absent from GlobalFacts.
-        QCOMPARE(after.runtime.persistentRollbackState, desired);
+        QCOMPARE(after.runtime.reset.rollbackState, desired);
         break;
       }
       case NumberProperty::ResetPersistentStateSavedMode:
         QCOMPARE(after.next.resetPersistentStateSavedMode, number->value);
         QCOMPARE(after.current.resetPersistentStateSavedMode, before.current.resetPersistentStateSavedMode);
-        QCOMPARE(after.runtime.resetPersistentState, before.runtime.resetPersistentState);
+        QCOMPARE(after.runtime.reset.state, before.runtime.reset.state);
         break;
       default:
         QFAIL("Unexpected numeric mutation in the success matrix");
@@ -228,12 +229,12 @@ void verifyNativeMutation(const Request& request, const Fake::State& before, con
       QCOMPARE(std::ranges::find(entries, registry->key) != entries.end(), registry->action == ExclusionAction::Add);
     QCOMPARE(after.current, before.current);
   } else if (std::holds_alternative<CreateSwapfile>(request)) {
-    QCOMPARE(after.next.overlayType, static_cast<std::uint32_t>(OverlayType::Disk));
+    QCOMPARE(after.next.overlayType, static_cast<std::uint32_t>(core::OverlayType::Disk));
     QCOMPARE(after.next.volumes.at(volumeC).swapfileSize, 1u);
     QCOMPARE(after.next.volumes.at(volumeD).swapfileSize, 0u);
     QVERIFY((after.next.overlayFlags & flags::passthrough) != 0);
     QCOMPARE(after.next.overlayFlags & flags::persistent,
-             before.next.overlayType == static_cast<std::uint32_t>(OverlayType::Disk) ? 0u : before.next.overlayFlags & flags::persistent);
+             before.next.overlayType == static_cast<std::uint32_t>(core::OverlayType::Disk) ? 0u : before.next.overlayFlags & flags::persistent);
   } else if (std::holds_alternative<CommitFile>(request)) {
     QCOMPARE(fixture.native->readFile(volumeC, filePath), std::optional<std::string>{"after"});
     QCOMPARE(fixture.native->visibleFile(volumeC, filePath), std::optional<std::string>{"after"});
@@ -254,7 +255,7 @@ void verifyNativeMutation(const Request& request, const Fake::State& before, con
   } else if (const auto* power = std::get_if<Power>(&request)) {
     QCOMPARE(after.powerRequests.size(), before.powerRequests.size() + 1);
     QCOMPARE(after.powerRequests.back(), power->action);
-    QVERIFY(after.runtime.shutdownPending);
+    QVERIFY(after.runtime.host.shutdownPending);
     QCOMPARE(after.current, before.current);
     QCOMPARE(after.next, before.next);
   } else {
@@ -283,16 +284,16 @@ class UwfStateMutationMatrixTests final : public QObject {
         initial.current.filterEnabled = true;
         initial.current.resetPersistentStateSavedMode = 1;
         initial.next = initial.current;
-        forget = [](UwfStateFacts& facts) { facts.current.savedMode = Fact<std::uint32_t>::unknown(); };
+        forget = [](UwfStateFacts& facts) { facts.current.savedMode = std::nullopt; };
         break;
       case 1:
         initial.next.overlayFlags = 0x80000003u;
-        request = SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(OverlayType::Ram)};
-        forget = [](UwfStateFacts& facts) { facts.next.overlayType = Fact<std::uint32_t>::unknown(); };
+        request = SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(core::OverlayType::RAM)};
+        forget = [](UwfStateFacts& facts) { facts.next.overlayType = std::nullopt; };
         break;
       case 2:
         initial.current.filterEnabled = true;
-        initial.current.overlayType = static_cast<std::uint32_t>(OverlayType::Ram);
+        initial.current.overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
         initial.current.overlayFlags = flags::readOnlyMedia;
         for (auto& [id, volume] : initial.current.volumes) {
           (void)id;
@@ -300,7 +301,7 @@ class UwfStateMutationMatrixTests final : public QObject {
         }
         initial.next = initial.current;
         request = SetBoolean{BooleanProperty::HormEnabled, true};
-        forget = [](UwfStateFacts& facts) { facts.runtime.horm = Fact<bool>::unknown(); };
+        forget = [](UwfStateFacts& facts) { facts.runtime.horm = std::nullopt; };
         break;
       case 3:
         initial.current.filterEnabled = true;
@@ -308,12 +309,12 @@ class UwfStateMutationMatrixTests final : public QObject {
         initial.next.filterEnabled = false;
         initial.next.servicingEnabled = false;
         request = SetBoolean{BooleanProperty::FilterEnabled, true};
-        forget = [](UwfStateFacts& facts) { facts.current.servicingEnabled = Fact<bool>::unknown(); };
+        forget = [](UwfStateFacts& facts) { facts.current.servicingEnabled = std::nullopt; };
         break;
       case 4:
         initial.next.volumes.at(volumeC).fileExclusions = {"\\Zulu", "\\Existing", "\\Existing", "\\alpha"};
         request = EditFileExclusion{volumeC, "\\New", ExclusionAction::Add};
-        forget = [](UwfStateFacts& facts) { facts.next.volumes.at(volumeC).fileExclusions = Fact<std::vector<std::string>>::unknown(); };
+        forget = [](UwfStateFacts& facts) { facts.next.volumes.findMutable(volumeC)->fileExclusions = std::nullopt; };
         break;
       default:
         QFAIL("Unexpected unobserved input row");
@@ -388,7 +389,7 @@ class UwfStateMutationMatrixTests final : public QObject {
     QCOMPARE(fixture.refreshes->value, expectedRefreshes);
     const std::vector<Request> expectedWrites = row.emptyClear ? std::vector<Request>{} : std::vector<Request>{primitive};
     // A failed completion receipt must never replay the primitive. Before faults
-    // are attempted once, but never enter the captured native implementation.
+    // are attempted once, but never reach the underlying backend operation.
     QCOMPARE(fixture.writes(), expectedWrites);
     const auto primitives = fixture.native->primitiveRequests();
     QCOMPARE(std::ranges::count(primitives, primitive), faultMode == 1 || row.emptyClear ? 0 : 1);

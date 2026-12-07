@@ -24,9 +24,9 @@ class CommitTraversalSource {
   [[nodiscard]] virtual std::string driveLetterForPath(const QString& path) const = 0;
   // Reuse this observation's bound volume when the source can map it directly.
   [[nodiscard]] virtual std::string driveLetterForPath(const QString& path, const FileCommitTarget&) const { return driveLetterForPath(path); }
-  // Resolve the actual mounted volume, not its display drive letter. Failures
-  // remain errors. A scan reuses identities emitted by its enumeration; execution
-  // resolves the selected path again before a later operation.
+  // Bind the selected volume root to its GUID and retain its relative path.
+  // A descendant mount cannot substitute a different UWF volume. A scan reuses
+  // emitted identities; execution rechecks the selected address before a write.
   [[nodiscard]] virtual FileCommitTarget resolveFileTarget(const QString& path) const = 0;
   // Children are published immediately. A returned error describes an incomplete
   // enumeration and never invalidates already discovered siblings.

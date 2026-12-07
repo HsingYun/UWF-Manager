@@ -3,24 +3,30 @@
 #pragma once
 
 #include <QList>
-#include <functional>
+#include <map>
+#include <memory>
+#include <stop_token>
 #include <string>
+#include <vector>
 
-#include "application/configuration/contracts/ConfigurationEditing.h"
-#include "application/configuration/importing/ImportReport.h"
+#include "application/configuration/editing/ConfigurationEditSessionState.h"
+#include "application/staging/editing/FileStagingConflictPolicy.h"
 
 namespace uwf::app {
-class ExclusionEditor;
-class OverlayPolicyEditor;
-using DriveResolver = std::function<std::string(const std::string&)>;
-using AllVolumeProtectionImporter = std::function<ExclusionImportOutcome(bool)>;
-// Runtime maintenance has its own Current capability/admission rules. This
-// callback stages an explicit intent; importing never executes the command.
-using MaintenanceCommandImporter = std::function<ExclusionImportOutcome(const UwfmgrCommand&)>;
-
-[[nodiscard]] QList<ImportResult> applyImportCommands(const QList<app::UwfmgrCommand>& commands, GlobalConfigurationEditing* global,
-                                                      const VolumeConfigurationEditors& volumes, ExclusionEditor* registry, const DriveResolver& resolveDrive,
-                                                      OverlayPolicyEditor* policy = nullptr, const AllVolumeProtectionImporter& stageAll = {},
-                                                      const MaintenanceCommandImporter& stageMaintenance = {});
-
+class ConfigurationImporter final {
+ public:
+  struct ResolvedDrive {
+    std::string driveLetter;
+    std::string error;
+  };
+  struct PreparedBatch {
+    std::map<std::string, ResolvedDrive> resolvedDrives;
+    std::vector<FileStagingConflictPolicy::PrecheckCache> volumeConflicts;
+  };
+  [[nodiscard]] static ImportOperation prepare(const std::shared_ptr<ConfigurationEditSession::State>& state);
+  [[nodiscard]] static ImportReport apply(ConfigurationEditSession& session, const std::shared_ptr<ConfigurationEditSession::State>& state,
+                                          const QList<UwfmgrCommand>& commands, const PreparedBatch& prepared);
+  [[nodiscard]] static QList<ImportResult> evaluate(const std::shared_ptr<ConfigurationEditSession::State>& state, const QList<UwfmgrCommand>& commands,
+                                                    const PreparedBatch& prepared, std::stop_token stop = {});
+};
 }  // namespace uwf::app

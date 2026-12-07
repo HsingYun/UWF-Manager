@@ -4,21 +4,18 @@
 
 #include <QFontMetricsF>
 #include <QHBoxLayout>
-#include <QPainter>
 #include <QTextLayout>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
 
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/feedback/StatusBadge.h"
 #include "presentation/controls/layout/AlignedGraphic.h"
+#include "presentation/controls/layout/GroupedCardRow.h"
 #include "presentation/controls/tables/RecyclingListView.h"
 #include "presentation/controls/text/IconView.h"
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/design/controls/ControlShape.h"
-#include "presentation/design/painting/BadgePainting.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/viewmodels/configuration/ApplyPlanViewModel.h"
 
@@ -53,9 +50,9 @@ int textHeight(QString text, const QFont& font, const int width) {
   layout.endLayout();
   return static_cast<int>(std::ceil(lines * font.pixelSize() * 1.6));
 }
-class ChangeRow final : public QWidget {
+class ChangeRow final : public GroupedCardRow {
  public:
-  ChangeRow(const bool heading, QWidget* parent) : QWidget(parent), m_heading(heading) {
+  ChangeRow(const bool heading, QWidget* parent) : GroupedCardRow(heading, parent) {
     auto* layout = new QHBoxLayout(this);
     layout->setSpacing(heading ? 8 : 16);
     if (heading) {
@@ -85,7 +82,7 @@ class ChangeRow final : public QWidget {
       m_before->setColorRole(design::Color::Faint);
       m_before->setWordWrap(true);
       m_before->setFixedWidth(130);
-      auto* arrow = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/arrow.svg")), 20, design::Color::Faint, this);
+      auto* arrow = new IconView(QIcon(QStringLiteral(":/icons/arrow.svg")), 20, design::Color::Faint, this);
       arrow->setObjectName(QStringLiteral("applyPlanChangeArrow"));
       m_arrowCell = new QWidget(this);
       m_arrowCell->setFixedWidth(24);
@@ -104,16 +101,16 @@ class ChangeRow final : public QWidget {
       layout->addWidget(m_after);
       layout->addWidget(m_badge);
     }
-    connect(&DesignSystem::instance(), &DesignSystem::changed, this, qOverload<>(&QWidget::update));
   }
   void bind(const QModelIndex& index) {
-    if (m_heading) {
+    if (isHeading()) {
       m_title->setText(index.data().toString());
       layout()->setContentsMargins(17, 11, 17, 10);
-      m_icon->setIcon(ThemeManager::instance().icon(index.data(Qt::DecorationRole).toString()));
+      m_icon->setIcon(QIcon(index.data(Qt::DecorationRole).toString()));
     } else {
       const bool path = index.data(Model::PathRole).toBool();
-      m_last = index.data(Model::LastRole).toBool();
+      const bool last = index.data(Model::LastRole).toBool();
+      setLastInGroup(last);
       m_value->setFont(rowFont(13, QFont::Normal, path));
       const auto title = index.data().toString();
       if (m_value->toPlainText() != title) m_value->setPlainText(title);
@@ -126,37 +123,12 @@ class ChangeRow final : public QWidget {
       m_arrowCell->setVisible(!path);
       m_after->setVisible(!path);
       m_badge->setVisible(path);
-      layout()->setContentsMargins(19, 11, 19, 11 + (m_last ? 17 : 0));
+      layout()->setContentsMargins(19, 11, 19, 11 + (last ? 17 : 0));
     }
     update();
   }
 
- protected:
-  void paintEvent(QPaintEvent*) override {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    QRectF bounds(rect());
-    if (m_last) bounds.setBottom(bounds.bottom() - 16);
-    painter.setClipRect(bounds);
-    auto frame = bounds;
-    if (m_heading)
-      frame.setBottom(frame.bottom() + 6);
-    else {
-      frame.setTop(frame.top() - 6);
-      if (!m_last) frame.setBottom(frame.bottom() + 6);
-    }
-    const auto& colors = DesignSystem::instance();
-    paintControlShape(painter, frame, 6, colors.color(m_heading ? design::Color::SurfaceSoft : design::Color::Surface),
-                      colors.color(design::Color::LineStrong));
-    if (!m_last) {
-      painter.setPen(colors.color(design::Color::LineStrong));
-      painter.drawLine(QPointF(0, bounds.bottom() - .5), QPointF(bounds.right(), bounds.bottom() - .5));
-    }
-  }
-
  private:
-  bool m_heading;
-  bool m_last = false;
   TextLabel* m_title = nullptr;
   ContentHintBox* m_value = nullptr;
   TextLabel* m_description = nullptr;
@@ -186,7 +158,7 @@ RecyclingListView* createApplyPlanList(Model& model, QWidget* commands, QWidget*
       return QSize(width, layout->hasHeightForWidth() ? layout->totalHeightForWidth(width) : layout->sizeHint().height());
     }
     const bool path = index.data(Model::PathRole).toBool();
-    const int trailing = path ? statusBadgeSize(index.data(Model::AfterRole).toString(), rowFont(11), {}).width() + 16 : 130 + 24 + 155 + 48;
+    const int trailing = path ? StatusBadge::measureSize(index.data(Model::AfterRole).toString(), rowFont(11)).width() + 16 : 130 + 24 + 155 + 48;
     const int nameWidth = std::max(1, width - 38 - trailing);
     int height = textHeight(index.data().toString(), rowFont(13, QFont::Normal, path), nameWidth);
     const auto description = index.data(Model::DescriptionRole).toString();

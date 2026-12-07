@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QObject>
+#include <QPersistentModelIndex>
 #include <QPointer>
 #include <QTimer>
 
@@ -30,6 +31,7 @@ class HoverHintController : public QObject {
   QPointer<QWidget> m_rootWindow;
   QPointer<TransientLabel> m_target;
   QPointer<QWidget> m_source;
+  QPersistentModelIndex m_lastItemIndex;
   QString m_hint;
   QTimer m_delay{this};
 };

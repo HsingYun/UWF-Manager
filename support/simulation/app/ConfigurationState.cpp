@@ -14,7 +14,7 @@ core::UwfSnapshot editableSnapshot() {
   snapshot.next.overlay = {core::OverlayType::Disk, 8192, 4096, 6144};
   snapshot.runtime = {3072, 1024, 0, false};
   snapshot.runtime.hormEnabled = false;
-  snapshot.runtime.currentOverlayFlags = 0;
+  snapshot.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(0);
   snapshot.runtime.systemVolumeProtected = true;
   snapshot.current.volumes.push_back({fixtureVolumeCName, "C:", true, core::VolumeBinding::DriveLetter, std::string("C:")});
   snapshot.next.volumes.push_back({fixtureVolumeCName, "C:", true, core::VolumeBinding::DriveLetter, std::string("C:")});

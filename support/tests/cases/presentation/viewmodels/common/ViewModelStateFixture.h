@@ -20,7 +20,7 @@ inline core::UwfSnapshot snapshot() {
   result.runtime.romDisposition = 0;
   result.runtime.fullCommit = false;
   result.runtime.hormEnabled = false;
-  result.runtime.currentOverlayFlags = 0;
+  result.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(0);
   result.runtime.systemVolumeProtected = true;
   return result;
 }
@@ -39,8 +39,11 @@ inline core::VolumeInfo disk(const std::string& letter = "C:") {
 class FakeStateSource final : public app::ApplicationStateSource {
  public:
   app::ApplicationState next;
+  app::UwfCapability capability = app::UwfCapability::Available;
   bool fail = false;
-  ReadOperation readOperation(uwf::app::UwfCapability) override {
+  app::UwfCapability uwfCapability() const override { return capability; }
+  ReadOperation publishedOperation() override { return readOperation(); }
+  ReadOperation readOperation() override {
     return [candidate = next, failed = fail](std::stop_token) {
       if (failed) throw std::runtime_error("snapshot failed");
       return candidate;

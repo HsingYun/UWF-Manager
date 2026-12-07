@@ -30,28 +30,40 @@
 #include <QStyleOptionSlider>
 #include <QTest>
 #include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QTextFragment>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <memory>
+#include <utility>
 
+#include "application/files/contracts/FileBrowser.h"
+#include "application/power/contracts/PowerTypes.h"
 #include "cases/presentation/views/widgets/WidgetUiFixture.h"
 #include "presentation/appearance/AppearanceTransition.h"
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
-#include "presentation/appearance/WindowAppearance.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/inputs/CodeEditor.h"
 #include "presentation/controls/layout/Surface.h"
 #include "presentation/controls/layout/VerticalScrollArea.h"
 #include "presentation/controls/navigation/CommandBar.h"
+#include "presentation/controls/navigation/Disclosure.h"
+#include "presentation/design/controls/ControlAnimation.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/PanelDialog.h"
-#include "presentation/views/shell/WindowChromeController.h"
+#include "presentation/platform/WindowAppearance.h"
+#include "presentation/platform/WindowChromeController.h"
+#include "presentation/viewmodels/files/FilePickerViewModel.h"
+#include "presentation/views/files/FilePickerDialog.h"
+#include "presentation/views/power/PowerActionDialog.h"
 #include "presentation/views/shell/WindowTitleBar.h"
+#include "support/ui/DialogControls.h"
 #include "support/ui/WidgetInput.h"
 #include "support/visual/VisualGeometry.h"
 #include "support/visual/WidgetCapture.h"
@@ -75,6 +87,7 @@ class WidgetAppearanceTests final : public QObject {
   void appearanceChangesRespectOwnerLifetimes();
   void themeIconsReuseParsedAssets();
   void themeRoundTripRefreshesLiveSurfacesEditorsAndLinks();
+  void dialogsRefreshDynamicAssetsOnLiveThemeChange();
   void productionStylesKeepFullDialogScrollbarsAndTheirCorners();
   void dialogScrollbarTracksPreserveBackdropAlpha();
 };
@@ -95,7 +108,7 @@ void WidgetAppearanceTests::systemBackdropStartsSolidUntilConfirmed() {
   QWidget host;
   prepareWindowBackdrop(&host);
   QVERIFY(!host.testAttribute(Qt::WA_WState_Created));
-  QVERIFY(!host.property("systemBackdropActive").toBool());
+  QVERIFY(!isSystemBackdropActive(&host));
   Surface surface(design::Color::Window, &host);
   surface.setBackdropOpacity(0);
   surface.resize(160, 100);
@@ -127,7 +140,7 @@ void WidgetAppearanceTests::systemBackdropKeepsNativeFrameAndFallsBackToSolid() 
   QVERIFY(style & WS_MAXIMIZEBOX);
   int material = 0;
   const bool supported = SUCCEEDED(DwmGetWindowAttribute(handle, 38, &material, sizeof(material)));
-  if (host.property("systemBackdropActive").toBool()) {
+  if (isSystemBackdropActive(&host)) {
     QVERIFY(supported);
     QCOMPARE(material, 2);
     QImage layer(surface->size(), QImage::Format_ARGB32_Premultiplied);
@@ -136,9 +149,9 @@ void WidgetAppearanceTests::systemBackdropKeepsNativeFrameAndFallsBackToSolid() 
     QVERIFY(uwf::test::colorCoverage(layer, Qt::transparent, uwf::test::interiorRegion(surface->rect())) >= uwf::test::kVisualMinimumCoverage);
   }
   const auto geometry = host.geometry();
-  host.setProperty("systemBackdropForceSolid", true);
+  setSystemBackdropForceSolid(&host, true);
   refreshWindowBackdrop(&host);
-  QVERIFY(!host.property("systemBackdropActive").toBool());
+  QVERIFY(!isSystemBackdropActive(&host));
   QCOMPARE(host.geometry(), geometry);
   QVERIFY(uwf::test::colorCoverage(surface->grab().toImage(), DesignSystem::instance().color(design::Color::Window),
                                    uwf::test::interiorRegion(surface->rect())) >= uwf::test::kVisualMinimumCoverage);
@@ -153,16 +166,16 @@ void WidgetAppearanceTests::systemBackdropKeepsNativeFrameAndFallsBackToSolid() 
   dialog.activateWindow();
   QVERIFY(QTest::qWaitForWindowActive(&dialog));
   refreshWindowBackdrop(&dialog);
-  QVERIFY(dialog.property("systemBackdropRequested").toBool());
+  QVERIFY(isSystemBackdropRequested(&dialog));
   QVERIFY(!(GetWindowLongPtrW(reinterpret_cast<HWND>(dialog.winId()), GWL_EXSTYLE) & WS_EX_LAYERED));
-  dialog.setProperty("systemBackdropForceSolid", true);
+  setSystemBackdropForceSolid(&dialog, true);
   refreshWindowBackdrop(&dialog);
-  QVERIFY(!dialog.property("systemBackdropActive").toBool());
+  QVERIFY(!isSystemBackdropActive(&dialog));
   // The opt-in must never change HUB or other ordinary widget surfaces.
   QWidget plain;
   (void)plain.winId();
   applyWindowAppearance(&plain);
-  QVERIFY(!plain.property("systemBackdropRequested").toBool());
+  QVERIFY(!isSystemBackdropRequested(&plain));
 }
 
 void WidgetAppearanceTests::systemBackdropRejectsMismatchedReadback_data() {
@@ -187,16 +200,16 @@ void WidgetAppearanceTests::systemBackdropRejectsMismatchedReadback() {
   host.resize(500, 280);
   host.show();
   refreshWindowBackdrop(&host);
-  if (!host.property("systemBackdropActive").toBool()) QSKIP("Native system backdrop is unavailable");
+  if (!isSystemBackdropActive(&host)) QSKIP("Native system backdrop is unavailable");
 
   // Change only the native material, leaving the application's cached request
   // intact. A refresh must verify the material before retaining transparency.
   const auto handle = reinterpret_cast<HWND>(host.winId());
   const int noBackdrop = 1;
   QVERIFY(SUCCEEDED(DwmSetWindowAttribute(handle, 38, &noBackdrop, sizeof(noBackdrop))));
-  QCOMPARE(host.property("systemBackdropConfiguredType").toInt(), 2);
+  QCOMPARE(systemBackdropConfiguredType(&host), 2);
   refreshWindowBackdrop(&host);
-  QVERIFY(!host.property("systemBackdropActive").toBool());
+  QVERIFY(!isSystemBackdropActive(&host));
   QVERIFY(uwf::test::colorCoverage(surface->grab().toImage(), DesignSystem::instance().color(design::Color::Window),
                                    uwf::test::interiorRegion(surface->rect())) >= uwf::test::kVisualMinimumCoverage);
 }
@@ -235,7 +248,7 @@ void WidgetAppearanceTests::systemBackdropFollowsRepeatedThemeChanges() {
         QCOMPARE(nativeDark != FALSE, target == uwf::app::Theme::Dark);
         QVERIFY(!(GetWindowLongPtrW(handle, GWL_EXSTYLE) & WS_EX_LAYERED));
       }
-      if (host.property("systemBackdropActive").toBool()) {
+      if (isSystemBackdropActive(&host)) {
         QImage layer(surface->size(), QImage::Format_ARGB32_Premultiplied);
         layer.fill(Qt::transparent);
         surface->render(&layer, QPoint(), QRegion(), QWidget::DrawChildren);
@@ -292,22 +305,22 @@ void WidgetAppearanceTests::lightUtilityHoverMatchesTheH5ColorAfterThemeChanges(
     uwf::ui::ThemeManager::instance().apply(theme);
     for (auto* control : {button, refresh}) {
       uwf::test::moveMouse(host, QPoint(680, 220));
-      QTRY_COMPARE(control->property("designHover").toReal(), 0.0);
+      QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(control).hover, 0.0);
       uwf::test::moveMouse(*control);
-      QTRY_COMPARE(control->property("designHover").toReal(), 1.0);
+      QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(control).hover, 1.0);
       const QRectF fillRegion(control->width() * .1, control->height() * .25, control->width() * .15, control->height() * .5);
       QVERIFY(uwf::test::colorCoverage(control->grab().toImage(),
                                        QColor(theme == uwf::app::Theme::Light ? QStringLiteral("#dce3ec") : QStringLiteral("#333841")),
                                        fillRegion) >= uwf::test::kVisualMinimumCoverage);
       uwf::test::pressMouse(control, Qt::LeftButton);
-      QTRY_COMPARE(control->property("designPress").toReal(), 1.0);
+      QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(control).press, 1.0);
       QVERIFY(uwf::test::colorCoverage(control->grab().toImage(),
                                        QColor(theme == uwf::app::Theme::Light ? QStringLiteral("#cbd5e2") : QStringLiteral("#3c424c")),
                                        fillRegion) >= uwf::test::kVisualMinimumCoverage);
       uwf::test::releaseMouse(control, Qt::LeftButton);
-      QTRY_COMPARE(control->property("designPress").toReal(), 0.0);
+      QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(control).press, 0.0);
       uwf::test::moveMouse(host, QPoint(680, 220));
-      QTRY_COMPARE(control->property("designHover").toReal(), 0.0);
+      QTRY_COMPARE(uwf::ui::ControlAnimation::currentStates(control).hover, 0.0);
       control->setEnabled(false);
       const auto disabled = control->grab().toImage();
       uwf::test::moveMouse(*control);
@@ -514,7 +527,7 @@ void WidgetAppearanceTests::dialogScrollbarTracksPreserveBackdropAlpha() {
   using namespace uwf::ui;
   Surface host(design::Color::Window);
   host.setAttribute(Qt::WA_TranslucentBackground);
-  host.setProperty("systemBackdropActive", true);
+  setSystemBackdropActive(&host, true);
   host.setBackdropOpacity(0);
   auto* layout = new QVBoxLayout(&host);
   layout->setContentsMargins(0, 0, 0, 0);
@@ -561,6 +574,125 @@ void WidgetAppearanceTests::dialogScrollbarTracksPreserveBackdropAlpha() {
         QVERIFY(uwf::test::saveScreenshot(host, QStringLiteral("transparent-scrollbar-%1-%2-%3").arg(static_cast<int>(theme)).arg(end).arg(state), state == 2));
       }
     }
+  }
+}
+
+void WidgetAppearanceTests::dialogsRefreshDynamicAssetsOnLiveThemeChange() {
+  struct StubFileBrowser final : uwf::app::FileBrowser {
+    QVector<uwf::app::FileBrowserEntry> list(const QString& path, std::stop_token) const override {
+      return {{path + QStringLiteral("/alpha.txt"), QStringLiteral("alpha.txt"), false}};
+    }
+    uwf::app::FileBrowserEntry inspect(const QString& path) const override { return {path, QStringLiteral("root"), true}; }
+    QVector<uwf::app::FileBrowserPlace> places() const override {
+      return {{QStringLiteral("System"), QStringLiteral("C:/"), true, true, uwf::app::FileBrowserPlaceKind::Custom}};
+    }
+    void createDirectory(const QString&) const override {}
+    void renameEntry(const QString&, const QString&) const override {}
+  };
+  auto averageOpaqueInkLuminance = [](const QImage& image) {
+    double sum = 0.0;
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+      for (int x = 0; x < image.width(); ++x) {
+        const QColor c = image.pixelColor(x, y);
+        if (c.alpha() >= 40) {
+          sum += 0.2126 * c.redF() + 0.7152 * c.greenF() + 0.0722 * c.blueF();
+          ++count;
+        }
+      }
+    }
+    return count > 0 ? sum / count : -1.0;
+  };
+
+  auto& theme = uwf::ui::ThemeManager::instance();
+  const auto previousTheme = theme.current();
+  const auto restoreTheme = qScopeGuard([&] { theme.apply(previousTheme); });
+  theme.apply(uwf::app::Theme::Light);
+
+  // 1. PowerActionDialog failure details live theme switch updates rich-text foreground color.
+  {
+    uwf::app::FileStagingCommitResult commitResult;
+    commitResult.discoveredFiles = 1;
+    commitResult.failures.append({QStringLiteral("C:\\staged\\locked.dat"), uwf::app::FileStagingCommitFailureKind::ProviderFailure,
+                                  QStringLiteral("Access denied"), std::nullopt});
+    bool inspected = false;
+    QVERIFY(uwf::test::driveModalDialog(
+        *this,
+        [&] {
+          static_cast<void>(uwf::ui::runPowerActionDialog(
+              nullptr, {uwf::app::PowerAction::Restart, [commitResult]() -> std::optional<uwf::app::PowerStagingPreparation> {
+                          return uwf::app::PowerStagingFailure{QStringLiteral("Commit failed"), commitResult};
+                        }}));
+        },
+        [&](QDialog& active) {
+          auto* details = active.findChild<uwf::ui::ContentHintBox*>(QStringLiteral("powerStagingFailureDetails"));
+          auto* disclosure = active.findChild<uwf::ui::Disclosure*>(QStringLiteral("powerFailureDisclosure"));
+          QVERIFY(details && disclosure);
+          QTRY_VERIFY_WITH_TIMEOUT(disclosure->isVisibleTo(&active), 5000);
+          disclosure->setOpen(true);
+          QTRY_VERIFY(!details->toPlainText().isEmpty());
+
+          const auto firstBlockColor = [&] {
+            QTextCursor c(details->document()->begin());
+            c.movePosition(QTextCursor::NextCharacter);
+            return c.charFormat().foreground().color();
+          };
+          const QColor lightExpected = uwf::ui::DesignSystem::instance().color(uwf::ui::design::Color::Text);
+          QCOMPARE(firstBlockColor(), lightExpected);
+
+          theme.apply(uwf::app::Theme::Dark);
+          QCoreApplication::processEvents();
+          const QColor darkExpected = uwf::ui::DesignSystem::instance().color(uwf::ui::design::Color::Text);
+          QVERIFY(darkExpected != lightExpected);
+          QCOMPARE(firstBlockColor(), darkExpected);
+
+          inspected = true;
+          active.reject();
+        }));
+    QVERIFY(inspected);
+  }
+
+  // 2. FilePickerDialog has no inline stylesheet and dynamically re-tints QLineEdit folder action on theme switch.
+  {
+    theme.apply(uwf::app::Theme::Light);
+    auto browser = std::make_shared<StubFileBrowser>();
+    auto model = std::make_shared<uwf::presentation::FilePickerViewModel>(uwf::presentation::FilePickerViewModel::Mode::OpenFile, browser);
+    model->start(QStringLiteral("C:/"));
+    uwf::ui::FilePickerDialog picker(model, QStringLiteral("Select file"));
+    picker.resize(760, 520);
+    picker.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&picker));
+    QVERIFY(picker.styleSheet().isEmpty());
+    for (auto descendants = picker.findChildren<QWidget*>(); const auto* descendant : std::as_const(descendants))
+      QVERIFY2(descendant->styleSheet().isEmpty(), qUtf8Printable(descendant->objectName()));
+
+    auto* address = picker.findChild<QLineEdit*>(QStringLiteral("pickerAddress"));
+    QVERIFY(address);
+    QVERIFY(!address->actions().isEmpty());
+    QAction* folderAction = address->actions().constFirst();
+    QToolButton* actionBtn = nullptr;
+    for (auto buttons = address->findChildren<QToolButton*>(QString(), Qt::FindDirectChildrenOnly); auto* candidate : std::as_const(buttons)) {
+      if (candidate->defaultAction() == folderAction) {
+        actionBtn = candidate;
+        break;
+      }
+    }
+    QVERIFY(actionBtn && actionBtn->isVisible());
+
+    const auto captureButtonLuminance = [actionBtn, &averageOpaqueInkLuminance]() {
+      QImage img(actionBtn->size(), QImage::Format_ARGB32);
+      img.fill(Qt::transparent);
+      actionBtn->render(&img, QPoint(), QRegion(), QWidget::RenderFlags{});
+      return averageOpaqueInkLuminance(img);
+    };
+    const double lightLuma = captureButtonLuminance();
+    QVERIFY(lightLuma >= 0.0);
+
+    theme.apply(uwf::app::Theme::Dark);
+    QCoreApplication::processEvents();
+    const double darkLuma = captureButtonLuminance();
+    QVERIFY2(darkLuma > lightLuma + 0.15,
+             qUtf8Printable(QStringLiteral("FilePickerDialog address icon did not re-tint for dark theme (light=%1, dark=%2)").arg(lightLuma).arg(darkLuma)));
   }
 }
 

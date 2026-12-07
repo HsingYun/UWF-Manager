@@ -1,26 +1,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Simulated implementation of the platform hooks used by the shared build.
 
-if(NOT UWF_BUILD_DESIGN_TOOLS)
-    message(FATAL_ERROR "The system application requires Windows. Use -DUWF_BUILD_DESIGN_TOOLS=ON to build the preview tools.")
+if(NOT UWF_BUILD_DESIGN_TOOLS AND NOT UWF_BUILD_TESTS)
+    message(FATAL_ERROR "The system application requires Windows. Enable -DUWF_BUILD_DESIGN_TOOLS=ON or -DUWF_BUILD_TESTS=ON on non-Windows hosts.")
 endif()
 
 # Adapter selection sets the same source and link variables on both platforms.
 macro(uwf_select_platform_adapters)
     set(uwf_local_time ${UWF_POSIX_LOCAL_TIME_SOURCES})
     set(uwf_object_names ${UWF_SIMULATED_OBJECT_NAME_COMPARISON_SOURCES})
-    set(uwf_object_name_libraries Qt6::Core)
+    set(uwf_object_name_libraries "")
     set(uwf_paths ${UWF_SIMULATED_PATH_OPERATIONS_SOURCES})
-    set(uwf_platform_views ${UWF_QT_VIEW_SOURCES})
+    set(uwf_view_platform_sources ${UWF_QT_VIEW_PLATFORM_SOURCES})
+    set(uwf_overlay_platform_sources ${UWF_QT_OVERLAY_PLATFORM_SOURCES})
     set(uwf_design_font_sources ${UWF_QT_DESIGN_FONT_SOURCES})
-    set(uwf_platform_desktop_sources "")
     set(uwf_platform_backends "")
     set(uwf_inactive_sources
         ${UWF_WINDOWS_LOCAL_TIME_SOURCES} ${UWF_WINDOWS_DESIGN_FONT_SOURCES}
         ${UWF_OBJECT_NAME_COMPARISON_SOURCES} ${UWF_WINDOWS_PATH_OPERATIONS_SOURCES}
-        ${UWF_WINDOWS_VIEW_SOURCES} ${UWF_WINDOWS_INFRASTRUCTURE_SOURCES} ${UWF_SYSTEM_COMPOSITION_SOURCES}
-        ${UWF_SERVICE_HOST_SOURCES} ${UWF_WINDOWS_DESKTOP_COMPOSITION_SOURCES}
-        ${UWF_CONSOLE_COMPOSITION_SOURCES} ${UWF_ENTRY_COMPOSITION_SOURCES}
+        ${UWF_WINDOWS_VIEW_PLATFORM_SOURCES} ${UWF_WINDOWS_OVERLAY_PLATFORM_SOURCES}
+        ${UWF_WINDOWS_PLATFORM_SOURCES} ${UWF_WINDOWS_UWF_BACKEND_SOURCES}
+        ${UWF_WINDOWS_ADAPTER_SOURCES} ${UWF_SYSTEM_COMPOSITION_SOURCES}
+        ${UWF_WINDOWS_DESKTOP_COMPOSITION_SOURCES} ${UWF_ENTRY_COMPOSITION_SOURCES}
     )
 endmacro()
 
@@ -29,8 +30,19 @@ macro(uwf_add_platform_components)
 endmacro()
 
 function(uwf_configure_platform_cpp_target target)
-    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(${target} PRIVATE
+        -Wall -Wextra -Wpedantic
+        -Wconversion -Wsign-conversion
+        -Werror
+        -Werror=sign-compare
+        -Werror=conversion
+        -Werror=sign-conversion
+        -Werror=narrowing
+        -fstack-protector-strong
+    )
+    target_link_options(${target} PRIVATE -fstack-protector-strong)
     if(UWF_SANITIZE)
+        target_compile_definitions(${target} PRIVATE UWF_SANITIZE)
         target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
         target_link_options(${target} PRIVATE -fsanitize=address,undefined)
     endif()

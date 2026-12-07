@@ -12,10 +12,11 @@ namespace uwf::windows {
 class PreshutdownCommitGate final {
  public:
   using Clock = std::chrono::steady_clock;
+  static constexpr auto kReceiptLifetime = std::chrono::seconds{60};
 
   void markHandled(const Clock::time_point now = Clock::now()) {
     const std::scoped_lock lock(m_mutex);
-    m_deadline = now + std::chrono::minutes{5};
+    m_deadline = now + kReceiptLifetime;
   }
   void requireCommit() {
     const std::scoped_lock lock(m_mutex);

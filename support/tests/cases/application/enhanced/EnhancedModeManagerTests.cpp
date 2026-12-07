@@ -2,6 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include <QScopeGuard>
 #include <QTest>
+#include <atomic>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -25,13 +26,11 @@ class EnhancedModeManagerTests final : public QObject {
     auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
     service->beforeInstall = [gate] { gate->wait(); };
     UwfMaintenanceFixture fixture;
-    app::EnhancedModeManager manager(service, fixture.repository(), app::UwfCapability::Unavailable);
-    bool preparationObserved = false;
+    fixture.state->uwfCapability = app::UwfCapability::Unavailable;
+    app::EnhancedModeManager manager(service, fixture.repository());
+    std::atomic_int workerReads{0};
     service->beforeQuery = [&, owner] {
-      if (std::this_thread::get_id() != owner || preparationObserved) return;
-      preparationObserved = true;
-      QVERIFY(manager.operationInProgress());
-      manager.requestChange(app::EnhancedModeAction::Disable);
+      if (std::this_thread::get_id() != owner) ++workerReads;
     };
     int starts = 0;
     std::vector<app::EnhancedModeStatus> statuses;
@@ -45,37 +44,36 @@ class EnhancedModeManagerTests final : public QObject {
     connect(&manager, &app::EnhancedModeActions::statusChanged, this, [&](const auto status) {
       QCOMPARE(std::this_thread::get_id(), owner);
       QVERIFY(manager.operationInProgress());
-      QCOMPARE(manager.status().state, status.state);
       statuses.push_back(status);
       manager.requestChange(app::EnhancedModeAction::Disable);
       // Session observers can authenticate synchronously while accepting status.
       manager.setAgentState(status.serviceContractSatisfied() ? app::EnhancedModeAgentState::Connected : app::EnhancedModeAgentState::Unobserved);
     });
-    connect(&manager, &app::EnhancedModeActions::operationFinished, this, [&](const auto& result, const auto failure) {
+    connect(&manager, &app::EnhancedModeActions::operationFinished, this, [&](const auto, const auto& result, const auto failure) {
       QCOMPARE(std::this_thread::get_id(), owner);
       QVERIFY(!manager.operationInProgress());
       QVERIFY(!failure);
-      QCOMPARE(manager.status().agentState, result.status.agentState);
       results.push_back(result);
     });
 
     const auto releaseWorker = qScopeGuard([gate] { gate->release(); });
     manager.requestChange(app::EnhancedModeAction::Enable, QStringLiteral("serialized service"));
-    QVERIFY(preparationObserved);
     QTRY_COMPARE(gate->started.load(), 1);
+    QCOMPARE(workerReads.load(), 0);
     manager.requestChange(app::EnhancedModeAction::Start);
     manager.requestChange(app::EnhancedModeAction::Repair);
     manager.requestChange(app::EnhancedModeAction::Disable);
     const auto queries = service->queries;
-    QCOMPARE(manager.status().state, app::EnhancedModeState::Disabled);
+    manager.requestRefresh();
     QCOMPARE(service->queries, queries);
     QCOMPARE(starts, 1);
     QVERIFY(statuses.empty());
     gate->release();
     QTRY_COMPARE(results.size(), std::size_t{1});
     QCOMPARE(statuses.size(), std::size_t{1});
-    QCOMPARE(results.back().status.state, app::EnhancedModeState::Enabled);
-    QCOMPARE(results.back().status.agentState, app::EnhancedModeAgentState::Connected);
+    QVERIFY(results.back().status);
+    QCOMPARE(results.back().status->state, app::EnhancedModeState::Enabled);
+    QCOMPARE(results.back().status->agentState, app::EnhancedModeAgentState::Connected);
     QCOMPARE(service->installedDescription, QStringLiteral("serialized service"));
     QCOMPARE(service->installs, 1);
     QCOMPARE(service->starts, 0);
@@ -90,56 +88,71 @@ class EnhancedModeManagerTests final : public QObject {
     QCOMPARE(service->installedDescription, QStringLiteral("repaired service"));
     manager.requestChange(app::EnhancedModeAction::Disable);
     QTRY_COMPARE(results.size(), std::size_t{4});
-    QCOMPARE(results.back().status.state, app::EnhancedModeState::Disabled);
-    QCOMPARE(results.back().status.agentState, app::EnhancedModeAgentState::Unobserved);
-    QVERIFY(results.back().status.serviceExists);
-    QVERIFY(results.back().status.startupDisabled);
+    QVERIFY(results.back().status);
+    QCOMPARE(results.back().status->state, app::EnhancedModeState::Disabled);
+    QCOMPARE(results.back().status->agentState, app::EnhancedModeAgentState::Unobserved);
+    QVERIFY(results.back().status->service && results.back().status->service->exists);
+    QVERIFY(results.back().status->service->config.startupDisabled);
     QCOMPARE(service->disables, 1);
     QCOMPARE(service->removals, 0);
     manager.requestChange(app::EnhancedModeAction::Remove);
     QTRY_COMPARE(results.size(), std::size_t{5});
-    QVERIFY(!results.back().status.hasRemnants());
+    QVERIFY(results.back().status);
+    QVERIFY(!results.back().status->hasRemnants());
     QCOMPARE(service->removals, 1);
     QCOMPARE(starts, 5);
     QCOMPARE(statuses.size(), results.size());
+    QCOMPARE(service->queries, 5);
+    QCOMPARE(workerReads.load(), 5);
   }
 
   void failuresReopenTheSameAdmissionGate_data() {
-    QTest::addColumn<bool>("preparation");
-    QTest::newRow("status-preparation") << true;
+    QTest::addColumn<bool>("postChangeQuery");
+    QTest::newRow("status-after-change") << true;
     QTest::newRow("service-worker") << false;
   }
   void failuresReopenTheSameAdmissionGate() {
-    QFETCH(bool, preparation);
+    QFETCH(bool, postChangeQuery);
     auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
-    if (preparation)
-      service->queryFailure = QStringLiteral("controlled preparation failure");
+    if (postChangeQuery)
+      service->queryFailure = QStringLiteral("controlled status failure");
     else
       service->beforeInstall = [] { throw std::runtime_error("controlled worker failure"); };
     UwfMaintenanceFixture fixture;
-    app::EnhancedModeManager manager(service, fixture.repository(), app::UwfCapability::Unavailable);
-    int finished = 0, published = 0;
+    fixture.state->uwfCapability = app::UwfCapability::Unavailable;
+    app::EnhancedModeManager manager(service, fixture.repository());
+    int finished = 0;
+    std::vector<app::EnhancedModeStatus> published;
+    app::EnhancedModeChangeResult lastResult;
     std::exception_ptr failure;
-    connect(&manager, &app::EnhancedModeActions::statusChanged, this, [&](const auto&) { ++published; });
-    connect(&manager, &app::EnhancedModeActions::operationFinished, this, [&](const auto&, const auto error) {
+    connect(&manager, &app::EnhancedModeActions::statusChanged, this, [&](const auto& status) { published.push_back(status); });
+    connect(&manager, &app::EnhancedModeActions::operationFinished, this, [&](const auto, const auto& result, const auto error) {
       ++finished;
+      lastResult = result;
       failure = error;
     });
     manager.requestChange(app::EnhancedModeAction::Enable);
     QTRY_COMPARE(finished, 1);
-    QVERIFY(failure);
+    QCOMPARE(static_cast<bool>(failure), !postChangeQuery);
+    if (postChangeQuery) {
+      QVERIFY(!lastResult.status);
+      QCOMPARE(lastResult.statusReadError, QStringLiteral("controlled status failure"));
+    }
     QVERIFY(!manager.operationInProgress());
-    QCOMPARE(published, 0);
-    QCOMPARE(service->installs, 0);
+    QVERIFY(published.empty());
+    QCOMPARE(service->installs, postChangeQuery ? 1 : 0);
     service->queryFailure.clear();
     service->beforeInstall = {};
-    manager.requestChange(app::EnhancedModeAction::Enable);
+    manager.requestRefresh();
+    QTRY_COMPARE(published.size(), std::size_t{1});
+    QCOMPARE(published.back().state, postChangeQuery ? app::EnhancedModeState::Enabled : app::EnhancedModeState::Disabled);
+    manager.requestChange(postChangeQuery ? app::EnhancedModeAction::Start : app::EnhancedModeAction::Enable);
     QTRY_COMPARE(finished, 2);
     QVERIFY(!failure);
     QVERIFY(!manager.operationInProgress());
-    QCOMPARE(published, 1);
+    QCOMPARE(published.size(), std::size_t{2});
+    QCOMPARE(published.back().state, app::EnhancedModeState::Enabled);
     QCOMPARE(service->installs, 1);
-    QCOMPARE(manager.status().state, app::EnhancedModeState::Enabled);
   }
 
   void workerOwnsItsServiceAfterManagerDestruction() {
@@ -148,7 +161,8 @@ class EnhancedModeManagerTests final : public QObject {
     service->beforeInstall = [gate] { gate->wait(); };
     std::weak_ptr<uwf::simulation::application::MemoryEnhancedModeServiceControl> lifetime = service;
     UwfMaintenanceFixture fixture;
-    auto manager = std::make_unique<app::EnhancedModeManager>(service, fixture.repository(), app::UwfCapability::Unavailable);
+    fixture.state->uwfCapability = app::UwfCapability::Unavailable;
+    auto manager = std::make_unique<app::EnhancedModeManager>(service, fixture.repository());
     const auto releaseWorker = qScopeGuard([gate] { gate->release(); });
     manager->requestChange(app::EnhancedModeAction::Enable);
     QTRY_COMPARE(gate->started.load(), 1);
@@ -159,6 +173,30 @@ class EnhancedModeManagerTests final : public QObject {
     gate->release();
     QTRY_VERIFY(lifetime.expired());
     QCOMPARE(gate->finished.load(), 1);
+  }
+
+  void concurrentRefreshRequestsCoalesceIntoSingleQuery() {
+    auto gate = std::make_shared<test::WorkerGate>();
+    auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
+    service->beforeQuery = [gate] { gate->wait(); };
+    UwfMaintenanceFixture fixture;
+    fixture.state->uwfCapability = app::UwfCapability::Unavailable;
+    app::EnhancedModeManager manager(service, fixture.repository());
+    int published = 0;
+    connect(&manager, &app::EnhancedModeActions::statusChanged, this, [&] { ++published; });
+    const auto releaseWorker = qScopeGuard([gate] { gate->release(); });
+    manager.requestRefresh();
+    QTRY_COMPARE(gate->started.load(), 1);
+    manager.requestRefresh();
+    manager.requestRefresh();
+    gate->release();
+    QTRY_COMPARE(published, 1);
+    QCOMPARE(service->queries, 1);
+    // Once completed, a subsequent refresh executes normally.
+    service->beforeQuery = {};
+    manager.requestRefresh();
+    QTRY_COMPARE(published, 2);
+    QCOMPARE(service->queries, 2);
   }
 };
 }  // namespace

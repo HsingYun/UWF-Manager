@@ -8,6 +8,9 @@
 #include <system_error>
 
 namespace uwf::windows {
+[[nodiscard]] std::string windowsErrorMessage(std::uint32_t code);
+[[noreturn]] void throwLastWindowsError(std::string_view operation);
+
 // Keep Win32 error-code semantics while exposing UTF-8 text across application boundaries.
 class WindowsSystemError final : public std::system_error {
  public:

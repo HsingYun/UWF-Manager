@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 namespace uwf::windows {
+inline constexpr auto kEnhancedPreshutdownTimeout = std::chrono::seconds{180};
 
 inline constexpr wchar_t kEnhancedServiceName[] = L"UWFManagerEnhanced";
 inline constexpr wchar_t kEnhancedServiceDisplayName[] = L"UWF Manager Enhanced Mode";

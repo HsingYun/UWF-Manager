@@ -4,7 +4,7 @@
 
 namespace uwf::composition {
 
-// Dispatch before QApplication, crash handling, or WMI initialization.
+// Runs the Windows SCM enhanced-mode service host after process DLL/crash initialization and before QApplication.
 int runEnhancedModeService();
 
 }  // namespace uwf::composition

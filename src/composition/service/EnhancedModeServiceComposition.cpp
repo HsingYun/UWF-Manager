@@ -2,48 +2,37 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "composition/service/EnhancedModeServiceComposition.h"
 
-#include <QScopeGuard>
-#include <chrono>
 #include <exception>
-#include <thread>
+#include <stop_token>
+#include <system_error>
 
 #include "application/staging/execution/FileStagingTask.h"
-#include "composition/uwf/MaintenanceComposition.h"
-#include "composition/uwf/SystemCapability.h"
+#include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
+#include "composition/uwf/SystemUwf.h"
 #include "foundation/logging/Log.h"
 #include "infrastructure/windows/commit/WindowsCommitTraversalSource.h"
-#include "infrastructure/windows/management/wmi/WmiRuntime.h"
 #include "infrastructure/windows/service/EnhancedModeServiceRuntime.h"
 #include "infrastructure/windows/staging/RegistryFileStagingStore.h"
 
 namespace uwf::composition {
 namespace {
-constexpr auto kCommitPreparationPollInterval = std::chrono::milliseconds{16};
 
-app::FileStagingCommitResult commitStagedFiles() {
-  bool taskFailure = false;
+app::FileStagingCommitResult commitStagedFiles(const std::stop_token stopToken) {
   try {
-    // Release any lazily initialized WMI context when the task ends.
-    const auto shutdownWmi = qScopeGuard([] { windows::shutdownWmiRuntime(); });
-    const auto capability = composition::probeUwfCapability();
+    if (stopToken.stop_requested()) throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+
     windows::RegistryFileStagingStore store;
-    app::FileStagingTask task(composition::systemMaintenanceRepository(), store.load(), capability, uwf::windows::systemCommitTraversalSource());
-    try {
-      while (!task.pollPreparation()) std::this_thread::sleep_for(kCommitPreparationPollInterval);
-      while (!task.finished()) {
-        static_cast<void>(task.advance());
-        task.waitForWorker();
-      }
-      return task.result();
-    } catch (...) {
-      taskFailure = task.failed();
-      throw;
-    }
+    const auto entries = store.load();
+    if (entries.isEmpty()) return {};
+
+    const auto system = createSystemUwf({stopToken, nullptr, compat::RefreshScope::CommitRuntime});
+    app::FileStagingCommitter committer(app::uwfMaintenanceRepository(system), windows::systemCommitTraversalSource());
+    return app::FileStagingTask::run(committer, entries, stopToken);
   } catch (const std::exception& error) {
-    if (!taskFailure) UWF_LOG_E("service") << "enhanced mode staged commit startup failed: error=" << error.what();
+    UWF_LOG_E("service") << "enhanced mode staged commit failed: error=" << error.what();
     throw;
   } catch (...) {
-    if (!taskFailure) UWF_LOG_E("service") << "enhanced mode staged commit startup failed: error=non-standard-exception";
+    UWF_LOG_E("service") << "enhanced mode staged commit failed: error=non-standard-exception";
     throw;
   }
 }

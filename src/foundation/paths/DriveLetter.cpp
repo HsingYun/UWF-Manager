@@ -2,20 +2,15 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "foundation/paths/DriveLetter.h"
 
-#include <cctype>
-
 #include "foundation/text/StringUtil.h"
 
 namespace uwf::drive {
 
 namespace {
-bool isAsciiLetter(const char value) {
-  const auto character = static_cast<unsigned char>(value);
-  return (character >= static_cast<unsigned char>('A') && character <= static_cast<unsigned char>('Z')) ||
-         (character >= static_cast<unsigned char>('a') && character <= static_cast<unsigned char>('z'));
+std::string normalizedLetter(const char letter) {
+  const char upper = (letter >= 'a' && letter <= 'z') ? static_cast<char>(letter - ('a' - 'A')) : letter;
+  return {upper, ':'};
 }
-
-std::string normalizedLetter(const char letter) { return {static_cast<char>(std::toupper(static_cast<unsigned char>(letter))), ':'}; }
 
 std::string stripExtendedPrefix(const std::string& s) {
   if (s.size() >= 4 && s[0] == '\\' && s[1] == '\\' && (s[2] == '?' || s[2] == '.') && s[3] == '\\') {
@@ -25,6 +20,8 @@ std::string stripExtendedPrefix(const std::string& s) {
 }
 
 }  // namespace
+
+bool isDriveLetter(const std::string_view value) { return value.size() == 2 && isAsciiLetter(value[0]) && value[1] == ':'; }
 
 std::string normalize(const std::string& raw) {
   const std::string s = stripExtendedPrefix(trim(raw));

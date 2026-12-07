@@ -10,10 +10,6 @@ class DialogCloseButton final : public QPushButton {
   explicit DialogCloseButton(QWidget* parent);
 
  protected:
-  bool event(QEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
-
- private:
-  void updateIcon();
 };
 }  // namespace uwf::ui

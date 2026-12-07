@@ -17,6 +17,7 @@ inline constexpr std::uint32_t errorCallNotImplemented = 120u;
 inline constexpr std::uint32_t errorCancelled = 1223u;
 inline constexpr std::uint32_t errorDatatypeMismatch = 1629u;
 inline constexpr std::uint32_t errorDeviceNotConnected = 1167u;
+inline constexpr std::uint32_t errorDirNotEmpty = 145u;
 inline constexpr std::uint32_t errorDiskFull = 112u;
 inline constexpr std::uint32_t errorFileExists = 80u;
 inline constexpr std::uint32_t errorFileNotFound = 2u;
@@ -25,8 +26,10 @@ inline constexpr std::uint32_t errorInvalidData = 13u;
 inline constexpr std::uint32_t errorInvalidEnvironment = 1805u;
 inline constexpr std::uint32_t errorInvalidFunction = 1u;
 inline constexpr std::uint32_t errorInvalidParameter = 87u;
+inline constexpr std::uint32_t errorInsufficientBuffer = 122u;
 inline constexpr std::uint32_t errorLockViolation = 33u;
 inline constexpr std::uint32_t errorModNotFound = 126u;
+inline constexpr std::uint32_t errorNoSystemResources = 1450u;
 inline constexpr std::uint32_t errorNotEnoughMemory = 8u;
 inline constexpr std::uint32_t errorNotEnoughQuota = 1816u;
 inline constexpr std::uint32_t errorNotFound = 1168u;
@@ -41,9 +44,13 @@ inline constexpr std::uint32_t errorProcNotFound = 127u;
 inline constexpr std::uint32_t errorServiceNotActive = 1062u;
 inline constexpr std::uint32_t errorSharingViolation = 32u;
 inline constexpr std::uint32_t comAborted = 0x80004004u;
+inline constexpr std::uint32_t comIllegalMethodCall = 0x8000000eu;
 inline constexpr std::uint32_t comNoInterface = 0x80004002u;
 inline constexpr std::uint32_t comNotImplemented = 0x80004001u;
+inline constexpr std::uint32_t comClassNotAvailable = 0x80040111u;
+inline constexpr std::uint32_t comClassNotLicensed = 0x80040112u;
 inline constexpr std::uint32_t comClassNotRegistered = 0x80040154u;
+inline constexpr std::uint32_t comInvalidClassString = 0x800401F3u;
 inline constexpr std::uint32_t rpcDisconnected = 0x80010108u;
 inline constexpr std::uint32_t rpcServerDied = 0x80010007u;
 inline constexpr std::uint32_t rpcServerDiedWithoutExecution = 0x80010012u;
@@ -52,6 +59,12 @@ inline constexpr std::uint32_t rpcCallFailedWithoutExecution = 1727u;
 inline constexpr std::uint32_t rpcServerUnavailable = 1722u;
 }  // namespace status
 }  // namespace
+bool isBusinessNotSupportedConflict(const compat::Request& request) noexcept {
+  if (std::holds_alternative<compat::AddVolume>(request) || std::holds_alternative<compat::ResetSettings>(request)) return true;
+  if (const auto* volume = std::get_if<compat::SetVolume>(&request)) return volume->property == compat::VolumeProperty::BindByDriveLetter;
+  return false;
+}
+
 std::optional<compat::ErrorKind> classifyWindowsUwfError(const std::uint32_t code, const WindowsUwfErrorContext context) noexcept {
   using compat::ErrorKind;
   constexpr std::uint32_t deviceNotReadyStatus = 0xc00000a3u;
@@ -59,13 +72,15 @@ std::optional<compat::ErrorKind> classifyWindowsUwfError(const std::uint32_t cod
   if (code == deviceNotReadyStatus || code == deviceNotReadyHresult) return ErrorKind::Unavailable;
   constexpr std::uint32_t invalidDeviceStateStatus = 0xc0000184u;
   constexpr std::uint32_t invalidDeviceStateHresult = 0xd0000184u;
-  if (code == invalidDeviceStateStatus || code == invalidDeviceStateHresult) return ErrorKind::Conflict;
-  if (code == static_cast<std::uint32_t>(status::comNotImplemented) || code == static_cast<std::uint32_t>(status::comNoInterface))
+  if (code == invalidDeviceStateStatus || code == invalidDeviceStateHresult || code == status::comIllegalMethodCall) return ErrorKind::Conflict;
+  if (code == static_cast<std::uint32_t>(status::comNotImplemented) || code == static_cast<std::uint32_t>(status::comNoInterface) ||
+      code == status::comClassNotAvailable || code == status::comClassNotLicensed || code == status::comClassNotRegistered ||
+      code == status::comInvalidClassString)
     return ErrorKind::Unsupported;
   if (code == static_cast<std::uint32_t>(status::comAborted)) return ErrorKind::Canceled;
   if (code == static_cast<std::uint32_t>(status::rpcDisconnected) || code == static_cast<std::uint32_t>(status::rpcServerDied) ||
       code == static_cast<std::uint32_t>(status::rpcServerDiedWithoutExecution) || code == static_cast<std::uint32_t>(status::comObjectNotConnected) ||
-      code == static_cast<std::uint32_t>(status::comServerExecutionFailed) || code == static_cast<std::uint32_t>(status::comClassNotRegistered))
+      code == static_cast<std::uint32_t>(status::comServerExecutionFailed))
     return ErrorKind::Unavailable;
   constexpr std::uint32_t facilityMask = 0xffff0000u;
   constexpr std::uint32_t win32FailureFacility = 0x80070000u;
@@ -85,6 +100,7 @@ std::optional<compat::ErrorKind> classifyWindowsUwfError(const std::uint32_t cod
     case status::errorNotFound:
       return ErrorKind::NotFound;
     case status::errorInvalidParameter:
+    case status::errorInsufficientBuffer:
       return ErrorKind::InvalidArgument;
     case status::errorCancelled:
     case status::errorOperationAborted:
@@ -94,8 +110,10 @@ std::optional<compat::ErrorKind> classifyWindowsUwfError(const std::uint32_t cod
     case status::errorDiskFull:
     case status::errorHandleDiskFull:
     case status::errorNotEnoughQuota:
+    case status::errorNoSystemResources:
       return ErrorKind::ResourceExhausted;
     case status::errorBusy:
+    case status::errorDirNotEmpty:
     case status::errorAlreadyExists:
     case status::errorFileExists:
     case status::errorSharingViolation:
@@ -119,5 +137,11 @@ std::optional<compat::ErrorKind> classifyWindowsUwfError(const std::uint32_t cod
     default:
       return std::nullopt;
   }
+}
+
+std::optional<compat::ErrorKind> classifyWindowsUwfError(const std::uint32_t code, const compat::Request& request) noexcept {
+  constexpr std::uint32_t win32NotSupportedHresult = 0x80070032u;
+  if (isBusinessNotSupportedConflict(request) && (code == win32NotSupportedHresult || code == status::errorNotSupported)) return compat::ErrorKind::Conflict;
+  return classifyWindowsUwfError(code, compat::isWrite(request) ? WindowsUwfErrorContext::Operation : WindowsUwfErrorContext::Observation);
 }
 }  // namespace uwf::windows

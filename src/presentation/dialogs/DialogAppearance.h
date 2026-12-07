@@ -21,7 +21,6 @@ struct DialogHero {
   IconView* glyph;
 };
 
-enum class Sem;
 enum class DialogAction { Secondary, Primary, Destructive, DestructiveSecondary, Close };
 
 void configureDialogWindow(QDialog* dialog);

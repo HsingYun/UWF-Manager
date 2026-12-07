@@ -49,18 +49,20 @@
 #include <vector>
 
 #include "application/configuration/commands/UwfmgrCommandCodec.h"
+#include "application/configuration/contracts/ConfigurationPlan.h"
 #include "application/staging/editing/FileStagingEditor.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "cases/presentation/views/widgets/WidgetUiFixture.h"
 #include "domain/uwf/model/UwfModel.h"
-#include "domain/uwf/policies/IndividualCommitPolicy.h"
+#include "domain/uwf/policies/CommitPolicy.h"
 #include "infrastructure/windows/diagnostics/SystemHardwareInfo.h"
-#include "infrastructure/windows/filesystem/text/BoundedTextFileReader.h"
+#include "infrastructure/windows/filesystem/WindowsTextFileIo.h"
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/feedback/ContentState.h"
 #include "presentation/controls/feedback/Notice.h"
+#include "presentation/controls/feedback/SegmentedBar.h"
 #include "presentation/controls/feedback/StatusBadge.h"
 #include "presentation/controls/inputs/CodeEditor.h"
 #include "presentation/controls/inputs/SwitchButton.h"
@@ -70,17 +72,18 @@
 #include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/configuration/ConfigurationViewModel.h"
 #include "presentation/views/configuration/exclusions/ExclusionListWidget.h"
+#include "presentation/views/configuration/exclusions/ManualExclusionDialog.h"
 #include "presentation/views/configuration/global/GlobalStatusPanel.h"
 #include "presentation/views/configuration/importing/ImportDialog.h"
 #include "presentation/views/configuration/review/ApplyPlanDialog.h"
 #include "presentation/views/configuration/volumes/VolumeStatusPanel.h"
 #include "presentation/views/configuration/volumes/VolumeTab.h"
-#include "presentation/views/overlay/usage/OverlayUsageBar.h"
 #include "presentation/views/staging/FileStagingWidget.h"
 #include "simulation/app/ConfigurationState.h"
 #include "simulation/app/MemoryFileStagingStore.h"
 #include "simulation/app/OverlayPolicy.h"
 #include "simulation/ui/FileDialogStub.h"
+#include "support/app/ImportReports.h"
 #include "support/app/CommitScenario.h"
 #include "support/app/ConfigurationFixture.h"
 #include "support/app/ReadOnlyFileBrowserFixture.h"
@@ -165,6 +168,7 @@ class WidgetConfigurationTests final : public QObject {
   void exclusionListDoubleClickCopiesTheDisplayedFullPath();
   void exclusionListButtonsFilterAndPersistenceRowsUseDisplayedSelection();
   void exclusionFileActionsUseThePlatformBoundaryAndPreserveValidation();
+  void manualExclusionDialogValidatesLiveAndAddsNonExistentPaths();
   void importDialogFiltersCommentsAndAppendsBatchReports();
   void importFileActionLoadsOnlyCommandsFromEverySelectedFile_data();
   void importFileActionLoadsOnlyCommandsFromEverySelectedFile();
@@ -195,18 +199,18 @@ void WidgetConfigurationTests::globalUsageChartUsesObservedCapacity() {
   QFETCH(uint32_t, availableMb);
   QFETCH(uint32_t, warningMb);
   QFETCH(uint32_t, criticalMb);
-  auto model = std::make_shared<presentation::GlobalConfigurationViewModel>(4096);
+  auto model = std::make_shared<presentation::GlobalConfigurationViewModel>(std::make_shared<app::GlobalConfigurationEditor>(4096));
   core::SessionSnapshot current;
   current.filter.enabled = true;
   current.overlay = {core::OverlayType::RAM, 8192, warningMb, criticalMb};
   model->reset(current);
-  model->setCurrentSession(current, {availableMb, usedMb});
+  model->setCurrentSession({.current = current, .next = {}, .runtime = {availableMb, usedMb}, .uwfAvailable = true, .unavailableReason = {}});
   ui::GlobalStatusPanel panel(model);
   panel.resize(720, 600);
   panel.show();
   QVERIFY(QTest::qWaitForWindowExposed(&panel));
   QVERIFY(test::waitForLayoutSettled(panel));
-  auto* bar = panel.findChild<ui::OverlayUsageBar*>();
+  auto* bar = panel.findChild<ui::SegmentedBar*>();
   QVERIFY(bar);
   QCOMPARE(model->usage().percentageText, QStringLiteral("50%"));
   const auto& theme = ui::ThemeManager::instance();
@@ -216,11 +220,11 @@ void WidgetConfigurationTests::globalUsageChartUsesObservedCapacity() {
     image.fill(Qt::transparent);
     bar->render(&image);
     // Both observations are half full; their configured upper limit is unrelated.
-    QVERIFY(test::colorCoverage(image, theme.color(ui::Sem::Accent), QRectF(width * .3, 3, width * .1, 3)) >= test::kVisualMinimumCoverage);
-    QVERIFY(test::colorCoverage(image, theme.color(ui::Sem::BarBg), QRectF(width * .6, 3, width * .1, 3)) >= test::kVisualMinimumCoverage);
+    QVERIFY(test::colorCoverage(image, theme.color(ui::design::Color::Accent), QRectF(width * .3, 3, width * .1, 3)) >= test::kVisualMinimumCoverage);
+    QVERIFY(test::colorCoverage(image, theme.color(ui::design::Color::Line), QRectF(width * .6, 3, width * .1, 3)) >= test::kVisualMinimumCoverage);
     if (warningMb != 0) {
-      QVERIFY(test::colorCoverage(image, theme.color(ui::Sem::Warn), QRectF(width * .75 + .5, 3, 1, 3)) >= test::kVisualMinimumCoverage);
-      QVERIFY(test::colorCoverage(image, theme.color(ui::Sem::Danger), QRectF(width * .875 + .5, 3, 1, 3)) >= test::kVisualMinimumCoverage);
+      QVERIFY(test::colorCoverage(image, theme.color(ui::design::Color::Warning), QRectF(width * .75 + .5, 3, 1, 3)) >= test::kVisualMinimumCoverage);
+      QVERIFY(test::colorCoverage(image, theme.color(ui::design::Color::Danger), QRectF(width * .875 + .5, 3, 1, 3)) >= test::kVisualMinimumCoverage);
     }
   }
 }
@@ -458,7 +462,10 @@ void WidgetConfigurationTests::configurationInlineIconsUseTheirRenderedTextCente
     QVERIFY(probe(volumeTab, frame, name, true));
   }
   for (const bool horm : {false, true}) {
-    volume->applySnapshot(uwf::simulation::application::editableSnapshot(), horm, horm ? std::optional<std::uint32_t>{} : core::kLoadedReadOnlyMediaFlag);
+    auto observed = uwf::simulation::application::editableSnapshot();
+    observed.runtime.hormEnabled = horm;
+    if (!horm) observed.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(core::OverlayFlags::ReadOnlyMedia);
+    volume->editor()->applySnapshot(observed);
     QVERIFY(test::waitForLayoutSettled(volumeTab));
     auto* runtimeNotice = volumeTab.findChild<ui::Notice*>(QStringLiteral("volumeRuntimeNotice"));
     QVERIFY(runtimeNotice && runtimeNotice->isVisibleTo(&volumeTab));
@@ -493,12 +500,13 @@ void WidgetConfigurationTests::configurationInlineIconsUseTheirRenderedTextCente
                                   : QStringLiteral("C:\\Data\\audit.db");
     auto files = std::make_shared<test::application::ReadOnlyFileBrowser>();
     files->entries.emplace(path, app::FileBrowserEntry{path, directory ? QStringLiteral("AuditFolder") : QStringLiteral("audit.db"), directory});
-    auto editor = std::make_shared<app::ExclusionEditor>(registry ? app::ExclusionEditor::Kind::Registry : app::ExclusionEditor::Kind::File, nullptr, files);
+    auto editor = std::make_shared<app::ExclusionEditor>(
+        registry ? app::ExclusionEditor::Kind::Registry : app::ExclusionEditor::Kind::File, app::ExclusionEditorDependencies{.files = files});
     auto exclusions = std::make_shared<presentation::ExclusionListViewModel>(editor);
-    exclusions->setDriveLetter(QStringLiteral("C:"));
-    exclusions->setBaseline(registry ? QStringList{path} : QStringList{}, {path});
+    editor->setDriveLetter(QStringLiteral("C:"));
+    editor->setBaseline(registry ? QStringList{path} : QStringList{}, {path});
     exclusions->setCommitAvailability(true);
-    if (registry) exclusions->setPersistBaseline(true, true, true, true);
+    if (registry) editor->setPersistBaseline(true, true, true, true);
     ui::ExclusionListWidget widget(exclusions, test::localFileDialogs());
     widget.resize(width, 430);
     widget.show();
@@ -525,7 +533,7 @@ void WidgetConfigurationTests::configurationInlineIconsUseTheirRenderedTextCente
     QVERIFY(probe(widget, test::captureInlineIconText(widget), QStringLiteral("configuration-%1-removed").arg(name), true));
   }
   auto importer = std::make_shared<presentation::ImportViewModel>();
-  importer->setApplier([](const QList<app::UwfmgrCommand>& commands) {
+  importer->setImportSource(uwf::test::importReports([](const QList<app::UwfmgrCommand>& commands) {
     QList<app::ImportResult> result;
     for (const auto& command : commands) {
       app::ImportResult item;
@@ -535,7 +543,7 @@ void WidgetConfigurationTests::configurationInlineIconsUseTheirRenderedTextCente
       result.append(item);
     }
     return result;
-  });
+  }));
   ui::ImportDialog importDialog(importer, test::localFileDialogs());
   importDialog.resize(width, 754);
   importDialog.show();
@@ -556,6 +564,7 @@ void WidgetConfigurationTests::configurationInlineIconsUseTheirRenderedTextCente
   QVERIFY(input && importButton);
   input->setPlainText(QStringLiteral("uwfmgr filter enable"));
   importButton->click();
+  QTRY_COMPARE(importer->totals().batches, 1);
   QVERIFY(test::waitForLayoutSettled(importDialog));
   const auto reportFrame = test::captureInlineIconText(importDialog);
   const std::array resources{":/icons/status_success.svg", ":/icons/copy.svg", ":/icons/info.svg", ":/icons/status_error.svg"};
@@ -568,7 +577,7 @@ void WidgetConfigurationTests::configurationInlineIconsUseTheirRenderedTextCente
   importDialog.hide();
   class Actions final : public app::ConfigurationActions {
    public:
-    ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override { throw std::logic_error("Pixel audits must not apply"); }
+    ApplyOperation prepareApply(const app::ConfigurationPlan&) override { throw std::logic_error("Pixel audits must not apply"); }
   };
   app::ConfigurationPlan plan;
   plan.snapshot = uwf::simulation::application::editableSnapshot();
@@ -680,7 +689,6 @@ void WidgetConfigurationTests::configurationInlineIconsUseTheirRenderedTextCente
   emptyReview.hide();
   class RecordedActions final : public app::ConfigurationActions {
    public:
-    ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override { throw std::logic_error("Expected the reviewed plan"); }
     ApplyOperation prepareApply(const app::ConfigurationPlan& reviewed) override {
       return [operations = reviewed.operations()] {
         app::ConfigurationApplyResult result;
@@ -692,8 +700,8 @@ void WidgetConfigurationTests::configurationInlineIconsUseTheirRenderedTextCente
   };
   core::PendingChanges appliedChange;
   appliedChange.setFilterEnabled = false;
-  auto appliedModel =
-      std::make_shared<presentation::ApplyPlanViewModel>(appliedChange, uwf::simulation::application::editableSnapshot(), std::make_shared<RecordedActions>());
+  auto appliedModel = std::make_shared<presentation::ApplyPlanViewModel>(
+      app::planConfiguration(appliedChange, uwf::simulation::application::editableSnapshot()), std::make_shared<RecordedActions>());
   ui::ApplyPlanDialog appliedReview(appliedModel, test::localFileDialogs());
   appliedReview.resize(width, 754);
   appliedReview.show();
@@ -760,9 +768,9 @@ void WidgetConfigurationTests::configurationAvailabilitySurvivesLanguageTransiti
                       .romDisposition = 0,
                       .fullCommit = false,
                       .hormEnabled = horm,
-                      .currentOverlayFlags = 0,
+                      .currentOverlayFlags = core::ObservedOverlayFlags::observed(0),
                       .systemVolumeProtected = protectedVolume};
-  configuration.resetSnapshot(snapshot, {}, horm);
+  configuration.resetSnapshot(snapshot);
   auto* commit = tab.findChild<QPushButton*>(QStringLiteral("volumeCommitButton"));
   auto* overlay = buttonWithText(&tab, ui::I18n::tr("View overlay"));
   auto* protection = tab.findChild<ui::SwitchButton*>(QStringLiteral("volumeProtectionNext"));
@@ -849,11 +857,11 @@ void WidgetConfigurationTests::exclusionActionsFollowSelectionAndLanguage() {
   const auto restore = qScopeGuard([&] { ui::I18n::instance().setLang(previousLanguage); });
   const auto initialLanguage = locale == ui::I18n::Lang::En ? ui::I18n::Lang::Zh_CN : ui::I18n::Lang::En;
   ui::I18n::instance().setLang(initialLanguage);
-  auto model = std::make_shared<presentation::ExclusionListViewModel>(registry ? presentation::ExclusionListViewModel::Kind::Registry
-                                                                               : presentation::ExclusionListViewModel::Kind::File);
+  auto editor = std::make_shared<app::ExclusionEditor>(registry ? app::ExclusionEditor::Kind::Registry : app::ExclusionEditor::Kind::File);
   const auto path = registry ? QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Example") : QStringLiteral("C:\\Data\\state.db");
-  model->setDriveLetter(QStringLiteral("C:"));
-  model->setBaseline({path}, {path});
+  editor->setDriveLetter(QStringLiteral("C:"));
+  editor->setBaseline({path}, {path});
+  auto model = std::make_shared<presentation::ExclusionListViewModel>(editor);
   if (removed) QVERIFY(model->removeSelection({{path, std::nullopt}}));
   ui::ExclusionListWidget widget(model, test::localFileDialogs());
   auto* list = widget.findChild<QListView*>(QStringLiteral("exclusionList"));
@@ -879,9 +887,11 @@ void WidgetConfigurationTests::exclusionActionsFollowSelectionAndLanguage() {
       QCOMPARE(add->toolTip(), locked     ? ui::I18n::tr("Read-only")
                                : registry ? ui::I18n::tr("Add a registry key to the exclusion list, or enable a persistence switch.")
                                           : ui::I18n::tr("Add a file or folder to the exclusion list."));
-      auto* action = actionWithText(&widget, ui::I18n::tr(registry ? "Registry key…" : "File…"));
-      QVERIFY(action);
-      QCOMPARE(action->isEnabled(), !locked);
+      auto* browseAction = actionWithText(&widget, ui::I18n::tr(registry ? "Registry key…" : "Files or folders…"));
+      auto* manualAction = actionWithText(&widget, ui::I18n::tr("Enter path…"));
+      QVERIFY(browseAction && manualAction);
+      QCOMPARE(browseAction->isEnabled(), !locked);
+      QCOMPARE(manualAction->isEnabled(), !locked);
     }
   }
 }
@@ -986,7 +996,7 @@ void WidgetConfigurationTests::stagingDependencyReviewKeepsTheBuiltinBadgeAndCom
   class Actions final : public app::ConfigurationActions {
    public:
     int writes = 0;
-    ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override {
+    ApplyOperation prepareApply(const app::ConfigurationPlan&) override {
       ++writes;
       return [] { return app::ConfigurationApplyResult{}; };
     }
@@ -995,7 +1005,7 @@ void WidgetConfigurationTests::stagingDependencyReviewKeepsTheBuiltinBadgeAndCom
   app::FileStagingChanges staging;
   staging.after = {{app::FileStagingKind::File, QStringLiteral("C:\\Users\\User\\Documents\\settings.json")},
                    {app::FileStagingKind::Directory, QStringLiteral("D:\\Data\\Project")}};
-  auto model = std::make_shared<presentation::ApplyPlanViewModel>(core::PendingChanges{}, core::UwfSnapshot{}, actions, staging);
+  auto model = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(core::PendingChanges{}, core::UwfSnapshot{}, staging), actions);
   uwf::simulation::FileDialogStub files;
   ui::ApplyPlanDialog dialog(model, files);
   dialog.show();
@@ -1137,19 +1147,19 @@ void WidgetConfigurationTests::globalStatusTypeChangesAndImportsPreserveValidTar
   // An intermediate imported type must not clamp the final Disk capacity.
   session.overlay = {OverlayType::Disk, 2048, 256, 384};
   configuration.resetSnapshot(uwf::test::application::configurationSnapshot(session, session));
-  QCOMPARE((panel.viewModel().importOverlayMaxMb(1000000)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((panel.viewModel().importOverlayType(OverlayType::RAM)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((panel.viewModel().importOverlayType(OverlayType::Disk)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  panel.viewModel().finishImport();
+  QCOMPARE((panel.viewModel().editor()->importOverlayMaxMb(1000000)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((panel.viewModel().editor()->importOverlayType(OverlayType::RAM)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((panel.viewModel().editor()->importOverlayType(OverlayType::Disk)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  panel.viewModel().editor()->finishImport();
   QCOMPARE(maximum->value(), 1000000);
   QCOMPARE(warning->value(), 256);
   QCOMPARE(critical->value(), 384);
   QCOMPARE(panel.viewModel().pendingOverlay().maximumSizeMb, std::optional<uint32_t>(1000000));
   QVERIFY(!panel.viewModel().pendingOverlay().type.has_value());
 
-  QCOMPARE((panel.viewModel().importOverlayMaxMb(512)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((panel.viewModel().importOverlayType(OverlayType::RAM)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  panel.viewModel().finishImport();
+  QCOMPARE((panel.viewModel().editor()->importOverlayMaxMb(512)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((panel.viewModel().editor()->importOverlayType(OverlayType::RAM)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  panel.viewModel().editor()->finishImport();
   QCOMPARE(maximum->value(), 512);
   QCOMPARE(warning->value(), 256);
   QCOMPARE(critical->value(), 384);
@@ -1171,7 +1181,7 @@ void WidgetConfigurationTests::globalStatusThresholdEventsCanBeDisabledIndepende
     QCOMPARE(warning->value(), static_cast<double>(warningValue));
     QCOMPARE(critical->value(), static_cast<double>(criticalValue));
     QVERIFY(panel.viewModel().pendingOverlay().empty());
-    panel.viewModel().finishImport();
+    panel.viewModel().editor()->finishImport();
     QVERIFY(panel.viewModel().pendingOverlay().empty());
   }
   session.overlay = {uwf::core::OverlayType::RAM, 4096, 512, 768};
@@ -1237,6 +1247,14 @@ void WidgetConfigurationTests::globalStatusShowsObservedValuesWithoutEditing() {
   QCOMPARE(maximum->value(), static_cast<double>(maximumValue));
   QCOMPARE(warning->value(), static_cast<double>(warningValue));
   QCOMPARE(critical->value(), static_cast<double>(criticalValue));
+  QVERIFY(!warning->toolTip().isEmpty());
+  QVERIFY(!critical->toolTip().isEmpty());
+  if (readOnly) {
+    QCOMPARE(warning->toolTip(), panel.viewModel().thresholdRestriction());
+    QCOMPARE(critical->toolTip(), panel.viewModel().thresholdRestriction());
+  } else {
+    QVERIFY(warning->toolTip() != critical->toolTip());
+  }
   QCOMPARE(panel.viewModel().draft().overlay.maximumSizeMb, maximumValue);
   QCOMPARE(panel.viewModel().draft().overlay.warningThresholdMb, warningValue);
   QCOMPARE(panel.viewModel().draft().overlay.criticalThresholdMb, criticalValue);
@@ -1285,10 +1303,10 @@ void WidgetConfigurationTests::globalStatusEditsCompleteUint32Thresholds() {
 }
 
 void WidgetConfigurationTests::exclusionListDoubleClickCopiesTheDisplayedFullPath() {
-  uwf::ui::ExclusionListWidget list(std::make_shared<uwf::presentation::ExclusionListViewModel>(uwf::ui::ExclusionListWidget::Kind::File),
-                                    uwf::test::localFileDialogs());
-  list.viewModel().setDriveLetter(QStringLiteral("Z:"));
-  list.viewModel().setBaseline({QStringLiteral("\\Data\\State.db")}, {QStringLiteral("\\Data\\State.db")});
+  auto editor = std::make_shared<uwf::app::ExclusionEditor>(uwf::app::ExclusionEditor::Kind::File);
+  editor->setDriveLetter(QStringLiteral("Z:"));
+  editor->setBaseline({QStringLiteral("\\Data\\State.db")}, {QStringLiteral("\\Data\\State.db")});
+  uwf::ui::ExclusionListWidget list(std::make_shared<uwf::presentation::ExclusionListViewModel>(editor), uwf::test::localFileDialogs());
   list.resize(500, 260);
   list.show();
   QVERIFY(QTest::qWaitForWindowExposed(&list));
@@ -1308,11 +1326,11 @@ void WidgetConfigurationTests::exclusionListDoubleClickCopiesTheDisplayedFullPat
 }
 
 void WidgetConfigurationTests::exclusionListButtonsFilterAndPersistenceRowsUseDisplayedSelection() {
-  uwf::ui::ExclusionListWidget files(std::make_shared<uwf::presentation::ExclusionListViewModel>(uwf::ui::ExclusionListWidget::Kind::File),
-                                     uwf::test::localFileDialogs());
-  files.viewModel().setDriveLetter(QStringLiteral("Z:"));
-  files.viewModel().setBaseline({QStringLiteral("Z:\\Alpha"), QStringLiteral("Z:\\Beta"), QStringLiteral("Z:\\Gamma")},
-                                {QStringLiteral("Z:\\Alpha"), QStringLiteral("Z:\\Beta"), QStringLiteral("Z:\\Gamma")});
+  auto fileEditor = std::make_shared<uwf::app::ExclusionEditor>(uwf::app::ExclusionEditor::Kind::File);
+  fileEditor->setDriveLetter(QStringLiteral("Z:"));
+  fileEditor->setBaseline({QStringLiteral("Z:\\Alpha"), QStringLiteral("Z:\\Beta"), QStringLiteral("Z:\\Gamma")},
+                          {QStringLiteral("Z:\\Alpha"), QStringLiteral("Z:\\Beta"), QStringLiteral("Z:\\Gamma")});
+  uwf::ui::ExclusionListWidget files(std::make_shared<uwf::presentation::ExclusionListViewModel>(fileEditor), uwf::test::localFileDialogs());
   files.resize(560, 320);
   files.show();
   QVERIFY(QTest::qWaitForWindowExposed(&files));
@@ -1348,8 +1366,8 @@ void WidgetConfigurationTests::exclusionListButtonsFilterAndPersistenceRowsUseDi
   const QString stagingRegistryRoot = QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\HsingYun\\UWF Manager");
   bool fileStagingHasData = true;
   registryEditor->setFileStagingDataProbe([&fileStagingHasData] { return fileStagingHasData; });
-  registry.viewModel().setBaseline({stagingRegistryRoot}, {stagingRegistryRoot});
-  registry.viewModel().setPersistBaseline(true, true, false, false);
+  registryEditor->setBaseline({stagingRegistryRoot}, {stagingRegistryRoot});
+  registryEditor->setPersistBaseline(true, true, false, false);
   registry.resize(620, 320);
   registry.show();
   QVERIFY(QTest::qWaitForWindowExposed(&registry));
@@ -1407,24 +1425,57 @@ void WidgetConfigurationTests::exclusionListButtonsFilterAndPersistenceRowsUseDi
     registryList->selectionModel()->select(registryList->model()->index(row, 0), QItemSelectionModel::Select);
   QTest::mouseClick(registryRemove, Qt::LeftButton);
   QCOMPARE(registry.viewModel().pendingPersistDomainSecretKey(), std::optional<bool>(false));
+
+  // Unobserved Next persistence (e.g. CSP-only DomainSecretKey or WinPE TSCAL)
+  // appears directly as an Unknown row in the list (no Disable actions in Add menu)
+  // and can be disabled/restored via the standard Remove/Undo button.
+  registryEditor->setPersistBaseline(false, std::nullopt, false, false);
+  QVERIFY(!registry.findChild<QAction*>(QStringLiteral("disableDomainSecretAction")));
+  QVERIFY(!registry.findChild<QAction*>(QStringLiteral("disableTscalAction")));
+  auto* enableDomainSecret = registry.findChild<QAction*>(QStringLiteral("addDomainSecretAction"));
+  QVERIFY(enableDomainSecret);
+  registryList->clearSelection();
+  int dskRow = -1;
+  for (int row = 0; row < registryList->model()->rowCount(); ++row) {
+    const auto idx = registryList->model()->index(row, 0);
+    const auto persistence = idx.data(uwf::presentation::PersistenceRole);
+    if (persistence.isValid() &&
+        persistence.toInt() == static_cast<int>(uwf::presentation::ExclusionListViewModel::PersistenceItem::DomainSecretKey)) {
+      dskRow = row;
+      QCOMPARE(idx.data(uwf::presentation::StatusTextRole).toString(), QStringLiteral("Unknown"));
+    }
+  }
+  QVERIFY(dskRow >= 0);
+  registryList->selectionModel()->select(registryList->model()->index(dskRow, 0), QItemSelectionModel::ClearAndSelect);
+  QVERIFY(registryRemove->isEnabled());
+  QTest::mouseClick(registryRemove, Qt::LeftButton);
+  QCOMPARE(registry.viewModel().pendingPersistDomainSecretKey(), std::optional<bool>(false));
+  registry.setReadOnly(true);
+  QVERIFY(!registryRemove->isEnabled());
+  QVERIFY(!enableDomainSecret->isEnabled());
+  registry.setReadOnly(false);
+  enableDomainSecret->trigger();
+  QCOMPARE(registry.viewModel().pendingPersistDomainSecretKey(), std::optional<bool>(true));
 }
 
 void WidgetConfigurationTests::exclusionFileActionsUseThePlatformBoundaryAndPreserveValidation() {
   uwf::simulation::FileDialogStub files;
   files.openedFiles = {QStringLiteral("Z:/Data/one.db"), QStringLiteral("Y:/wrong.db"), QString()};
-  files.selectedDirectory = QStringLiteral("Z:/Cache");
-  uwf::ui::ExclusionListWidget list(std::make_shared<uwf::presentation::ExclusionListViewModel>(uwf::ui::ExclusionListWidget::Kind::File), files);
-  list.viewModel().setDriveLetter(QStringLiteral("z:"));
-  list.viewModel().setBaseline({}, {});
+  auto fileEditor = std::make_shared<uwf::app::ExclusionEditor>(uwf::app::ExclusionEditor::Kind::File);
+  fileEditor->setDriveLetter(QStringLiteral("z:"));
+  fileEditor->setBaseline({}, {});
+  uwf::ui::ExclusionListWidget list(std::make_shared<uwf::presentation::ExclusionListViewModel>(fileEditor), files);
 
-  auto* addFile = actionWithText(&list, QStringLiteral("File…"));
-  auto* addFolder = actionWithText(&list, QStringLiteral("Folder…"));
-  QVERIFY(addFile);
-  QVERIFY(addFolder);
+  auto* addBrowse = list.commandWidget()->findChild<QAction*>(QStringLiteral("addBrowseExclusionAction"));
+  auto* addManual = list.commandWidget()->findChild<QAction*>(QStringLiteral("addManualExclusionAction"));
+  QVERIFY(addBrowse);
+  QVERIFY(addManual);
+  QCOMPARE(addBrowse->text(), QStringLiteral("Files or folders…"));
+  QCOMPARE(addManual->text(), QStringLiteral("Enter path…"));
 
   bool warningSeen = false;
   QVERIFY(uwf::test::driveModalDialog(
-      *this, [&] { addFile->trigger(); },
+      *this, [&] { addBrowse->trigger(); },
       [&](QDialog& dialog) {
         warningSeen = true;
         dialog.accept();
@@ -1434,15 +1485,189 @@ void WidgetConfigurationTests::exclusionFileActionsUseThePlatformBoundaryAndPres
   QCOMPARE(files.requests.size(), 1);
   QCOMPARE(files.requests.front().initialPath, QStringLiteral("Z:\\"));
 
-  addFolder->trigger();
+  bool manualSubmitted = false;
+  QVERIFY(uwf::test::driveModalDialog(
+      *this, [&] { addManual->trigger(); },
+      [&](QDialog& dialog) {
+        auto* input = dialog.findChild<QLineEdit*>(QStringLiteral("manualExclusionPath"));
+        auto* accept = dialog.findChild<QPushButton*>(QStringLiteral("manualExclusionAccept"));
+        QVERIFY(input && accept);
+        QVERIFY(!accept->isEnabled());
+        input->setText(QStringLiteral("\\Cache"));
+        QVERIFY(accept->isEnabled());
+        manualSubmitted = true;
+        QTest::mouseClick(accept, Qt::LeftButton);
+      }));
+  QVERIFY(manualSubmitted);
   QCOMPARE(list.viewModel().pendingAdded(), QStringList({QStringLiteral("Z:\\Cache"), QStringLiteral("Z:\\Data\\one.db")}));
-  QCOMPARE(files.requests.size(), 2);
+  QCOMPARE(files.requests.size(), 1);
 
   list.setReadOnly(true);
   files.openedFiles = {QStringLiteral("Z:/Blocked")};
-  addFile->trigger();
-  QCOMPARE(files.requests.size(), 2);
+  addBrowse->trigger();
+  addManual->trigger();
+  QCOMPARE(files.requests.size(), 1);
   QCOMPARE(list.viewModel().pendingAdded().size(), 2);
+}
+
+void WidgetConfigurationTests::manualExclusionDialogValidatesLiveAndAddsNonExistentPaths() {
+  using namespace uwf;
+
+  // 1. File exclusions on a lettered volume: live feedback, Enter guard, warning allow, and non-existent submit.
+  {
+    simulation::FileDialogStub files;
+    auto editor = std::make_shared<app::ExclusionEditor>(app::ExclusionEditor::Kind::File);
+    editor->setDriveLetter(QStringLiteral("C:"));
+    editor->setSystemDriveLetter(QStringLiteral("C:"));
+    editor->setBaseline({}, {QStringLiteral("C:\\Existing")});
+    auto model = std::make_shared<presentation::ExclusionListViewModel>(editor);
+    ui::ExclusionListWidget list(model, files);
+
+    auto* addManual = list.commandWidget()->findChild<QAction*>(QStringLiteral("addManualExclusionAction"));
+    QVERIFY(addManual && addManual->isEnabled());
+
+    bool checkedStates = false;
+    QVERIFY(test::driveModalDialog(
+        *this, [&] { addManual->trigger(); },
+        [&](QDialog& dialog) {
+          auto* input = dialog.findChild<QLineEdit*>(QStringLiteral("manualExclusionPath"));
+          auto* target = dialog.findChild<ui::TextLabel*>(QStringLiteral("manualExclusionTarget"));
+          auto* feedback = dialog.findChild<ui::TextLabel*>(QStringLiteral("manualExclusionFeedback"));
+          auto* accept = dialog.findChild<QPushButton*>(QStringLiteral("manualExclusionAccept"));
+          QVERIFY(input && target && feedback && accept);
+          QVERIFY(!accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("—"));
+          QVERIFY(test::waitForLayoutSettled(dialog));
+          const int settledHeight = dialog.height();
+
+          // Wrong volume stays disabled, target stays placeholder, and Enter does not accept.
+          input->setText(QStringLiteral("D:\\Other\\file.txt"));
+          QVERIFY(!accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("—"));
+          QVERIFY(feedback->text().contains(QStringLiteral("C:")));
+          QTest::keyClick(input, Qt::Key_Return);
+          QVERIFY(dialog.isVisible());
+
+          // Forbidden system path and duplicate stay disabled.
+          input->setText(QStringLiteral("C:\\pagefile.sys"));
+          QVERIFY(!accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("—"));
+          input->setText(QStringLiteral("C:\\Existing"));
+          QVERIFY(!accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("—"));
+          QVERIFY(feedback->text().contains(QStringLiteral("Already in the exclusion list")));
+
+          // Trailing backslash shows BOTH resolved target and warning while remaining submittable.
+          input->setText(QStringLiteral("\\Future\\Logs\\"));
+          QVERIFY(accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("C:\\Future\\Logs\\"));
+          QVERIFY(feedback->text().contains(QStringLiteral("trailing backslash")));
+          QVERIFY(test::waitForLayoutSettled(dialog));
+          QCOMPARE(dialog.height(), settledHeight);
+
+          // Quoted file path pasted from Explorer strips outer quotes in target preview.
+          input->setText(QStringLiteral("\"C:\\Program Files\\Future\""));
+          QVERIFY(accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("C:\\Program Files\\Future"));
+
+          // Volume-relative non-existent path previews resolved drive path and submits on Enter.
+          input->setText(QStringLiteral("/Future/NonExistent"));
+          QVERIFY(accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("C:\\Future\\NonExistent"));
+          QCOMPARE(dialog.height(), settledHeight);
+          checkedStates = true;
+          QTest::keyClick(input, Qt::Key_Return);
+        }));
+    QVERIFY(checkedStates);
+    QCOMPARE(list.viewModel().pendingAdded(), QStringList{QStringLiteral("C:\\Future\\NonExistent")});
+    QVERIFY(files.requests.isEmpty());
+  }
+
+  // 2. Unlettered GUID-only volume: browse is disabled with explanation, manual entry adds GUID-qualified path.
+  {
+    const std::string guid = "11111111-2222-3333-4444-555555555555";
+    const QString expected = QString::fromStdString(compat::volumePath(guid)) + QStringLiteral("Recovery\\Manual.log");
+    simulation::FileDialogStub files;
+    auto editor = std::make_shared<app::ExclusionEditor>(app::ExclusionEditor::Kind::File);
+    editor->setFileVolumeIdentity(guid);
+    editor->setProviderBaseline({}, {});
+    auto model = std::make_shared<presentation::ExclusionListViewModel>(editor);
+    ui::ExclusionListWidget list(model, files);
+
+    auto* add = list.commandWidget()->findChild<QPushButton*>(QStringLiteral("primaryBtn"));
+    auto* addBrowse = list.commandWidget()->findChild<QAction*>(QStringLiteral("addBrowseExclusionAction"));
+    auto* addManual = list.commandWidget()->findChild<QAction*>(QStringLiteral("addManualExclusionAction"));
+    QVERIFY(add && addBrowse && addManual);
+    QVERIFY(add->isEnabled());
+    QVERIFY(!addBrowse->isEnabled());
+    QCOMPARE(addBrowse->toolTip(), ui::I18n::tr("Browsing requires a drive letter. Enter a volume-relative path instead."));
+    QVERIFY(addManual->isEnabled());
+
+    QVERIFY(test::driveModalDialog(
+        *this, [&] { addManual->trigger(); },
+        [&](QDialog& dialog) {
+          auto* input = dialog.findChild<QLineEdit*>(QStringLiteral("manualExclusionPath"));
+          auto* target = dialog.findChild<ui::TextLabel*>(QStringLiteral("manualExclusionTarget"));
+          auto* accept = dialog.findChild<QPushButton*>(QStringLiteral("manualExclusionAccept"));
+          QVERIFY(input && target && accept);
+          input->setText(QStringLiteral("\\Recovery\\Manual.log"));
+          QVERIFY(accept->isEnabled());
+          QCOMPARE(target->text(), expected);
+          QTest::mouseClick(accept, Qt::LeftButton);
+        }));
+    QCOMPARE(list.viewModel().pendingAdded(), QStringList{expected});
+  }
+
+  // 3. Registry exclusions: HKLM expansion, invalid key guard, non-existent submit, and live read-only lock.
+  {
+    simulation::FileDialogStub files;
+    auto editor = std::make_shared<app::ExclusionEditor>(app::ExclusionEditor::Kind::Registry);
+    editor->setBaseline({}, {QStringLiteral("HKLM\\SOFTWARE\\ExistingShort")});
+    auto model = std::make_shared<presentation::ExclusionListViewModel>(editor);
+    ui::ExclusionListWidget list(model, files);
+
+    auto* addManual = list.commandWidget()->findChild<QAction*>(QStringLiteral("addManualExclusionAction"));
+    QVERIFY(addManual && addManual->isEnabled());
+
+    QVERIFY(test::driveModalDialog(
+        *this, [&] { addManual->trigger(); },
+        [&](QDialog& dialog) {
+          auto* input = dialog.findChild<QLineEdit*>(QStringLiteral("manualExclusionPath"));
+          auto* target = dialog.findChild<ui::TextLabel*>(QStringLiteral("manualExclusionTarget"));
+          auto* feedback = dialog.findChild<ui::TextLabel*>(QStringLiteral("manualExclusionFeedback"));
+          auto* accept = dialog.findChild<QPushButton*>(QStringLiteral("manualExclusionAccept"));
+          QVERIFY(input && target && feedback && accept);
+
+          input->setText(QStringLiteral("HKCU\\SOFTWARE\\Future"));
+          QVERIFY(!accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("—"));
+          input->setText(QStringLiteral("HKLM\\SOFTWARE"));
+          QVERIFY(!accept->isEnabled());
+          input->setText(QStringLiteral("HKLM\\SOFTWARE\\ExistingShort"));
+          QVERIFY(!accept->isEnabled());
+          QVERIFY(feedback->text().contains(QStringLiteral("HKLM\\SOFTWARE\\ExistingShort")));
+
+          input->setText(QStringLiteral("HKLM\\SOFTWARE\\FutureKey\\"));
+          QVERIFY(accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\FutureKey\\"));
+          QVERIFY(feedback->text().contains(QStringLiteral("trailing backslash")));
+
+          input->setText(QStringLiteral("HKLM\\SOFTWARE\\FutureKey"));
+          QVERIFY(accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\FutureKey"));
+
+          model->setReadOnly(true);
+          QVERIFY(!accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("—"));
+          QCOMPARE(feedback->text(), ui::I18n::tr("Read-only"));
+          model->setReadOnly(false);
+          QVERIFY(accept->isEnabled());
+          QCOMPARE(target->text(), QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\FutureKey"));
+
+          QTest::mouseClick(accept, Qt::LeftButton);
+        }));
+    QCOMPARE(list.viewModel().pendingAdded(), QStringList{QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\FutureKey")});
+  }
 }
 
 void WidgetConfigurationTests::importDialogFiltersCommentsAndAppendsBatchReports() {
@@ -1470,7 +1695,7 @@ void WidgetConfigurationTests::importDialogFiltersCommentsAndAppendsBatchReports
                                         hint->firstLineInkBounds().translated(hint->mapTo(&dialog, QPoint()))));
 
   QList<QList<uwf::app::UwfmgrCommand>> batches;
-  model->setApplier([&](const QList<uwf::app::UwfmgrCommand>& commands) {
+  model->setImportSource(uwf::test::importReports([&](const QList<uwf::app::UwfmgrCommand>& commands) {
     batches.append(commands);
     QList<uwf::app::ImportResult> rows;
     for (const auto& command : commands) {
@@ -1482,21 +1707,21 @@ void WidgetConfigurationTests::importDialogFiltersCommentsAndAppendsBatchReports
       rows.append(row);
     }
     return rows;
-  });
+  }));
 
   input->setPlainText(QStringLiteral("# note\nuwfmgr filter enable\noverlay set-size bad\n"));
   QVERIFY(importButton->isEnabled());
   model->setPreparing(true);
   QVERIFY(!importButton->isEnabled());
   QCOMPARE(importButton->text(), uwf::ui::I18n::tr("Reading state…"));
-  model->importText();
+  model->importText(input->toPlainText());
   QVERIFY(batches.isEmpty());
   QCOMPARE(report->model()->rowCount(), 0);
   model->setPreparing(false);
   QVERIFY(importButton->isEnabled());
   QCOMPARE(importButton->text(), uwf::ui::I18n::tr("Import configuration"));
   QTest::mouseClick(importButton, Qt::LeftButton);
-  QCOMPARE(batches.size(), 1);
+  QTRY_COMPARE(batches.size(), 1);
   QCOMPARE(batches[0].size(), 2);
   QCOMPARE(batches[0][0].sourceLineNo, 2);
   QCOMPARE(batches[0][1].parseError, uwf::app::ParseError::InvalidSize);
@@ -1544,8 +1769,13 @@ void WidgetConfigurationTests::importDialogFiltersCommentsAndAppendsBatchReports
   tabs->setCurrentIndex(0);
   QCOMPARE(input->toPlainText(), QStringLiteral("# note\nuwfmgr filter enable\noverlay set-size bad\n"));
   input->setPlainText(QStringLiteral("volume protect d"));
-  QTest::mouseClick(importButton, Qt::LeftButton);
-  QCOMPARE(batches.size(), 2);
+  importButton->click();
+  tabs->setCurrentIndex(1);
+  QVERIFY(!importButton->isEnabled());
+  importButton->click();
+  QVERIFY(!dialog.reviewRequested());
+  QTRY_COMPARE(batches.size(), 2);
+  QVERIFY(importButton->isEnabled());
   QCOMPARE(batches[1].size(), 1);
   QCOMPARE(batches[1][0].args.at(0), std::string("D:"));
   QCOMPARE(report->model()->rowCount(), 4);  // Two initial results, one batch separator and one later result.
@@ -1588,6 +1818,7 @@ void WidgetConfigurationTests::importFileActionLoadsOnlyCommandsFromEverySelecte
   QTest::mouseClick(load, Qt::LeftButton);
   QCOMPARE(files.requests.size(), 1);
   QVERIFY(files.requests.front().filter.contains(QStringLiteral("*.cmd")));
+  QTRY_VERIFY(load->isEnabled());
   const QString text = input->toPlainText();
   QCOMPARE(text, expectedPrefix + QStringLiteral("# File: %1\nuwfmgr filter enable\nUWFMgr volume protect C:\n# File: %2\n"
                                                  "# No uwfmgr commands found in the input.\n")
@@ -1624,6 +1855,25 @@ void WidgetConfigurationTests::importFileActionLoadsOnlyCommandsFromEverySelecte
   files.openedFiles = {oversized.fileName()};
   QVERIFY(uwf::test::driveModalDialog(*this, [&] { QTest::mouseClick(load, Qt::LeftButton); }, [](QDialog& warning) { warning.accept(); }));
   QCOMPARE(input->toPlainText(), text);
+
+  // ImportDialog must preserve U+00A0 (NBSP) verbatim when submitting raw document text.
+  QList<uwf::app::UwfmgrCommand> submitted;
+  auto nbspModel = std::make_shared<uwf::presentation::ImportViewModel>(uwf::windows::readBoundedTextFile);
+  nbspModel->setImportSource(uwf::test::importReports([&](const auto& commands) {
+    submitted = commands;
+    return QList<uwf::app::ImportResult>{};
+  }));
+  uwf::ui::ImportDialog nbspDialog(nbspModel, files);
+  auto* nbspInput = nbspDialog.findChild<uwf::ui::CodeEditor*>(QStringLiteral("importTextEdit"));
+  auto* importButton = nbspDialog.findChild<QPushButton*>(QStringLiteral("primaryBtn"));
+  QVERIFY(nbspInput && importButton);
+  const QString nbspPath = QStringLiteral("C:\\Program\u00A0Data\\file.txt");
+  nbspInput->setPlainText(QStringLiteral("uwfmgr file add-exclusion \"%1\"").arg(nbspPath));
+  QVERIFY(importButton->isEnabled());
+  QTest::mouseClick(importButton, Qt::LeftButton);
+  QTRY_COMPARE(submitted.size(), 1);
+  QCOMPARE(submitted.front().kind, uwf::app::UwfmgrKind::FileAddExclusion);
+  QCOMPARE(QString::fromStdString(submitted.front().args.front()), nbspPath);
 }
 
 void WidgetConfigurationTests::recommendedConfigurationSelectionAppendsOnlyChosenGroups() {

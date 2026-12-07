@@ -22,10 +22,11 @@ static_assert(ERROR_INVALID_FUNCTION == 1 && ERROR_FILE_NOT_FOUND == 2 && ERROR_
 static_assert(ERROR_NOT_ENOUGH_MEMORY == 8 && ERROR_INVALID_DATA == 13 && ERROR_OUTOFMEMORY == 14);
 static_assert(ERROR_NOT_READY == 21 && ERROR_BAD_COMMAND == 22 && ERROR_SHARING_VIOLATION == 32 && ERROR_LOCK_VIOLATION == 33);
 static_assert(ERROR_HANDLE_DISK_FULL == 39 && ERROR_NOT_SUPPORTED == 50 && ERROR_FILE_EXISTS == 80 && ERROR_INVALID_PARAMETER == 87);
-static_assert(ERROR_DISK_FULL == 112 && ERROR_CALL_NOT_IMPLEMENTED == 120 && ERROR_MOD_NOT_FOUND == 126 && ERROR_PROC_NOT_FOUND == 127);
-static_assert(ERROR_BUSY == 170 && ERROR_ALREADY_EXISTS == 183 && ERROR_OPERATION_ABORTED == 995);
+static_assert(ERROR_DISK_FULL == 112 && ERROR_CALL_NOT_IMPLEMENTED == 120 && ERROR_INSUFFICIENT_BUFFER == 122 && ERROR_MOD_NOT_FOUND == 126 &&
+              ERROR_PROC_NOT_FOUND == 127);
+static_assert(ERROR_DIR_NOT_EMPTY == 145 && ERROR_BUSY == 170 && ERROR_ALREADY_EXISTS == 183 && ERROR_OPERATION_ABORTED == 995);
 static_assert(ERROR_SERVICE_NOT_ACTIVE == 1062 && ERROR_NO_UNICODE_TRANSLATION == 1113 && ERROR_DEVICE_NOT_CONNECTED == 1167);
-static_assert(ERROR_NOT_FOUND == 1168 && ERROR_CANCELLED == 1223 && ERROR_PRIVILEGE_NOT_HELD == 1314);
+static_assert(ERROR_NOT_FOUND == 1168 && ERROR_CANCELLED == 1223 && ERROR_PRIVILEGE_NOT_HELD == 1314 && ERROR_NO_SYSTEM_RESOURCES == 1450);
 static_assert(ERROR_DATATYPE_MISMATCH == 1629 && RPC_S_SERVER_UNAVAILABLE == 1722 && RPC_S_CALL_FAILED == 1726 && RPC_S_CALL_FAILED_DNE == 1727);
 static_assert(ERROR_INVALID_ENVIRONMENT == 1805 && ERROR_NOT_ENOUGH_QUOTA == 1816);
 static_assert(static_cast<std::uint32_t>(E_NOTIMPL) == 0x80004001u && static_cast<std::uint32_t>(E_NOINTERFACE) == 0x80004002u);
@@ -33,7 +34,7 @@ static_assert(static_cast<std::uint32_t>(E_ABORT) == 0x80004004u && static_cast<
 static_assert(static_cast<std::uint32_t>(RPC_E_DISCONNECTED) == 0x80010108u && static_cast<std::uint32_t>(RPC_E_SERVER_DIED) == 0x80010007u);
 static_assert(static_cast<std::uint32_t>(RPC_E_SERVER_DIED_DNE) == 0x80010012u);
 static_assert(static_cast<std::uint32_t>(CO_E_OBJNOTCONNECTED) == 0x800401fdu && static_cast<std::uint32_t>(CO_E_SERVER_EXEC_FAILURE) == 0x80080005u);
-static_assert(static_cast<std::uint32_t>(REGDB_E_CLASSNOTREG) == 0x80040154u);
+static_assert(static_cast<std::uint32_t>(CLASS_E_NOTLICENSED) == 0x80040112u && static_cast<std::uint32_t>(REGDB_E_CLASSNOTREG) == 0x80040154u);
 static_assert(noexcept(classifyWindowsUwfError(0u, WindowsUwfErrorContext::Operation)));
 
 struct Win32Status {
@@ -52,6 +53,7 @@ constexpr std::array win32Statuses{Win32Status{"invalid-function", 1u, ErrorKind
                                    Win32Status{"path-missing", 3u, ErrorKind::NotFound, ErrorKind::NotFound},
                                    Win32Status{"object-missing", 1168u, ErrorKind::NotFound, ErrorKind::NotFound},
                                    Win32Status{"invalid-parameter", 87u, ErrorKind::InvalidArgument, ErrorKind::InvalidArgument},
+                                   Win32Status{"insufficient-buffer", 122u, ErrorKind::InvalidArgument, ErrorKind::InvalidArgument},
                                    Win32Status{"canceled", 1223u, ErrorKind::Canceled, ErrorKind::Canceled},
                                    Win32Status{"aborted", 995u, ErrorKind::Canceled, ErrorKind::Canceled},
                                    Win32Status{"memory", 8u, ErrorKind::ResourceExhausted, ErrorKind::ResourceExhausted},
@@ -59,7 +61,9 @@ constexpr std::array win32Statuses{Win32Status{"invalid-function", 1u, ErrorKind
                                    Win32Status{"disk-full", 112u, ErrorKind::ResourceExhausted, ErrorKind::ResourceExhausted},
                                    Win32Status{"handle-disk-full", 39u, ErrorKind::ResourceExhausted, ErrorKind::ResourceExhausted},
                                    Win32Status{"quota", 1816u, ErrorKind::ResourceExhausted, ErrorKind::ResourceExhausted},
+                                   Win32Status{"system-resources", 1450u, ErrorKind::ResourceExhausted, ErrorKind::ResourceExhausted},
                                    Win32Status{"busy", 170u, ErrorKind::Conflict, ErrorKind::Conflict},
+                                   Win32Status{"directory-not-empty", 145u, ErrorKind::Conflict, ErrorKind::Conflict},
                                    Win32Status{"already-exists", 183u, ErrorKind::Conflict, ErrorKind::Conflict},
                                    Win32Status{"file-exists", 80u, ErrorKind::Conflict, ErrorKind::Conflict},
                                    Win32Status{"sharing", 32u, ErrorKind::Conflict, ErrorKind::Conflict},
@@ -76,7 +80,7 @@ constexpr std::array win32Statuses{Win32Status{"invalid-function", 1u, ErrorKind
                                    Win32Status{"invalid-data", 13u, {}, ErrorKind::Protocol},
                                    Win32Status{"wrong-type", 1629u, {}, ErrorKind::Protocol},
                                    Win32Status{"invalid-unicode", 1113u, {}, ErrorKind::Protocol}};
-static_assert(win32Statuses.size() == 34);
+static_assert(win32Statuses.size() == 37);
 
 struct FullStatus {
   const char* name;
@@ -86,12 +90,16 @@ struct FullStatus {
 constexpr std::array fullStatuses{FullStatus{"not-implemented", 0x80004001u, ErrorKind::Unsupported},
                                   FullStatus{"interface-missing", 0x80004002u, ErrorKind::Unsupported},
                                   FullStatus{"abort", 0x80004004u, ErrorKind::Canceled},
+                                  FullStatus{"illegal-method-call", 0x8000000eu, ErrorKind::Conflict},
                                   FullStatus{"rpc-disconnected", 0x80010108u, ErrorKind::Unavailable},
                                   FullStatus{"rpc-server-died", 0x80010007u, ErrorKind::Unavailable},
                                   FullStatus{"rpc-server-died-not-executed", 0x80010012u, ErrorKind::Unavailable},
                                   FullStatus{"object-disconnected", 0x800401fdu, ErrorKind::Unavailable},
                                   FullStatus{"server-launch-failed", 0x80080005u, ErrorKind::Unavailable},
-                                  FullStatus{"class-missing", 0x80040154u, ErrorKind::Unavailable},
+                                  FullStatus{"class-not-available", 0x80040111u, ErrorKind::Unsupported},
+                                  FullStatus{"class-not-licensed", 0x80040112u, ErrorKind::Unsupported},
+                                  FullStatus{"class-missing", 0x80040154u, ErrorKind::Unsupported},
+                                  FullStatus{"invalid-class-string", 0x800401f3u, ErrorKind::Unsupported},
                                   FullStatus{"nt-device-not-ready", 0xc00000a3u, ErrorKind::Unavailable},
                                   FullStatus{"hresult-nt-device-not-ready", 0xd00000a3u, ErrorKind::Unavailable},
                                   FullStatus{"nt-invalid-device-state", 0xc0000184u, ErrorKind::Conflict},
@@ -113,7 +121,7 @@ constexpr std::array fullStatuses{FullStatus{"not-implemented", 0x80004001u, Err
                                   FullStatus{"unknown-hresult-nt-status", 0xd0000001u, {}},
                                   FullStatus{"unlisted-dos-gen-failure", 31u, {}},
                                   FullStatus{"unlisted-dos-gen-failure-hresult", 0x8007001fu, {}}};
-static_assert(fullStatuses.size() == 30);
+static_assert(fullStatuses.size() == 34);
 }  // namespace
 
 class UwfWindowsStatusTests final : public QObject {

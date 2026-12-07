@@ -35,7 +35,8 @@ inline int minimumItemViewHeight(const QAbstractItemView& view, const int rowHei
       tableChrome += horizontal->sizeHint().height();
     chrome = std::max(chrome, tableChrome);
   }
-  const int rows = std::max(1, (std::max(0, minimumHeight - chrome) + rowHeight - 1) / rowHeight);
-  return chrome + rows * rowHeight;
+  const int step = std::max(1, rowHeight);
+  const int rows = std::max(1, (std::max(0, minimumHeight - chrome) + step - 1) / step);
+  return chrome + rows * step;
 }
 }  // namespace uwf::ui

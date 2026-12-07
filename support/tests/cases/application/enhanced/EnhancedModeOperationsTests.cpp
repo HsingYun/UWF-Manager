@@ -48,17 +48,20 @@ class EnhancedModeOperationsTests final : public QObject {
             fixture.state->registryTargetFailure = failure;
           else
             fixture.state->registryCommitFailure = failure;
-          EnhancedModeOperations operations(service, fixture.repository(), UwfCapability::Available);
+          EnhancedModeOperations operations(service, fixture.repository());
           const auto result = operations.enable(QStringLiteral("structured persistence fixture"));
-          QCOMPARE(result.status.state, EnhancedModeState::Enabled);
-          QVERIFY(result.persistenceWarning.contains(QStringLiteral("Original provider failure")));
+          QVERIFY(result.status);
+          QCOMPARE(result.status->state, EnhancedModeState::Enabled);
+          QVERIFY(result.hasPersistenceIssue());
           const OperationFailure* evidence = nullptr;
           if (batchFailure) {
             QVERIFY(result.persistenceFailure);
+            QVERIFY(result.persistenceError.contains(QStringLiteral("Original provider failure")));
             QVERIFY(!result.persistence);
             evidence = &*result.persistenceFailure;
           } else {
             QVERIFY(!result.persistenceFailure);
+            QVERIFY(result.persistenceError.isEmpty());
             QVERIFY(result.persistence);
             QCOMPARE(result.persistence->attempted, std::size_t{1});
             QCOMPARE(result.persistence->committed, std::size_t{0});
@@ -66,6 +69,7 @@ class EnhancedModeOperationsTests final : public QObject {
             const auto& item = result.persistence->failures.front();
             QCOMPARE(item.target.key, target.key);
             QCOMPARE(item.target.valueName, target.valueName);
+            QVERIFY(QString::fromStdString(item.detail).contains(QStringLiteral("Original provider failure")));
             QVERIFY(item.operation);
             evidence = &*item.operation;
             QCOMPARE(result.persistence->writeEffect(), effect);
@@ -92,6 +96,9 @@ class EnhancedModeOperationsTests final : public QObject {
   void notFoundPersistenceIsNotSilentlyAccepted();
   void removalPersistsOnlyAfterTheOwnerDeletesRegistryArtifacts_data();
   void removalPersistsOnlyAfterTheOwnerDeletesRegistryArtifacts();
+  void postChangeStatusReadFailurePreservesCompletedMutationAndPersistence_data();
+  void postChangeStatusReadFailurePreservesCompletedMutationAndPersistence();
+  void startPersistsInstalledServiceRegistryAfterEnableStartFailure();
 };
 
 void EnhancedModeOperationsTests::disablingPreservesTheServiceAndPersistsItsStartupSetting() {
@@ -106,19 +113,21 @@ void EnhancedModeOperationsTests::disablingPreservesTheServiceAndPersistsItsStar
   service->beforeInstall = [&] { fixture.backend->writeRegistryValue(key, value, "automatic"); };
   service->beforeDeletionPlan = [] { throw std::runtime_error("disable must not prepare a deletion"); };
   service->beforeDeleteRemnants = [] { throw std::runtime_error("disable must not delete service registry data"); };
-  app::EnhancedModeOperations operations(service, fixture.repository(), app::UwfCapability::Available);
+  app::EnhancedModeOperations operations(service, fixture.repository());
 
   const auto disabled = operations.disable();
-  QVERIFY(disabled.persistenceWarning.isEmpty());
-  QCOMPARE(disabled.status.state, app::EnhancedModeState::Disabled);
-  QCOMPARE(disabled.status.availableAction(), app::EnhancedModeAction::Enable);
-  QVERIFY(disabled.status.serviceExists);
-  QVERIFY(disabled.status.serviceRegistryPresent);
-  QVERIFY(disabled.status.serviceInstallationSatisfied());
-  QVERIFY(disabled.status.startupDisabled);
-  QVERIFY(!disabled.status.automaticStart);
-  QVERIFY(!disabled.status.running);
-  QVERIFY(!disabled.status.serviceContractSatisfied());
+  QVERIFY(!disabled.hasPersistenceIssue());
+  QVERIFY(disabled.status);
+  QCOMPARE(disabled.status->state, app::EnhancedModeState::Disabled);
+  QCOMPARE(disabled.status->availableAction(), app::EnhancedModeAction::Enable);
+  QVERIFY(disabled.status->service);
+  QVERIFY(disabled.status->service->exists);
+  QVERIFY(disabled.status->service->registryPresent);
+  QVERIFY(disabled.status->serviceInstallationSatisfied());
+  QVERIFY(disabled.status->service->config.startupDisabled);
+  QVERIFY(!disabled.status->service->config.automaticStart);
+  QVERIFY(!disabled.status->service->runtime.running);
+  QVERIFY(!disabled.status->serviceContractSatisfied());
   QCOMPARE(service->disables, 1);
   QCOMPARE(service->removals, 0);
   QVERIFY(fixture.state->registryDeletions.empty());
@@ -127,9 +136,10 @@ void EnhancedModeOperationsTests::disablingPreservesTheServiceAndPersistsItsStar
   QCOMPARE(fixture.backend->visibleRegistryValue(key, value), std::optional<std::string>{"disabled"});
 
   const auto enabled = operations.enable(QStringLiteral("restored service"));
-  QVERIFY(enabled.persistenceWarning.isEmpty());
-  QVERIFY(enabled.status.serviceContractSatisfied());
-  QVERIFY(!enabled.status.startupDisabled);
+  QVERIFY(!enabled.hasPersistenceIssue());
+  QVERIFY(enabled.status);
+  QVERIFY(enabled.status->serviceContractSatisfied());
+  QVERIFY(enabled.status->service && !enabled.status->service->config.startupDisabled);
   QCOMPARE(service->removals, 0);
   fixture.backend->simulateRestart();
   QCOMPARE(fixture.backend->visibleRegistryValue(key, value), std::optional<std::string>{"automatic"});
@@ -139,8 +149,9 @@ void EnhancedModeOperationsTests::disablingPreservesTheServiceAndPersistsItsStar
   service->deletionPlan = {app::RegistryCommitTarget::wholeKey(key)};
   service->afterDeletionBarrier = [&] { fixture.backend->deleteRegistryKey(key); };
   const auto removed = operations.remove();
-  QVERIFY(removed.persistenceWarning.isEmpty());
-  QVERIFY(!removed.status.hasRemnants());
+  QVERIFY(!removed.hasPersistenceIssue());
+  QVERIFY(removed.status);
+  QVERIFY(!removed.status->hasRemnants());
   QCOMPARE(service->removals, 1);
   fixture.backend->simulateRestart();
   QVERIFY(!fixture.backend->visibleRegistryKey(key));
@@ -163,18 +174,20 @@ void EnhancedModeOperationsTests::disablingReportsPersistenceAndServiceFailures(
     service->beforeDisable = [] { throw std::runtime_error("service stop failed"); };
   else
     fixture.state->registryCommitFailure = std::make_exception_ptr(std::runtime_error("startup setting could not be saved"));
-  app::EnhancedModeOperations operations(service, fixture.repository(), app::UwfCapability::Available);
+  app::EnhancedModeOperations operations(service, fixture.repository());
   if (serviceFailure) {
     QVERIFY_THROWS_EXCEPTION(std::runtime_error, static_cast<void>(operations.disable()));
     QVERIFY(operations.status().serviceContractSatisfied());
     QVERIFY(fixture.state->registryCommits.empty());
   } else {
     const auto result = operations.disable();
-    QCOMPARE(result.status.state, app::EnhancedModeState::Disabled);
-    QVERIFY(result.status.serviceExists);
-    QVERIFY(result.persistenceWarning.contains(QStringLiteral("startup setting could not be saved")));
+    QVERIFY(result.status);
+    QCOMPARE(result.status->state, app::EnhancedModeState::Disabled);
+    QVERIFY(result.status->service && result.status->service->exists);
+    QVERIFY(result.hasPersistenceIssue());
     QVERIFY(result.persistence);
     QCOMPARE(result.persistence->failures.size(), std::size_t{1});
+    QVERIFY(QString::fromStdString(result.persistence->failures.front().detail).contains(QStringLiteral("startup setting could not be saved")));
   }
   QCOMPARE(service->removals, 0);
   QVERIFY(fixture.state->registryDeletions.empty());
@@ -183,21 +196,24 @@ void EnhancedModeOperationsTests::disablingReportsPersistenceAndServiceFailures(
 void EnhancedModeOperationsTests::enhancedModeServiceContractRejectsEveryBrokenInvariant() {
   const auto complete = uwf::simulation::application::completeEnhancedModeStatus();
   QVERIFY(complete.serviceContractSatisfied());
+  auto unobserved = complete;
+  unobserved.service.reset();
+  QVERIFY(!unobserved.serviceContractSatisfied());
 
-  constexpr std::array requirements{
-      &app::EnhancedModeStatus::serviceExists,
-      &app::EnhancedModeStatus::ownProcess,
-      &app::EnhancedModeStatus::automaticStart,
-      &app::EnhancedModeStatus::localSystemAccount,
-      &app::EnhancedModeStatus::running,
-      &app::EnhancedModeStatus::executableMatches,
-      &app::EnhancedModeStatus::preshutdownTimeoutConfigured,
-      &app::EnhancedModeStatus::requiredPrivilegesConfigured,
-      &app::EnhancedModeStatus::preshutdownAccepted,
+  const std::array<void (*)(app::EnhancedModeServiceObservation&), 9> breakers{
+      [](auto& s) { s.exists = false; },
+      [](auto& s) { s.config.ownProcess = false; },
+      [](auto& s) { s.config.automaticStart = false; },
+      [](auto& s) { s.config.localSystemAccount = false; },
+      [](auto& s) { s.runtime.running = false; },
+      [](auto& s) { s.config.executableMatches = false; },
+      [](auto& s) { s.config.preshutdownTimeoutConfigured = false; },
+      [](auto& s) { s.config.requiredPrivilegesConfigured = false; },
+      [](auto& s) { s.runtime.preshutdownAccepted = false; },
   };
-  for (const auto requirement : requirements) {
+  for (const auto breakInvariant : breakers) {
     auto broken = complete;
-    broken.*requirement = false;
+    breakInvariant(*broken.service);
     QVERIFY(!broken.serviceContractSatisfied());
   }
 }
@@ -205,19 +221,14 @@ void EnhancedModeOperationsTests::enhancedModeServiceContractRejectsEveryBrokenI
 void EnhancedModeOperationsTests::enhancedModeRemovalPreflightsProtectedRegistryPersistence() {
   UwfMaintenanceFixture unavailableUwf;
   const auto unavailableRepository = unavailableUwf.repository();
-  unavailableUwf.backend->inject({.request = compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted},
-                                  .operation = {},
-                                  .kind = compat::ErrorKind::Unavailable,
-                                  .message = "Registry persistence state is unavailable"});
-  // Admission consumes the published facts. A missing system identity blocks
-  // removal without issuing the obsolete derived getter above.
   auto unavailableState = unavailableUwf.backend->snapshot();
-  unavailableState.runtime.systemVolumeId.reset();
-  unavailableUwf.backend->seed(std::move(unavailableState));
+  unavailableState.runtime.host.systemVolumeId.reset();
+  unavailableUwf.seed(std::move(unavailableState));
+  unavailableUwf.backend->clearTrace();
   auto protectedServiceOwner = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   auto& protectedService = *protectedServiceOwner;
   protectedService.current = uwf::simulation::application::completeEnhancedModeStatus();
-  app::EnhancedModeOperations unavailableOperations(protectedServiceOwner, unavailableRepository, app::UwfCapability::Available);
+  app::EnhancedModeOperations unavailableOperations(protectedServiceOwner, unavailableRepository);
 
   QVERIFY_THROWS_EXCEPTION(std::runtime_error, static_cast<void>(unavailableOperations.remove()));
   QCOMPARE(protectedService.removals, 0);
@@ -233,7 +244,8 @@ void EnhancedModeOperationsTests::enhancedModeRemovalPreflightsProtectedRegistry
   availableUwf.backend->seedRegistryKey(removableService.deletionPlan.front().key);
   bool deletionCommittedInsideBarrier = false;
   availableUwf.state->beforeRegistryCommit = [&] { deletionCommittedInsideBarrier = removableService.activeDeletionBarriers == 1; };
-  app::EnhancedModeOperations availableOperations(removableServiceOwner, availableUwf.repository(), app::UwfCapability::Available);
+  app::EnhancedModeOperations availableOperations(removableServiceOwner, availableUwf.repository());
+  availableUwf.backend->clearTrace();
   const auto result = availableOperations.remove();
   QCOMPARE(removableService.removals, 1);
   QCOMPARE(removableService.activeDeletionBarriers, 0);
@@ -243,8 +255,9 @@ void EnhancedModeOperationsTests::enhancedModeRemovalPreflightsProtectedRegistry
   const auto trace = availableUwf.backend->trace();
   QCOMPARE(std::ranges::count_if(trace, [](const auto& entry) { return std::holds_alternative<compat::CommitRegistryDeletion>(entry.request); }), 1);
   QVERIFY(std::ranges::all_of(trace, [](const auto& entry) { return compat::isWrite(entry.request); }));
-  QCOMPARE(result.status.state, app::EnhancedModeState::Disabled);
-  QVERIFY(result.persistenceWarning.isEmpty());
+  QVERIFY(result.status);
+  QCOMPARE(result.status->state, app::EnhancedModeState::Disabled);
+  QVERIFY(!result.hasPersistenceIssue());
 }
 
 void EnhancedModeOperationsTests::removalPersistsOnlyAfterTheOwnerDeletesRegistryArtifacts_data() {
@@ -267,7 +280,6 @@ void EnhancedModeOperationsTests::removalPersistsOnlyAfterTheOwnerDeletesRegistr
           if ((failure == RemovalFailure::BeforeCommit || failure == RemovalFailure::AfterVisibleDeletion || failure == RemovalFailure::AfterCommit) &&
               (!filterEnabled || coverage != RemovalCoverage::None))
             continue;
-          if ((failure == RemovalFailure::AfterVisibleDeletion || failure == RemovalFailure::AfterCommit) && removal == RemovalState::Absent) continue;
           const auto name = std::string(filterEnabled ? "uwf-on/" : "uwf-off/") + removalName + '/' + coverageName + '/' + failureName;
           QTest::newRow(name.c_str()) << filterEnabled << removal << coverage << failure;
         }
@@ -291,7 +303,7 @@ void EnhancedModeOperationsTests::removalPersistsOnlyAfterTheOwnerDeletesRegistr
   if (coverage != RemovalCoverage::None) configuration.current.registryExclusions = {coverage == RemovalCoverage::DriverBypass ? key : key + '\\'};
   // The future list must not be used to infer the running driver's behavior.
   configuration.next.registryExclusions = coverage == RemovalCoverage::DriverBypass ? std::vector<std::string>{} : std::vector<std::string>{key};
-  fixture.backend->seed(std::move(configuration));
+  fixture.seed(std::move(configuration));
   fixture.backend->seedRegistryValue(key, value, "service artifact");
   fixture.backend->seedRegistryValue(sibling, value, "unrelated artifact");
   const auto nextExclusions = fixture.backend->snapshot().next.registryExclusions;
@@ -301,7 +313,7 @@ void EnhancedModeOperationsTests::removalPersistsOnlyAfterTheOwnerDeletesRegistr
   control->deletionPlan = {app::RegistryCommitTarget::wholeKey(key)};
   int cleanupCalls = 0;
   int barrierReleases = 0;
-  bool cleanupPrecededPersistence = true;
+  bool persistencePrecededCleanup = true;
   bool commitUsedTheExpectedBarrier = true;
   control->beforeDeleteRemnants = [&] {
     ++cleanupCalls;
@@ -315,11 +327,12 @@ void EnhancedModeOperationsTests::removalPersistsOnlyAfterTheOwnerDeletesRegistr
     fixture.backend->deleteRegistryKey(key);
   };
   control->beforeQuery = [&] {
-    control->current.serviceRegistryPresent = fixture.backend->visibleRegistryKey(key);
-    control->current.state = control->current.serviceRegistryPresent ? app::EnhancedModeState::RepairRequired : app::EnhancedModeState::Disabled;
+    auto& service = control->current.service ? *control->current.service : control->current.service.emplace();
+    service.registryPresent = fixture.backend->visibleRegistryKey(key);
+    control->current.state = service.registryPresent ? app::EnhancedModeState::RepairRequired : app::EnhancedModeState::Disabled;
   };
   fixture.state->beforeRegistryTarget = [&] {
-    if (removalState == RemovalState::Absent) cleanupPrecededPersistence = cleanupCalls == 1;
+    if (removalState == RemovalState::Absent) persistencePrecededCleanup = cleanupCalls == 0;
   };
   fixture.state->beforeRegistryCommit = [&] {
     commitUsedTheExpectedBarrier = control->activeDeletionBarriers == (removalState == RemovalState::MarkedForDeletion ? 1 : 0);
@@ -331,36 +344,51 @@ void EnhancedModeOperationsTests::removalPersistsOnlyAfterTheOwnerDeletesRegistr
                                                                           : Fake::FaultTiming::AfterEffect;
     fixture.backend->inject({.request = compat::CommitRegistryDeletion{key, std::nullopt}, .operation = {}, .timing = timing, .message = detail});
   }
-  app::EnhancedModeOperations operations(control, repository, app::UwfCapability::Available);
+  app::EnhancedModeOperations operations(control, repository);
   const auto result = operations.remove();
   QCOMPARE(control->removals, 1);
-  QCOMPARE(cleanupCalls, removalState == RemovalState::Absent ? 1 : 0);
+  const bool persistenceFailed =
+      filterEnabled &&
+      (failure == RemovalFailure::PrepareTarget || failure == RemovalFailure::BeforeCommit || failure == RemovalFailure::AfterVisibleDeletion ||
+       failure == RemovalFailure::AfterCommit || coverage == RemovalCoverage::ManagementOnly);
+  QCOMPARE(cleanupCalls, removalState == RemovalState::Absent && !persistenceFailed ? 1 : 0);
   QCOMPARE(barrierReleases, removalState == RemovalState::MarkedForDeletion ? 1 : 0);
   QCOMPARE(control->activeDeletionBarriers, 0);
   QVERIFY(!control->queriedDuringDeletion);
-  QVERIFY(cleanupPrecededPersistence);
+  QVERIFY(persistencePrecededCleanup);
   QVERIFY(commitUsedTheExpectedBarrier);
-  const bool targetPrepared = filterEnabled && failure != RemovalFailure::Cleanup;
+  const bool targetPrepared = filterEnabled;
   const bool commitDispatched = targetPrepared && failure != RemovalFailure::PrepareTarget && coverage == RemovalCoverage::None;
   QCOMPARE(fixture.state->registryTargets, targetPrepared ? 1 : 0);
   QCOMPARE(fixture.state->registryDeletions.size(), commitDispatched ? std::size_t{1} : std::size_t{0});
-  const bool warning =
-      failure != RemovalFailure::None ||
-      (filterEnabled && (coverage == RemovalCoverage::ManagementOnly || (coverage == RemovalCoverage::None && removalState == RemovalState::Absent)));
-  QCOMPARE(result.persistenceWarning.isEmpty(), !warning);
-  if (failure != RemovalFailure::None) QVERIFY(result.persistenceWarning.contains(QString::fromStdString(detail)));
+  const bool cleanupRanAndFailed = removalState == RemovalState::Absent && !persistenceFailed && failure == RemovalFailure::Cleanup;
+  const bool injectedFailureObserved =
+      cleanupRanAndFailed || (failure != RemovalFailure::None && failure != RemovalFailure::Cleanup && persistenceFailed);
+  const bool warning = persistenceFailed || cleanupRanAndFailed;
+  QCOMPARE(result.hasPersistenceIssue(), warning);
+  if (injectedFailureObserved) {
+    const QString reported = result.persistenceFailure
+                                 ? result.persistenceError
+                                 : (result.persistence && !result.persistence->failures.empty()
+                                        ? QString::fromStdString(result.persistence->failures.front().detail)
+                                        : QString{});
+    QVERIFY(reported.contains(QString::fromStdString(detail)));
+  }
   auto errors = recentLogLines();
   std::erase_if(errors, [](const auto& line) { return line.find(" E ") == std::string::npos; });
   QCOMPARE(errors.size(), warning ? std::size_t{1} : std::size_t{0});
-  if (failure != RemovalFailure::None) QVERIFY(errors.front().find(detail) != std::string::npos);
+  if (injectedFailureObserved) QVERIFY(errors.front().find(detail) != std::string::npos);
   const bool commitDeletedArtifact =
-      commitDispatched && removalState != RemovalState::Absent && (failure == RemovalFailure::None || failure == RemovalFailure::AfterCommit);
-  const bool ownerDeletedArtifact = failure != RemovalFailure::Cleanup && removalState != RemovalState::AlreadyMarkedForDeletion;
+      commitDispatched && (failure == RemovalFailure::None || failure == RemovalFailure::Cleanup || failure == RemovalFailure::AfterCommit);
+  const bool ownerDeletedArtifact =
+      (removalState == RemovalState::Absent && !persistenceFailed && failure != RemovalFailure::Cleanup) || removalState == RemovalState::MarkedForDeletion;
   const bool durableDeletion = commitDeletedArtifact || (ownerDeletedArtifact && (!filterEnabled || coverage == RemovalCoverage::DriverBypass));
-  const bool visibleDeletion = ownerDeletedArtifact || (commitDispatched && removalState != RemovalState::Absent && failure != RemovalFailure::BeforeCommit);
+  const bool visibleDeletion = ownerDeletedArtifact || (commitDispatched && failure != RemovalFailure::BeforeCommit);
   QCOMPARE(fixture.backend->visibleRegistryKey(key), !visibleDeletion);
-  QCOMPARE(result.status.serviceRegistryPresent, !visibleDeletion);
-  QCOMPARE(result.status.state, visibleDeletion ? app::EnhancedModeState::Disabled : app::EnhancedModeState::RepairRequired);
+  QVERIFY(result.status);
+  QVERIFY(result.status->service);
+  QCOMPARE(result.status->service->registryPresent, !visibleDeletion);
+  QCOMPARE(result.status->state, visibleDeletion ? app::EnhancedModeState::Disabled : app::EnhancedModeState::RepairRequired);
   QCOMPARE(fixture.backend->readRegistryValue(key, value).has_value(), !durableDeletion);
   QCOMPARE(fixture.backend->snapshot().next.registryExclusions, nextExclusions);
   const auto trace = fixture.backend->trace();
@@ -419,9 +447,10 @@ void EnhancedModeOperationsTests::persistenceAdmissionPrecedesServiceChanges() {
   state.current.volumes.emplace(dataVolume, std::move(data));
   state.next = state.current;
   if (rom) state.current.overlayFlags = compat::flags::readOnlyMedia;
-  state.runtime.hormEnabled = horm;
-  state.runtime.romDisposition = fullCommit ? compat::disposition::fullCommit : 0;
-  fixture.backend->seed(std::move(state));
+  state.runtime.horm.enabled = horm;
+  state.runtime.horm.romDisposition = fullCommit ? compat::disposition::fullCommit : 0;
+  fixture.seed(std::move(state));
+  fixture.backend->clearTrace();
   auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   service->current = uwf::simulation::application::completeEnhancedModeStatus();
   const std::string key = "HKEY_LOCAL_MACHINE\\SOFTWARE\\UwfEnhancedAdmissionFixture";
@@ -435,7 +464,7 @@ void EnhancedModeOperationsTests::persistenceAdmissionPrecedesServiceChanges() {
   const bool remove = action == app::EnhancedModeAction::Remove;
   if (!enable) fixture.backend->seedRegistryValue(key, value, "installed");
   const auto before = fixture.backend->snapshot();
-  app::EnhancedModeOperations operations(service, repository, app::UwfCapability::Available);
+  app::EnhancedModeOperations operations(service, repository);
   const auto change = [&] {
     if (enable) return operations.enable(QStringLiteral("admission fixture"));
     return remove ? operations.remove() : operations.disable();
@@ -451,11 +480,12 @@ void EnhancedModeOperationsTests::persistenceAdmissionPrecedesServiceChanges() {
     for (const auto& entry : fixture.backend->trace()) QVERIFY(!compat::isWrite(entry.request));
   } else {
     const auto result = change();
-    QVERIFY(result.persistenceWarning.isEmpty());
+    QVERIFY(!result.hasPersistenceIssue());
     QCOMPARE(service->installs, enable ? 1 : 0);
     QCOMPARE(service->disables, !enable && !remove ? 1 : 0);
     QCOMPARE(service->removals, remove ? 1 : 0);
-    QCOMPARE(result.status.state, enable ? app::EnhancedModeState::Enabled : app::EnhancedModeState::Disabled);
+    QVERIFY(result.status);
+    QCOMPARE(result.status->state, enable ? app::EnhancedModeState::Enabled : app::EnhancedModeState::Disabled);
     QCOMPARE(fixture.backend->readRegistryValue(key, value).has_value(), !remove);
     const auto trace = fixture.backend->trace();
     if (!systemProtected || fullCommit) {
@@ -488,16 +518,19 @@ void EnhancedModeOperationsTests::removalRechecksNewWritesAfterReadingItsDeletio
   service->current = uwf::simulation::application::completeEnhancedModeStatus();
   service->deletionPlan = {app::RegistryCommitTarget::wholeKey(key)};
   service->beforeDeletionPlan = [&] {
+    QVERIFY(fixture.backend->trace().empty());
     auto state = fixture.backend->snapshot();
     state.current.overlayFlags = compat::flags::readOnlyMedia;
-    state.runtime.romDisposition = compat::disposition::fullCommit;
-    fixture.backend->seed(std::move(state));
+    state.runtime.horm.romDisposition = compat::disposition::fullCommit;
+    fixture.seed(std::move(state));
+    fixture.backend->clearTrace();
   };
   service->afterDeletionBarrier = [&] { fixture.backend->deleteRegistryKey(key); };
-  app::EnhancedModeOperations operations(service, repository, app::UwfCapability::Available);
+  app::EnhancedModeOperations operations(service, repository);
+  fixture.backend->clearTrace();
   const auto result = operations.remove();
   QCOMPARE(service->removals, 1);
-  QVERIFY(result.persistenceWarning.isEmpty());
+  QVERIFY(!result.hasPersistenceIssue());
   QVERIFY(!result.persistence);
   QVERIFY(fixture.state->registryCommits.empty());
   QVERIFY(fixture.state->registryDeletions.empty());
@@ -539,10 +572,12 @@ void EnhancedModeOperationsTests::persistenceFailuresKeepOneOriginalBatchLog() {
   if (source == 4) service->beforeDeletionPlan = [failure] { std::rethrow_exception(failure); };
   if (source == 5) service->beforeDeletionPlan = [&] { uwf.state->registryTargetFailure = failure; };
   if (source == 6) {
+    uwf.state->uwfCapability = app::UwfCapability::Unavailable;
     service->removalState = app::EnhancedModeServiceControl::RemovalState::Absent;
     service->beforeDeleteRemnants = [failure] { std::rethrow_exception(failure); };
   }
-  app::EnhancedModeOperations operations(service, repository, source == 6 ? app::UwfCapability::Unavailable : app::UwfCapability::Available);
+  app::EnhancedModeOperations operations(service, repository);
+  uwf.backend->clearTrace();
   const bool preflight = source == 0 || source == 3 || source == 4;
   std::optional<app::EnhancedModeChangeResult> result;
   int caught = 0;
@@ -566,14 +601,17 @@ void EnhancedModeOperationsTests::persistenceFailuresKeepOneOriginalBatchLog() {
   QVERIFY(uwf.state->registryCommits.empty());
   QVERIFY(uwf.state->registryDeletions.empty());
   if (result) {
-    QVERIFY(!result->persistenceWarning.isEmpty());
+    QVERIFY(result->hasPersistenceIssue());
     QVERIFY(result->persistenceFailure);
     QVERIFY(!result->persistence);
     QCOMPARE(result->persistenceFailure->kind, app::OperationFailureKind::Failed);
     QCOMPARE(result->persistenceFailure->effect, app::WriteEffect::Uncertain);
-    if (!unknown) QCOMPARE(result->persistenceWarning, detail);
+    if (unknown)
+      QVERIFY(result->persistenceError.isEmpty());
+    else
+      QCOMPARE(result->persistenceError, detail);
     const auto copied = *result;
-    QCOMPARE(copied.persistenceWarning, result->persistenceWarning);
+    QCOMPARE(copied.persistenceError, result->persistenceError);
   }
   auto errors = recentLogLines();
   std::erase_if(errors, [](const auto& line) { return line.find(" E ") == std::string::npos; });
@@ -600,13 +638,13 @@ void EnhancedModeOperationsTests::notFoundPersistenceIsNotSilentlyAccepted() {
   auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
   service->current = uwf::simulation::application::completeEnhancedModeStatus();
   service->deletionPlan = {app::RegistryCommitTarget::wholeKey("HKEY_LOCAL_MACHINE\\SOFTWARE\\UwfEnhancedFixture")};
-  app::EnhancedModeOperations operations(service, fixture.repository(), app::UwfCapability::Available);
+  app::EnhancedModeOperations operations(service, fixture.repository());
   const auto result = operations.remove();
-  QVERIFY(!result.persistenceWarning.isEmpty());
-  QVERIFY(result.persistenceWarning.contains(QStringLiteral("Registry persistence target was not found")));
+  QVERIFY(result.hasPersistenceIssue());
   QVERIFY(result.persistence);
   QVERIFY(!result.persistenceFailure);
   QCOMPARE(result.persistence->failures.size(), std::size_t{1});
+  QVERIFY(QString::fromStdString(result.persistence->failures.front().detail).contains(QStringLiteral("Registry persistence target was not found")));
   QVERIFY(result.persistence->failures.front().operation);
   QCOMPARE(result.persistence->failures.front().operation->kind, app::OperationFailureKind::NotFound);
   QCOMPARE(result.persistence->failures.front().operation->effect, static_cast<app::WriteEffect>(effect));
@@ -625,9 +663,9 @@ void EnhancedModeOperationsTests::itemPersistenceWarningsDoNotRepeatRegistryFail
     service->installationPlan.push_back({"HKEY_LOCAL_MACHINE\\SOFTWARE\\UwfEnhancedFixture", "value-" + std::to_string(index)});
   const auto detail = QStringLiteral("逐目标持久化失败\n完整原始详情");
   uwf.state->registryCommitFailure = std::make_exception_ptr(std::runtime_error(detail.toStdString()));
-  app::EnhancedModeOperations operations(service, uwf.repository(), app::UwfCapability::Available);
+  app::EnhancedModeOperations operations(service, uwf.repository());
   const auto result = operations.enable(QStringLiteral("logging fixture"));
-  QVERIFY(result.persistenceWarning.contains(QStringLiteral("100")));
+  QVERIFY(result.hasPersistenceIssue());
   QVERIFY(result.persistence);
   QVERIFY(!result.persistenceFailure);
   QCOMPARE(result.persistence->failures.size(), std::size_t{100});
@@ -645,6 +683,74 @@ void EnhancedModeOperationsTests::itemPersistenceWarningsDoNotRepeatRegistryFail
     QVERIFY(line.find("registry commit item failed:") != std::string::npos);
     QVERIFY(line.find(detail.toStdString()) != std::string::npos);
   }
+}
+
+void EnhancedModeOperationsTests::postChangeStatusReadFailurePreservesCompletedMutationAndPersistence_data() {
+  QTest::addColumn<int>("action");
+  QTest::newRow("enable") << static_cast<int>(app::EnhancedModeAction::Enable);
+  QTest::newRow("start") << static_cast<int>(app::EnhancedModeAction::Start);
+  QTest::newRow("disable") << static_cast<int>(app::EnhancedModeAction::Disable);
+  QTest::newRow("remove") << static_cast<int>(app::EnhancedModeAction::Remove);
+}
+
+void EnhancedModeOperationsTests::postChangeStatusReadFailurePreservesCompletedMutationAndPersistence() {
+  QFETCH(int, action);
+  const auto kind = static_cast<app::EnhancedModeAction>(action);
+  UwfMaintenanceFixture fixture;
+  auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
+  service->current = uwf::simulation::application::completeEnhancedModeStatus();
+  const std::string key = "HKEY_LOCAL_MACHINE\\SOFTWARE\\UwfEnhancedPostChangeQueryFailure";
+  service->installationPlan = {{key, "Start"}};
+  service->deletionPlan = {app::RegistryCommitTarget::wholeKey(key)};
+  fixture.stageRegistryValues(service->installationPlan);
+  fixture.state->registryCommitFailure = std::make_exception_ptr(std::runtime_error("persistence warning preserved"));
+  service->queryFailure = QStringLiteral("SCM post-change query timed out");
+  app::EnhancedModeOperations operations(service, fixture.repository());
+  const auto result = kind == app::EnhancedModeAction::Enable    ? operations.enable(QStringLiteral("post-change query fixture"))
+                      : kind == app::EnhancedModeAction::Start   ? operations.start()
+                      : kind == app::EnhancedModeAction::Disable ? operations.disable()
+                                                                 : operations.remove();
+  QVERIFY(!result.status);
+  QCOMPARE(result.statusReadError, QStringLiteral("SCM post-change query timed out"));
+  QVERIFY(result.hasPersistenceIssue());
+  QVERIFY(result.persistence);
+  QCOMPARE(result.persistence->failures.size(), std::size_t{1});
+  QVERIFY(QString::fromStdString(result.persistence->failures.front().detail).contains(QStringLiteral("persistence warning preserved")));
+  QCOMPARE(service->installs, kind == app::EnhancedModeAction::Enable ? 1 : 0);
+  QCOMPARE(service->starts, kind == app::EnhancedModeAction::Start ? 1 : 0);
+  QCOMPARE(service->disables, kind == app::EnhancedModeAction::Disable ? 1 : 0);
+  QCOMPARE(service->removals, kind == app::EnhancedModeAction::Remove ? 1 : 0);
+}
+
+void EnhancedModeOperationsTests::startPersistsInstalledServiceRegistryAfterEnableStartFailure() {
+  UwfMaintenanceFixture fixture;
+  auto service = std::make_shared<uwf::simulation::application::MemoryEnhancedModeServiceControl>();
+  const std::string key = "HKEY_LOCAL_MACHINE\\SYSTEM\\ControlSet001\\Services\\UwfEnhancedRetryStart";
+  const std::string value = "Start";
+  service->installationPlan = {{key, value}};
+  service->beforeInstall = [&] {
+    // Simulate SCM creating the service key before StartServiceW fails.
+    fixture.backend->writeRegistryValue(key, value, "automatic");
+    service->current = uwf::simulation::application::completeEnhancedModeStatus();
+    service->current.service->runtime.running = false;
+    service->current.state = app::EnhancedModeState::Stopped;
+    throw std::runtime_error("StartServiceW timed out");
+  };
+  app::EnhancedModeOperations operations(service, fixture.repository());
+  QVERIFY_THROWS_EXCEPTION(std::runtime_error, static_cast<void>(operations.enable(QStringLiteral("retry start persistence"))));
+  // The unpersisted service key exists only in the overlay so far (not yet durable).
+  using Storage = uwf::simulation::FakeUwfBackend::Storage;
+  QCOMPARE(fixture.backend->readRegistryValue(key, value, Storage::Overlay), std::optional<std::string>{"automatic"});
+  QCOMPARE(fixture.backend->readRegistryValue(key, value, Storage::Durable), std::nullopt);
+
+  const auto started = operations.start();
+  QVERIFY2(!started.hasPersistenceIssue(), qPrintable(started.persistenceError));
+  QVERIFY(started.status);
+  QCOMPARE(started.status->state, app::EnhancedModeState::Enabled);
+
+  // After reboot, the service installation committed by start() must survive.
+  fixture.backend->simulateRestart();
+  QCOMPARE(fixture.backend->readRegistryValue(key, value, Storage::Durable), std::optional<std::string>{"automatic"});
 }
 }  // namespace
 

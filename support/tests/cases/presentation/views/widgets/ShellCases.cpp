@@ -44,17 +44,19 @@
 #include "cases/presentation/views/widgets/WidgetUiFixture.h"
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
-#include "presentation/appearance/WindowAppearance.h"
 #include "presentation/controls/feedback/TransientLabel.h"
 #include "presentation/controls/text/SummaryLabel.h"
 #include "presentation/controls/text/TextLabel.h"
 #include "presentation/design/painting/TextPainting.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/PanelDialog.h"
+#include "presentation/platform/DesktopPlatform.h"
+#include "presentation/platform/WindowAppearance.h"
+#include "presentation/platform/WindowChromeController.h"
 #include "presentation/views/shell/HoverHintController.h"
 #include "presentation/views/shell/StatusSurface.h"
-#include "presentation/views/shell/WindowChromeController.h"
 #include "presentation/views/shell/WindowTitleBar.h"
 #include "support/ui/WidgetInput.h"
 #include "support/visual/InkBounds.h"
@@ -257,7 +259,6 @@ void WidgetShellTests::statusSurfaceKeepsGeometryAcrossHoverAndSelection() {
   hover.setTarget(&transient);
   const QString detail = QStringLiteral("C:\\Long folder\\file.txt\r\nComplete detail\nThird line");
   status->setDetail(detail);
-  transient.setBaseline(detail);
   host.resize(920, 240);
   host.show();
   QVERIFY(QTest::qWaitForWindowExposed(&host));
@@ -394,6 +395,19 @@ void WidgetShellTests::statusSurfaceKeepsOneDynamicBaselineAcrossLanguages() {
   auto* pendingLabel = status->findChild<uwf::ui::TextLabel*>(QStringLiteral("statusPendingLabel"));
   QVERIFY(label && icon && pendingIcon && pendingLabel);
   uwf::ui::TransientLabel transient(status, status);
+  auto* copy = status->findChild<QPushButton*>(QStringLiteral("statusCopyButton"));
+  QVERIFY(copy);
+  const auto selectedText = uwf::ui::I18n::tr("Ready");
+  status->setDetail(selectedText);
+  transient.show(selectedText);
+  QVERIFY(copy->isHidden());
+  language.setLang(uwf::ui::I18n::Lang::Zh_CN);
+  QCOMPARE(label->text(), selectedText);
+  transient.restoreAfter(0);
+  QCOMPARE(label->text(), selectedText);
+  QVERIFY(!copy->isHidden());
+  status->setDetail({});
+  QCOMPARE(label->text(), uwf::ui::I18n::tr("Ready"));
   const auto font = label->font();
   const int origin = label->mapTo(status, QPoint()).y();
   const int height = label->height();
@@ -407,7 +421,7 @@ void WidgetShellTests::statusSurfaceKeepsOneDynamicBaselineAcrossLanguages() {
                                QStringLiteral("Windows 11 Enterprise · 96G · RTX 5090"),
                                QStringLiteral("C:\\用户目录\\配置.json"),
                                uwf::ui::I18n::tr("UWF is not available"),
-                               uwf::ui::I18n::tr("%1 pending change(s)").arg(127).repeated(30),
+                               uwf::ui::I18n::tr("%n pending change(s)", nullptr, 127).repeated(30),
                                QStringLiteral("First line\r\n第二行\nالسطر الثالث"),
                                QStringLiteral("WINDOWS 11"),
                                QStringLiteral("gypqj"),
@@ -416,8 +430,7 @@ void WidgetShellTests::statusSurfaceKeepsOneDynamicBaselineAcrossLanguages() {
                                QStringLiteral("文件夹：C:\\Program Files (x86)\\Microsoft\\Edge 当前会话：排除 下次会话：排除"),
                                QStringLiteral("Windows 11 Enterprise · 96G · RTX 5090")};
     for (qsizetype index = 0; index < messages.size(); ++index) {
-      status->setDetail(messages[index]);
-      transient.setBaseline(messages[index]);
+      status->setDetail(index == 0 ? QString{} : messages[index]);
       status->setPending(index % 2 ? 12 : 0);
       status->setAccess(index % 2 == 0);
       status->setRuntimeModes(index % 2 != 0 ? uwf::ui::I18n::tr("Compatibility mode") : QString{});
@@ -438,7 +451,7 @@ void WidgetShellTests::statusSurfaceKeepsOneDynamicBaselineAcrossLanguages() {
                                                                                      .arg(QString(locale.code), messages[index])
                                                                                      .arg(detailReference.center().y())
                                                                                      .arg(detailIconInk.center().y())));
-      if (messages[index] != uwf::ui::I18n::tr("Ready")) {
+      if (index != 0) {
         if (infoReference.isEmpty()) infoReference = detailIconInk;
         QVERIFY2(physicallyAligned(infoReference, detailIconInk), qUtf8Printable(QStringLiteral("%1 / %2: info icon moved from %3 to %4")
                                                                                      .arg(QString(locale.code), messages[index])
@@ -504,7 +517,7 @@ void WidgetShellTests::statusSurfaceKeepsOneDynamicBaselineAcrossLanguages() {
                                                                              .arg(infoReference.center().y())
                                                                              .arg(iconInk.center().y())));
       transient.restoreAfter(0);
-      QCOMPARE(status->detail(), messages[index]);
+      QCOMPARE(status->detail(), index == 0 ? QString{} : messages[index]);
     }
   }
 }
@@ -628,6 +641,10 @@ void WidgetShellTests::titleBarAlignsApplicationNameWithIcon() {
   QVERIFY2(!nameInk.isEmpty() && !iconInk.isEmpty() && qRound(std::abs(nameInk.center().y() - iconInk.center().y()) * scale * 2) <= 2,
            qUtf8Printable(QStringLiteral("%1: centers %2 / %3").arg(name->text()).arg(nameInk.center().y()).arg(iconInk.center().y())));
   QVERIFY(uwf::test::saveScreenshot(title, QStringLiteral("title-bar-inline")));
+  title.setLayoutDirection(Qt::RightToLeft);
+  QCOMPARE(title.layout()->contentsMargins(), QMargins(0, 0, 21, 0));
+  title.setLayoutDirection(Qt::LeftToRight);
+  QCOMPARE(title.layout()->contentsMargins(), QMargins(21, 0, 0, 0));
 }
 
 void WidgetShellTests::framelessWindowsExposeAllResizeEdgesAndKeepUserSize() {
@@ -742,19 +759,23 @@ void WidgetShellTests::captionButtonsSupportNativeCommandsAndCancelOutside() {
   QVERIFY(!(styles & WS_CAPTION));
   QAbstractButton* maximize = nullptr;
   for (auto buttons = window.findChildren<QAbstractButton*>(); auto* button : std::as_const(buttons))
-    if (button->property("nativeCaptionHit").toInt() == HTMAXBUTTON) maximize = button;
+    if (uwf::ui::platform::nativeCaptionHit(button) == HTMAXBUTTON) maximize = button;
   QVERIFY(maximize);
   QCOMPARE(maximize->toolTip(), uwf::ui::I18n::tr("Maximize"));
   const auto clickCaption = [&](const int hit, const bool cancel = false) {
     QAbstractButton* button = nullptr;
     for (auto buttons = window.findChildren<QAbstractButton*>(); auto* candidate : std::as_const(buttons))
-      if (candidate->property("nativeCaptionHit").toInt() == hit) button = candidate;
+      if (uwf::ui::platform::nativeCaptionHit(candidate) == hit) button = candidate;
     QVERIFY(button);
     const auto local = button->mapTo(&window, button->rect().center());
     const auto scale = window.devicePixelRatioF();
     POINT screen{qRound(local.x() * scale), qRound(local.y() * scale)};
     QVERIFY(ClientToScreen(handle, &screen));
     QCOMPARE(SendMessageW(handle, WM_NCHITTEST, 0, MAKELPARAM(screen.x, screen.y)), static_cast<LRESULT>(hit));
+    SendMessageW(handle, WM_NCMOUSEMOVE, static_cast<WPARAM>(hit), MAKELPARAM(screen.x, screen.y));
+    QVERIFY(uwf::ui::isNativeCaptionHovered(button));
+    SendMessageW(handle, WM_NCMOUSELEAVE, 0, 0);
+    QVERIFY(!uwf::ui::isNativeCaptionHovered(button));
     SendMessageW(handle, WM_NCLBUTTONDOWN, static_cast<WPARAM>(hit), MAKELPARAM(screen.x, screen.y));
     QVERIFY(button->isDown());
     const QPoint released = cancel ? QPoint(30, 100) : local;

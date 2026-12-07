@@ -9,14 +9,14 @@
 
 #include "application/configuration/execution/ConfigurationExecutor.h"
 #include "application/configuration/planning/ConfigurationScript.h"
-#include "domain/uwf/policies/OverlayWritePlan.h"
+#include "domain/uwf/policies/OverlayPolicy.h"
 
 namespace {
 using namespace uwf;
 using namespace uwf::app;
 QString storageId() { return QStringLiteral("11111111-1111-1111-1111-111111111111"); }
 
-class Maintenance final : public OverlayMaintenanceActions {
+class Maintenance : public OverlayMaintenanceActions {
  public:
   OverlayMaintenanceSnapshot state;
   std::shared_ptr<std::vector<std::string>> events = std::make_shared<std::vector<std::string>>();
@@ -29,17 +29,18 @@ class Maintenance final : public OverlayMaintenanceActions {
   std::optional<bool> protectedAfterBatch = true;
   std::optional<bool> unprotectedAfterBatch = false;
   Maintenance() {
-    state.filterEnabled = false;
-    state.hormEnabled = false;
-    state.overlayCommit = false;
-    state.currentOverlayType = state.nextOverlayType = 0;
-    state.currentFlags = state.nextFlags = OverlayFlags{0};
-    state.maximumOverlaySize = 4096;
-    state.hibernationAvailable = true;
-    state.allVolumesProtected = true;
-    state.romDisposition = 0;
-    state.volumesReadable = true;
-    state.volumes.push_back({storageId(), QStringLiteral("D:"), {}, 0, true, 0, 0});
+    state.policy.current.filterEnabled.setValue(false);
+    state.runtime.hormEnabled = false;
+    state.runtime.fullCommit = false;
+    state.policy.next.overlayType.setValue(0);
+    state.policy.current.overlayType.setValue(0);
+    state.policy.next.flags.setValue(OverlayFlags{0});
+    state.policy.current.flags.setValue(OverlayFlags{0});
+    state.storage.maximumOverlaySize = 4096;
+    state.horm.hibernationAvailable = true;
+    state.horm.allVolumesProtected = true;
+    state.runtime.romDisposition = 0;
+    state.storage.volumes = std::vector<OverlaySwapVolume>{{storageId(), QStringLiteral("D:"), {}, 0, true, 0, 0}};
   }
   OverlayMaintenanceSnapshot observe(std::stop_token) override {
     ++observations;
@@ -48,42 +49,40 @@ class Maintenance final : public OverlayMaintenanceActions {
   std::optional<OverlayMaintenanceSnapshot> snapshot() const override { return published ? std::optional{state} : std::nullopt; }
   OverlayMaintenanceResult fullCommit(std::stop_token) override {
     events->push_back("full-commit");
-    state.overlayCommit = true;
-    return {state, {}, {}, WriteEffect::Confirmed, true};
+    state.runtime.fullCommit = true;
+    return OverlayMaintenanceResult::confirmed(state);
   }
   OverlayMaintenanceResult createSwap(const QString& volume, std::stop_token) override {
     events->push_back("storage");
     Q_ASSERT(volume == storageId());
-    if (state.nextFlags) state.nextFlags->raw = core::overlayFlagsAfterStorage(core::overlayTypeFromValue(state.nextOverlayType), state.nextFlags->raw);
-    state.nextOverlayType = 1;
-    state.volumes.front().nextMarker = 1;
+    if (const auto* flags = state.policy.next.flags.valuePtr())
+      state.policy.next.flags.setValue(OverlayFlags{core::overlayFlagsAfterStorage(core::overlayTypeFromValue(state.policy.next.overlayType.observedValue()), flags->raw)});
+    state.policy.next.overlayType.setValue(1);
+    state.storage.volumes->front().nextMarker = 1;
     if (failStorage)
-      return {state, QStringLiteral("Storage failed after dispatch"), OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}},
-              WriteEffect::Uncertain, false};
-    return {state, {}, {}, WriteEffect::Confirmed, true};
+      return OverlayMaintenanceResult::failed(
+          state, {OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}}, {}, QStringLiteral("Storage failed after dispatch")});
+    return OverlayMaintenanceResult::confirmed(state);
   }
   OverlayMaintenanceResult setHorm(const bool enabled, std::stop_token) override {
     events->push_back(enabled ? "horm-on" : "horm-off");
     if (failHorm) {
-      state.romDisposition = 2;
-      return {state, QStringLiteral("The provider's final HORM validation failed"), OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}},
-              WriteEffect::Uncertain, false};
+      state.runtime.romDisposition = 2;
+      return OverlayMaintenanceResult::failed(
+          state, {OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}}, {}, QStringLiteral("The provider's final HORM validation failed")});
     }
-    state.hormEnabled = enabled;
-    return {state, {}, {}, WriteEffect::Confirmed, true};
+    state.runtime.hormEnabled = enabled;
+    return OverlayMaintenanceResult::confirmed(state);
   }
   OverlayMaintenanceResult setAllVolumesProtected(const bool enabled, std::stop_token) override {
     events->push_back(enabled ? "protect-all" : "unprotect-all");
-    state.allVolumesNextProtected = protectedAfterBatch;
-    state.allVolumesNextUnprotected = unprotectedAfterBatch;
+    state.bulkProtection.protectAll.satisfied = protectedAfterBatch;
+    state.bulkProtection.unprotectAll.satisfied = unprotectedAfterBatch;
     if (failProtectAll)
-      return {state,
-              QStringLiteral("Protect all failed after dispatch"),
-              OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}},
-              WriteEffect::Uncertain,
-              false,
-              batchItems};
-    return {state, {}, {}, WriteEffect::Confirmed, true};
+      return OverlayMaintenanceResult::failed(
+          state, {OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}}, {}, QStringLiteral("Protect all failed after dispatch")},
+          batchItems);
+    return OverlayMaintenanceResult::confirmed(state);
   }
 };
 class Repository final : public ConfigurationRepository {
@@ -93,47 +92,49 @@ class Repository final : public ConfigurationRepository {
   bool fail = false;
   int prepared = 0;
   std::shared_ptr<OverlayPolicySnapshot> policy = std::make_shared<OverlayPolicySnapshot>();
-  bool supports(ConfigurationArea) const override { return true; }
-  OverlayPolicySnapshot snapshot() const override { return *policy; }
-  WriteOperation prepareWrite(const ConfigurationPhase& phase, const ConfigurationPlan& plan) override {
+  OverlayPolicySnapshot publishedOverlayPolicy() const override { return *policy; }
+  SettingsWrite prepareSettings(const ConfigurationSettingsPhase& phase, const std::vector<core::VolumeRecord>&) override {
     ++prepared;
-    auto selected = plan;
-    selected.changes = {};
-    selected.overlayPolicy = {};
-    selected.maintenance = {};
-    selected.staging.reset();
-    if (const auto* settings = std::get_if<ConfigurationSettingsPhase>(&phase)) {
-      selected.changes = settings->settings;
-      selected.staging = settings->staging;
-    } else {
-      selected.overlayPolicy = std::get<ConfigurationOverlayPolicyPhase>(phase).changes;
-    }
-    const auto operations = selected.operations();
-    return [events = events, operations, fails = fail, policy = policy, phase](const OverlayPolicySnapshot& baseline) {
+    return [events = events, operations = phase.operations(), fails = fail] {
       events->push_back("configuration");
-      if (const auto* changes = std::get_if<ConfigurationOverlayPolicyPhase>(&phase); changes && !fails) {
-        *policy = baseline;
-        const auto raw = baseline.next.flags.value.value_or(OverlayFlags{}).raw;
-        policy->next.flags = {PolicyObservationStatus::Available, OverlayFlags{changes->changes.applyFlags(raw)}, {}};
-      }
-      ConfigurationApplyResult result;
-      for (const auto& operation : operations) {
-        result.steps.push_back(
-            {"Ordinary configuration", fails ? ConfigurationStepOutcome::Failed : ConfigurationStepOutcome::Succeeded, WriteEffect::Confirmed, operation});
-      }
-      return result;
+      return receipts(operations, fails);
     };
+  }
+  ConfigurationApplyResult applyOverlayPolicy(const OverlayPolicyDelta& changes, const OverlayPolicySnapshot& baseline) override {
+    events->push_back("configuration");
+    if (!fail) {
+      *policy = baseline;
+      const auto raw = baseline.next.flags.observedValue().value_or(OverlayFlags{}).raw;
+      policy->next.flags.setValue(OverlayFlags{changes.applyFlags(raw)});
+    }
+    ConfigurationPlan plan;
+    plan.overlayPolicy = changes;
+    return receipts(plan.operations(), fail);
+  }
+
+ private:
+  static ConfigurationApplyResult receipts(const std::vector<ConfigurationOperation>& operations, const bool fails) {
+    ConfigurationApplyResult result;
+    for (const auto& operation : operations)
+      result.steps.push_back({"Ordinary configuration", fails ? ConfigurationStepOutcome::Failed : ConfigurationStepOutcome::Succeeded, WriteEffect::Confirmed, operation});
+    return result;
   }
 };
 ConfigurationPlan reviewed(const OverlayMaintenanceChanges& changes, const std::shared_ptr<Maintenance>& actions, bool ordinary = false) {
   core::UwfSnapshot snapshot;
   snapshot.uwfAvailable = snapshot.elevated = true;
-  snapshot.current.filter.enabled = actions->state.filterEnabled.value_or(false);
+  snapshot.current.filter.enabled = actions->state.policy.current.filterEnabled.observedValue().value_or(false);
+  snapshot.runtime.hormEnabled = actions->state.runtime.hormEnabled;
+  snapshot.runtime.romDisposition = actions->state.runtime.romDisposition;
+  snapshot.runtime.fullCommit = actions->state.runtime.fullCommit;
+  snapshot.runtime.systemVolumeProtected = actions->state.systemVolumeProtected;
+  const auto runtime = actions->state.policy.currentCommitState(actions->state.runtimeState());
+  snapshot.runtime.currentOverlayFlags = runtime.overlayFlags;
   snapshot.next.overlay = {.type = core::OverlayType::RAM, .maximumSizeMb = 4096};
   ConfigurationChanges pending;
   pending.maintenance = changes;
   if (ordinary) pending.settings.setOverlay.warningThresholdMb = 512;
-  return reviewApplicationConfiguration(pending, snapshot, {}, {}, actions->state);
+  return reviewApplicationConfiguration({pending, snapshot, {}, {}, actions->state});
 }
 const ConfigurationStepResult& step(const ConfigurationApplyResult& result, ConfigurationOperationKind kind) {
   const auto found = std::ranges::find_if(result.steps, [kind](const auto& value) { return value.operation && value.operation->kind == kind; });
@@ -144,13 +145,37 @@ const ConfigurationStepResult& step(const ConfigurationApplyResult& result, Conf
 std::vector<ConfigurationStepResult> maintenanceSteps(const ConfigurationApplyResult& result) {
   std::vector<ConfigurationStepResult> receipts;
   for (const auto& step : result.steps)
-    if (step.maintenance) receipts.push_back(step);
+    if (step.maintenanceDetail()) receipts.push_back(step);
   return receipts;
 }
 
 class OverlayMaintenanceExecutionTests final : public QObject {
   Q_OBJECT
  private slots:
+  void reviewedRuntimeAndExecutionEachUseTheirOwnObservation() {
+    const auto actions = std::make_shared<Maintenance>();
+    auto emptyPlan = reviewed({}, actions);
+    emptyPlan.snapshot.runtime.hormEnabled = true;
+    QVERIFY(configurationPhases(emptyPlan).empty());
+    auto plan = reviewed({.hormEnabled = false}, actions, true);
+    plan.maintenanceSnapshot->runtime.hormEnabled = true;
+    QVERIFY(!configurationPhases(plan).empty());
+
+    plan.snapshot.runtime.hormEnabled.reset();
+    try {
+      validateOverlayMaintenancePlan(plan);
+      QFAIL("A missing current HORM observation cannot inherit an earlier maintenance value");
+    } catch (const MaintenanceValidationError& error) {
+      QVERIFY(error.issue() == MaintenanceValidationIssue{HormIssue::StateUnknown});
+    }
+
+    plan.snapshot.runtime.hormEnabled = false;
+    actions->state.runtime.hormEnabled = true;
+    const auto repository = std::make_shared<Repository>(actions->events);
+    const auto result = ConfigurationExecutor(repository, actions).apply(plan);
+    QVERIFY(result.steps.front().validationIssue() && *result.steps.front().validationIssue() == MaintenanceValidationIssue{MaintenancePlanIssue::HormActive});
+    QVERIFY(actions->events->empty());
+  }
   void missingPublishedMaintenanceCannotUseTheReviewedSnapshot_data() {
     QTest::addColumn<int>("operation");
     QTest::newRow("storage") << 0;
@@ -172,14 +197,14 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     else
       changes.allVolumesProtected = operation == 3;
     if (operation == 1 || operation == 2) {
-      actions->state.filterEnabled = true;
-      actions->state.currentFlags = OverlayFlags{OverlayFlags::ReadOnlyMedia};
+      actions->state.policy.current.filterEnabled.setValue(true);
+      actions->state.policy.current.flags.setValue(OverlayFlags{OverlayFlags::ReadOnlyMedia});
     }
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     const auto plan = reviewed(changes, actions, true);
     QVERIFY(plan.maintenanceSnapshot.has_value());
-    QCOMPARE(plan.maintenanceSnapshot->hormEnabled, std::optional{false});
+    QCOMPARE(plan.maintenanceSnapshot->runtime.hormEnabled, std::optional{false});
     auto execute = executor.prepareApply(plan);
     actions->published = false;
     const auto result = execute();
@@ -192,10 +217,40 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QVERIFY(actions->events->empty());
     QCOMPARE(actions->observations, 0);
   }
+  void missingFinalPublicationPreservesCommandReceipts_data() {
+    QTest::addColumn<bool>("storage");
+    QTest::newRow("horm-disable") << false;
+    QTest::newRow("storage-needs-independent-verification") << true;
+  }
+  void missingFinalPublicationPreservesCommandReceipts() {
+    QFETCH(bool, storage);
+    class AdmissionOnlyMaintenance final : public Maintenance {
+     public:
+      std::optional<OverlayMaintenanceSnapshot> snapshot() const override { return events->empty() ? std::optional{state} : std::nullopt; }
+    };
+    auto actions = std::make_shared<AdmissionOnlyMaintenance>();
+    auto repository = std::make_shared<Repository>(actions->events);
+    actions->state.runtime.hormEnabled = !storage;
+    OverlayMaintenanceChanges changes;
+    if (storage)
+      changes.storageVolume = storageId();
+    else
+      changes.hormEnabled = false;
+    auto result = ConfigurationExecutor(repository, actions).apply(reviewed(changes, actions));
+    QVERIFY(result.observedOverlayMaintenance);
+    QVERIFY(result.anyWriteConfirmed());
+    QCOMPARE(result.failed(), storage);
+    if (storage) {
+      QCOMPARE(result.observedOverlayMaintenance->storage.volumes->front().nextMarker, std::optional<std::uint32_t>{1});
+      QVERIFY(std::ranges::any_of(result.steps, [](const auto& entry) { return entry.outcome == ConfigurationStepOutcome::VerificationFailed; }));
+    } else {
+      QCOMPARE(result.observedOverlayMaintenance->runtime.hormEnabled, std::optional{false});
+    }
+  }
   void protectAllIsReviewedAndExecutesBeforeOtherMaintenance() {
     auto actions = std::make_shared<Maintenance>();
-    actions->state.allVolumesProtected = false;
-    actions->state.allVolumesNextProtected = false;
+    actions->state.horm.allVolumesProtected = false;
+    actions->state.bulkProtection.protectAll.satisfied = false;
     auto repository = std::make_shared<Repository>(actions->events);
     const OverlayMaintenanceChanges changes{storageId(), false, false, true};
     const auto plan = reviewed(changes, actions, true);
@@ -209,7 +264,7 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QCOMPARE(script.commands[2].kind, UwfmgrKind::VolumeCreateSwapfile);
     QCOMPARE(script.commands[3].kind, UwfmgrKind::FilterDisableHorm);
     for (std::size_t index = 0; index < script.commands.size(); ++index) QCOMPARE(script.commands[index].requiresPrevious, index != 0);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     auto execute = executor.prepareApply(plan);
     QVERIFY(actions->events->empty());
     QCOMPARE(actions->observations, 0);
@@ -219,9 +274,9 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QCOMPARE(result.failedOperations(), 0);
     QCOMPARE(result.steps.size(), std::size_t{4});
     QCOMPARE(step(result, ConfigurationOperationKind::ProtectAllVolumes).outcome, ConfigurationStepOutcome::Succeeded);
-    QCOMPARE(result.observedOverlayMaintenance->allVolumesNextProtected, std::optional<bool>{true});
+    QCOMPARE(result.observedOverlayMaintenance->bulkProtection.protectAll.satisfied, std::optional<bool>{true});
     // Batch protection targets Next. It does not satisfy HORM's Current check.
-    QCOMPARE(result.observedOverlayMaintenance->allVolumesProtected, std::optional<bool>{false});
+    QCOMPARE(result.observedOverlayMaintenance->horm.allVolumesProtected, std::optional<bool>{false});
   }
   void protectAllUsesItsReceiptEvenWhenTheAggregateProjectionIsIncomplete() {
     for (const bool enabled : {false, true})
@@ -232,7 +287,7 @@ class OverlayMaintenanceExecutionTests final : public QObject {
           actions->unprotectedAfterBatch = enabled ? std::optional<bool>{false} : next;
           actions->failProtectAll = failed;
           auto repository = std::make_shared<Repository>(actions->events);
-          ConfigurationExecutor executor(repository, {}, actions);
+          ConfigurationExecutor executor(repository, actions);
           const auto result = executor.apply(reviewed({storageId(), {}, false, enabled}, actions));
           const bool success = !failed;
           QCOMPARE(step(result, enabled ? ConfigurationOperationKind::ProtectAllVolumes : ConfigurationOperationKind::UnprotectAllVolumes).outcome,
@@ -247,17 +302,17 @@ class OverlayMaintenanceExecutionTests final : public QObject {
   void protectAllAcceptsExplicitExceptionsAndRejectsRuntimeConflictsBeforeWriting() {
     auto actions = std::make_shared<Maintenance>();
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     auto plan = reviewed({{}, {}, false, true}, actions);
     plan.changes.volumeProtect["C:"] = false;
     (void)executor.prepareApply(plan);
     QCOMPARE(repository->prepared, 1);
-    actions->state.filterEnabled = true;
-    actions->state.currentFlags = OverlayFlags{4};
-    actions->state.allVolumesProtected = false;
+    actions->state.policy.current.filterEnabled.setValue(true);
+    actions->state.policy.current.flags.setValue(OverlayFlags{4});
+    actions->state.horm.allVolumesProtected = false;
     QVERIFY_THROWS_EXCEPTION(OperationError, (void)executor.prepareApply(reviewed({{}, true, false, true}, actions, true)));
     QCOMPARE(repository->prepared, 1);
-    actions->state.hormEnabled = true;
+    actions->state.runtime.hormEnabled = true;
     QVERIFY_THROWS_EXCEPTION(OperationError, (void)executor.prepareApply(reviewed({{}, false, false, true}, actions)));
     QCOMPARE(repository->prepared, 1);
     QVERIFY(actions->events->empty());
@@ -266,25 +321,25 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     auto actions = std::make_shared<Maintenance>();
     actions->failProtectAll = true;
     actions->protectedAfterBatch = false;
-    actions->batchItems.push_back({storageId(), false, true, {}, {}, WriteEffect::Confirmed, true});
+    actions->batchItems.push_back({storageId(), true, {}, {}, WriteEffect::Confirmed});
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     const auto result = executor.apply(reviewed({{}, {}, false, true}, actions));
     QVERIFY(result.anyWriteConfirmed());
     QVERIFY(result.reconciliationRequired());
     QCOMPARE(result.failedOperations(), 1);
     QCOMPARE(result.succeededOperations(), 0);
-    QCOMPARE(maintenanceSteps(result).front().maintenance->allVolumeItems.size(), std::size_t{1});
+    QCOMPARE(maintenanceSteps(result).front().maintenanceDetail()->allVolumeItems.size(), std::size_t{1});
   }
   void unprotectAllAcceptsIndividualExceptionsButConflictsWithHormEnable() {
     auto actions = std::make_shared<Maintenance>();
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     auto plan = reviewed({{}, {}, false, false}, actions);
     plan.changes.volumeProtect["C:"] = true;
     (void)executor.prepareApply(plan);
-    actions->state.filterEnabled = true;
-    actions->state.currentFlags = OverlayFlags{4};
+    actions->state.policy.current.filterEnabled.setValue(true);
+    actions->state.policy.current.flags.setValue(OverlayFlags{4});
     QVERIFY_THROWS_EXCEPTION(OperationError, (void)executor.prepareApply(reviewed({{}, true, false, false}, actions)));
     QCOMPARE(repository->prepared, 1);
     QVERIFY(actions->events->empty());
@@ -292,9 +347,9 @@ class OverlayMaintenanceExecutionTests final : public QObject {
   void protectAllRechecksCapabilityBeforeOrdinaryWrites() {
     auto actions = std::make_shared<Maintenance>();
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     auto execute = executor.prepareApply(reviewed({{}, {}, false, true}, actions, true));
-    actions->state.protectAllCapability.support = OverlayMaintenanceSupport::Unsupported;
+    actions->state.capabilities.protectAll.support = OverlayMaintenanceSupport::Unsupported;
     const auto result = execute();
     QCOMPARE(result.failedOperations(), 0);
     QCOMPARE(result.batchFailures(), 1);
@@ -302,6 +357,28 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QVERIFY(actions->events->empty());
     QCOMPARE(step(result, ConfigurationOperationKind::ProtectAllVolumes).outcome, ConfigurationStepOutcome::NotAttempted);
     QCOMPARE(step(result, ConfigurationOperationKind::WarningThreshold).outcome, ConfigurationStepOutcome::NotAttempted);
+  }
+  void policyOnlyExecutionUsesTheSamePublishedSourcesAsReview_data() {
+    QTest::addColumn<bool>("explicitFailure");
+    QTest::newRow("supplement-unobserved-facts") << false;
+    QTest::newRow("retain-explicit-failure") << true;
+  }
+  void policyOnlyExecutionUsesTheSamePublishedSourcesAsReview() {
+    QFETCH(bool, explicitFailure);
+    auto maintenance = std::make_shared<Maintenance>();
+    auto repository = std::make_shared<Repository>(maintenance->events);
+    ConfigurationExecutor executor(repository, maintenance);
+    ConfigurationChanges changes;
+    changes.overlayPolicy.passthrough = true;
+    const auto plan = reviewApplicationConfiguration({changes, {}, repository->publishedOverlayPolicy(), {}, maintenance->state});
+    auto execute = executor.prepareApply(plan);
+    if (explicitFailure) repository->policy->next.flags = PolicyObservation<OverlayFlags>::failed({});
+    const auto result = execute();
+    QCOMPARE(maintenance->observations, 0);
+    QCOMPARE(result.failed(), explicitFailure);
+    QCOMPARE(result.anyWriteConfirmed(), !explicitFailure);
+    QCOMPARE(maintenance->events->size(), explicitFailure ? 0u : 1u);
+    QVERIFY(!result.observedOverlayMaintenance);
   }
   void reviewAndPreparationDoNotExecuteMaintenance() {
     auto actions = std::make_shared<Maintenance>();
@@ -311,7 +388,7 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QCOMPARE(plan.maintenance, changes);
     QCOMPARE(plan.count(), std::size_t{3});
     QCOMPARE(plan.operations().size(), std::size_t{3});
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     auto execute = executor.prepareApply(plan);
     QVERIFY(actions->events->empty());
     QCOMPARE(actions->observations, 0);
@@ -324,7 +401,7 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QCOMPARE(step(result, ConfigurationOperationKind::OverlayStorage).outcome, ConfigurationStepOutcome::Succeeded);
     QCOMPARE(step(result, ConfigurationOperationKind::Horm).outcome, ConfigurationStepOutcome::Succeeded);
     QVERIFY(result.observedOverlayMaintenance.has_value());
-    QCOMPARE(result.observedOverlayMaintenance->volumes.front().nextMarker, std::optional<std::uint32_t>{1});
+    QCOMPARE(result.observedOverlayMaintenance->storage.volumes->front().nextMarker, std::optional<std::uint32_t>{1});
   }
   void impossibleMaintenanceCombinationsFailBeforePreparingWrites() {
     const std::array conflicts{std::pair{OverlayMaintenanceChanges{{}, true, true}, MaintenancePlanIssue::FullCommitAndHormConflict},
@@ -333,7 +410,7 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     for (const auto& [changes, issue] : conflicts) {
       auto actions = std::make_shared<Maintenance>();
       auto repository = std::make_shared<Repository>(actions->events);
-      ConfigurationExecutor executor(repository, {}, actions);
+      ConfigurationExecutor executor(repository, actions);
       const auto plan = reviewed(changes, actions, true);
       QCOMPARE(plan.count(), std::size_t{3});
       try {
@@ -350,13 +427,14 @@ class OverlayMaintenanceExecutionTests final : public QObject {
   void freshRuntimeConflictPrecedesOrdinaryWrites() {
     auto actions = std::make_shared<Maintenance>();
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     auto execute = executor.prepareApply(reviewed({storageId(), {}, false}, actions, true));
-    actions->state.filterEnabled = true;
+    actions->state.policy.current.filterEnabled.setValue(true);
     const auto result = execute();
     QCOMPARE(result.failedOperations(), 0);
     QCOMPARE(result.batchFailures(), 1);
-    QVERIFY(result.steps.front().validationIssue == std::optional<MaintenanceValidationIssue>{MaintenancePlanIssue::StorageRequiresFilterDisabled});
+    QVERIFY(result.steps.front().validationIssue() &&
+            *result.steps.front().validationIssue() == MaintenanceValidationIssue{MaintenancePlanIssue::StorageRequiresFilterDisabled});
     QVERIFY(std::ranges::all_of(result.steps, [](const auto& step) { return step.description.empty(); }));
     QVERIFY(!result.anyWriteConfirmed());
     QVERIFY(!result.reconciliationRequired());
@@ -374,7 +452,7 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     auto actions = std::make_shared<Maintenance>();
     auto repository = std::make_shared<Repository>(actions->events);
     repository->fail = true;
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     const auto result = executor.apply(reviewed({storageId(), false, false}, actions, true));
     QCOMPARE(*actions->events, (std::vector<std::string>{"configuration"}));
     QCOMPARE(result.failedOperations(), 1);
@@ -387,7 +465,7 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     auto actions = std::make_shared<Maintenance>();
     actions->failStorage = true;
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     const auto result = executor.apply(reviewed({storageId(), false, false}, actions, true));
     QCOMPARE(*actions->events, (std::vector<std::string>{"configuration", "storage"}));
     QCOMPARE(result.succeededOperations(), 1);
@@ -398,15 +476,15 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QCOMPARE(maintenanceSteps(result).front().writeEffect, WriteEffect::Uncertain);
     QCOMPARE(step(result, ConfigurationOperationKind::OverlayStorage).outcome, ConfigurationStepOutcome::Failed);
     QCOMPARE(step(result, ConfigurationOperationKind::Horm).outcome, ConfigurationStepOutcome::NotAttempted);
-    QCOMPARE(result.observedOverlayMaintenance->volumes.front().nextMarker, std::optional<std::uint32_t>{1});
+    QCOMPARE(result.observedOverlayMaintenance->storage.volumes->front().nextMarker, std::optional<std::uint32_t>{1});
   }
   void fullCommitAndHormAreBothStandardApplyOperations() {
     for (const bool fullCommit : {false, true}) {
       auto actions = std::make_shared<Maintenance>();
-      actions->state.filterEnabled = true;
-      actions->state.currentFlags = OverlayFlags{4};
+      actions->state.policy.current.filterEnabled.setValue(true);
+      actions->state.policy.current.flags.setValue(OverlayFlags{4});
       auto repository = std::make_shared<Repository>(actions->events);
-      ConfigurationExecutor executor(repository, {}, actions);
+      ConfigurationExecutor executor(repository, actions);
       const auto changes = fullCommit ? OverlayMaintenanceChanges{{}, {}, true} : OverlayMaintenanceChanges{{}, true, false};
       const auto result = executor.apply(reviewed(changes, actions));
       QCOMPARE(result.succeededOperations(), 1);
@@ -426,14 +504,14 @@ class OverlayMaintenanceExecutionTests final : public QObject {
   }
   void activeHormAllowsOnlyTheStandaloneDisableDraft() {
     auto actions = std::make_shared<Maintenance>();
-    actions->state.hormEnabled = true;
-    actions->state.filterEnabled = true;
-    actions->state.currentFlags = OverlayFlags{4};
-    actions->state.hibernationAvailable.reset();
-    actions->state.allVolumesProtected.reset();
-    actions->state.romDisposition.reset();
+    actions->state.runtime.hormEnabled = true;
+    actions->state.policy.current.filterEnabled.setValue(true);
+    actions->state.policy.current.flags.setValue(OverlayFlags{4});
+    actions->state.horm.hibernationAvailable.reset();
+    actions->state.horm.allVolumesProtected.reset();
+    actions->state.runtime.romDisposition.reset();
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     // A matching HORM request and HORM disable do not require enable-only facts.
     static_cast<void>(executor.prepareApply(reviewed({{}, true, false}, actions)));
     const auto mixed = reviewed({{}, false, false}, actions, true);
@@ -443,7 +521,7 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QCOMPARE(result.failedOperations(), 0);
     QCOMPARE(result.succeededOperations(), 1);
     QCOMPARE(*actions->events, (std::vector<std::string>{"horm-off"}));
-    QCOMPARE(result.observedOverlayMaintenance->hormEnabled, std::optional<bool>{false});
+    QCOMPARE(result.observedOverlayMaintenance->runtime.hormEnabled, std::optional<bool>{false});
   }
   void changedOrUnreadableHormPrerequisitesStopEveryWrite_data() {
     QTest::addColumn<int>("condition");
@@ -463,38 +541,38 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QFETCH(bool, unknown);
     QFETCH(quint32, value);
     auto actions = std::make_shared<Maintenance>();
-    actions->state.filterEnabled = true;
-    actions->state.currentFlags = OverlayFlags{4};
+    actions->state.policy.current.filterEnabled.setValue(true);
+    actions->state.policy.current.flags.setValue(OverlayFlags{4});
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     // Revalidate the changed maintenance state before the ordinary threshold phase writes.
     auto execute = executor.prepareApply(reviewed({{}, true, false}, actions, true));
     switch (condition) {
       case 0:
-        actions->state.filterEnabled = unknown ? std::nullopt : std::optional<bool>{value != 0};
+        actions->state.policy.current.filterEnabled.setValue(unknown ? std::nullopt : std::optional<bool>{value != 0});
         break;
       case 1:
-        actions->state.currentOverlayType = unknown ? std::nullopt : std::optional<std::int64_t>{value};
+        actions->state.policy.current.overlayType.setValue(unknown ? std::nullopt : std::optional<std::int64_t>{value});
         break;
       case 2:
-        actions->state.currentFlags = unknown ? std::nullopt : std::optional<OverlayFlags>{OverlayFlags{value}};
+        actions->state.policy.current.flags.setValue(unknown ? std::nullopt : std::optional<OverlayFlags>{OverlayFlags{value}});
         break;
       case 3:
-        actions->state.hibernationAvailable = unknown ? std::nullopt : std::optional<bool>{value != 0};
+        actions->state.horm.hibernationAvailable = unknown ? std::nullopt : std::optional<bool>{value != 0};
         break;
       case 4:
-        actions->state.allVolumesProtected = unknown ? std::nullopt : std::optional<bool>{value != 0};
+        actions->state.horm.allVolumesProtected = unknown ? std::nullopt : std::optional<bool>{value != 0};
         break;
       case 5:
-        actions->state.romDisposition = unknown ? std::nullopt : std::optional<std::uint32_t>{value};
+        actions->state.runtime.romDisposition = unknown ? std::nullopt : std::optional<std::uint32_t>{value};
         break;
     }
     const auto result = execute();
     QCOMPARE(result.failedOperations(), 0);
     QCOMPARE(result.batchFailures(), 1);
     QCOMPARE(result.succeededOperations(), 0);
-    QVERIFY(result.steps.front().validationIssue.has_value());
-    QVERIFY(std::holds_alternative<HormIssue>(*result.steps.front().validationIssue));
+    QVERIFY(result.steps.front().validationIssue());
+    QVERIFY(std::holds_alternative<HormIssue>(*result.steps.front().validationIssue()));
     QVERIFY(std::ranges::all_of(result.steps, [](const auto& step) { return step.description.empty(); }));
     QVERIFY(!result.anyWriteConfirmed());
     QVERIFY(!result.reconciliationRequired());
@@ -505,11 +583,11 @@ class OverlayMaintenanceExecutionTests final : public QObject {
   }
   void readOnlyPrechecksDoNotReplaceTheProvidersFinalValidation() {
     auto actions = std::make_shared<Maintenance>();
-    actions->state.filterEnabled = true;
-    actions->state.currentFlags = OverlayFlags{4};
+    actions->state.policy.current.filterEnabled.setValue(true);
+    actions->state.policy.current.flags.setValue(OverlayFlags{4});
     actions->failHorm = true;
     auto repository = std::make_shared<Repository>(actions->events);
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     const auto result = executor.apply(reviewed({{}, true, false}, actions, true));
     QCOMPARE(*actions->events, (std::vector<std::string>{"configuration", "horm-on"}));
     QCOMPARE(result.failedOperations(), 1);
@@ -518,27 +596,26 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QVERIFY(result.reconciliationRequired());
     QCOMPARE(step(result, ConfigurationOperationKind::Horm).outcome, ConfigurationStepOutcome::Failed);
     QCOMPARE(maintenanceSteps(result).front().writeEffect, WriteEffect::Uncertain);
-    QCOMPARE(result.observedOverlayMaintenance->romDisposition, std::optional<std::uint32_t>{2});
+    QCOMPARE(result.observedOverlayMaintenance->runtime.romDisposition, std::optional<std::uint32_t>{2});
   }
   void storageExecutesBeforeExplicitFlagsAndPreservesTheirFinalValue() {
     auto actions = std::make_shared<Maintenance>();
-    actions->state.nextOverlayType = 1;
+    actions->state.policy.next.overlayType.setValue(1);
     auto repository = std::make_shared<Repository>(actions->events);
     auto& policy = *repository->policy;
     policy.transportAvailable = true;
-    policy.current.filterEnabled = {PolicyObservationStatus::Available, false, {}};
-    policy.current.overlayType = {PolicyObservationStatus::Available, 0, {}};
-    policy.current.flags = {PolicyObservationStatus::Available, OverlayFlags{0}, {}};
-    policy.next.filterEnabled = {PolicyObservationStatus::Available, true, {}};
-    policy.next.overlayType = {PolicyObservationStatus::Available, 1, {}};
-    policy.next.flags = {PolicyObservationStatus::Available, OverlayFlags{0}, {}};
-    policy.resetPersistentState = {PolicyObservationStatus::Available, 0, {}};
+    policy.current.filterEnabled.setValue(false);
+    policy.current.overlayType.setValue(0);
+    policy.current.flags.setValue(OverlayFlags{0});
+    policy.next.filterEnabled.setValue(true);
+    policy.next.overlayType.setValue(1);
+    policy.next.flags.setValue(OverlayFlags{0});
+    policy.resetPersistentState.setValue(0);
     auto plan = reviewed({storageId(), {}, false}, actions);
     plan.snapshot.next.overlay.type = core::OverlayType::Disk;
     plan.overlayPolicy.persistent = true;
     plan.policySnapshot = policy;
-    plan.hasPolicyContext = true;
-    ConfigurationExecutor executor(repository, {}, actions);
+    ConfigurationExecutor executor(repository, actions);
     const auto result = executor.apply(plan);
     QCOMPARE(*actions->events, (std::vector<std::string>{"storage", "configuration"}));
     QCOMPARE(result.succeededOperations(), 2);
@@ -547,11 +624,11 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QCOMPARE(step(result, ConfigurationOperationKind::OverlayStorage).outcome, ConfigurationStepOutcome::Succeeded);
     QVERIFY(result.reconciliationRequired());
     QVERIFY(!result.failed());
-    QVERIFY(!maintenanceSteps(result).front().failure);
-    QCOMPARE(policy.next.overlayType.value, std::optional<std::int64_t>{1});
-    QCOMPARE(policy.next.flags.value->raw, OverlayFlags::Passthrough | OverlayFlags::Persistent);
-    QCOMPARE(result.observedOverlayPolicy->next.flags.value->raw, OverlayFlags::Passthrough | OverlayFlags::Persistent);
-    QCOMPARE(result.observedOverlayMaintenance->nextFlags->raw, OverlayFlags::Passthrough | OverlayFlags::Persistent);
+    QVERIFY(std::holds_alternative<std::monostate>(maintenanceSteps(result).front().failure));
+    QCOMPARE(policy.next.overlayType.observedValue(), std::optional<std::int64_t>{1});
+    QCOMPARE(policy.next.flags.valuePtr()->raw, OverlayFlags::Passthrough | OverlayFlags::Persistent);
+    QCOMPARE(result.observedOverlayPolicy->next.flags.valuePtr()->raw, OverlayFlags::Passthrough | OverlayFlags::Persistent);
+    QCOMPARE(result.observedOverlayMaintenance->policy.next.flags.valuePtr()->raw, OverlayFlags::Passthrough | OverlayFlags::Persistent);
   }
   void scriptsExportNativeMaintenanceWithExplicitRuntimeScope() {
     auto actions = std::make_shared<Maintenance>();
@@ -567,6 +644,21 @@ class OverlayMaintenanceExecutionTests final : public QObject {
     QVERIFY(std::ranges::any_of(changes.commands, [](const auto& command) { return command.kind == UwfmgrKind::FilterDisableHorm; }));
     QVERIFY(std::ranges::none_of(next.commands, [](const auto& command) { return command.kind == UwfmgrKind::FilterDisableHorm; }));
     QVERIFY(std::ranges::any_of(next.omissions, [](const auto& omission) { return omission.kind == ConfigurationScriptOmissionKind::CurrentSessionAction; }));
+  }
+  void storageTargetVerificationStillRunsWhenALaterPhaseFails() {
+    class AdmissionOnlyMaintenance final : public Maintenance {
+     public:
+      std::optional<OverlayMaintenanceSnapshot> snapshot() const override { return events->empty() ? std::optional{state} : std::nullopt; }
+    };
+    auto actions = std::make_shared<AdmissionOnlyMaintenance>();
+    actions->state.runtime.hormEnabled = false;
+    actions->failHorm = true;
+    auto repository = std::make_shared<Repository>(actions->events);
+    const auto result = ConfigurationExecutor(repository, actions).apply(reviewed({storageId(), false, false}, actions));
+    QCOMPARE(*actions->events, (std::vector<std::string>{"storage", "horm-off"}));
+    QCOMPARE(step(result, ConfigurationOperationKind::OverlayStorage).outcome, ConfigurationStepOutcome::Succeeded);
+    QCOMPARE(step(result, ConfigurationOperationKind::Horm).outcome, ConfigurationStepOutcome::Failed);
+    QVERIFY(std::ranges::any_of(result.steps, [](const auto& entry) { return entry.outcome == ConfigurationStepOutcome::VerificationFailed; }));
   }
 };
 }  // namespace

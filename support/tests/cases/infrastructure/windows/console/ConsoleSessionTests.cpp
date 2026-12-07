@@ -130,15 +130,21 @@ class ConsoleSessionTests final : public QObject {
   }
   void explicitVolumeTargetsPreserveIdentityAndOriginalBody() {
     const uwf::windows::WindowsConsoleEnvironment environment;
-    const auto root = uwf::compat::volumePath(identity);
-    const auto volume = environment.resolveVolume(root);
-    QCOMPARE(volume.id, std::string(identity));
-    QVERIFY(!volume.bindByDriveLetter);
-    const auto file = environment.resolveFile(root + "Data\\..\\\xE4\xB8\xAD\xE6\x96\x87\\");
-    QCOMPARE(file.volume, std::string(identity));
-    QCOMPARE(file.path, std::string("\\Data\\..\\\xE4\xB8\xAD\xE6\x96\x87\\"));
-    QCOMPARE(environment.resolveFile(root).path, std::string("\\"));
-    QVERIFY(environment.resolveFile(root.substr(0, root.size() - 1)).path.empty());
+    const auto extendedRoot = uwf::compat::volumePath(identity);
+    auto deviceRoot = extendedRoot;
+    deviceRoot[2] = '.';
+    for (const auto& root : {extendedRoot, deviceRoot}) {
+      const auto volume = environment.resolveVolume(root);
+      QCOMPARE(volume.id, std::string(identity));
+      QVERIFY(!volume.bindByDriveLetter);
+      const auto bare = root.substr(0, root.size() - 1);
+      QCOMPARE(environment.resolveVolume(bare).id, std::string(identity));
+      const auto file = environment.resolveFile(root + "Data\\..\\\xE4\xB8\xAD\xE6\x96\x87\\");
+      QCOMPARE(file.volume, std::string(identity));
+      QCOMPARE(file.path, std::string("\\Data\\..\\\xE4\xB8\xAD\xE6\x96\x87\\"));
+      QCOMPARE(environment.resolveFile(root).path, std::string("\\"));
+      QVERIFY(environment.resolveFile(bare).path.empty());
+    }
   }
   void drivePrefixesRetainTheExplicitRootAndLiteralBody_data() {
     QTest::addColumn<QString>("prefix");
@@ -172,7 +178,7 @@ class ConsoleSessionTests final : public QObject {
   }
   void invalidPathsNeverAddressAnotherObject_data() {
     QTest::addColumn<QByteArray>("path");
-    for (const auto* input : {"relative.txt", "C:relative.txt", "\\\\server\\share\\file", "", "\\\\?\\Volume{bad}\\file"})
+    for (const auto* input : {"relative.txt", "C:relative.txt", "\\\\server\\share\\file", "", "\\\\?\\Volume{bad}\\file", "\\\\.\\Volume{bad}\\file"})
       QTest::newRow(input) << QByteArray(input);
     QTest::newRow("invalid-utf8") << QByteArray("\xC3");
     QTest::newRow("embedded-nul") << QByteArray("C:\\a\0b", 7);

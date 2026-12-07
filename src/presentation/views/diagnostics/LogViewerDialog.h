@@ -3,9 +3,10 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
-#include "presentation/viewmodels/diagnostics/LogViewModel.h"
 #include "presentation/dialogs/PanelDialog.h"
+#include "presentation/viewmodels/diagnostics/LogViewModel.h"
 
 class QPushButton;
 class QStackedWidget;
@@ -53,6 +54,8 @@ class LogViewerDialog : public PanelDialog {
   QPushButton* m_refresh;
   QPushButton* m_copyAll;
   QPushButton* m_clear;
+  std::optional<presentation::LogViewModel::LogRow> m_preservedRecord;
+  bool m_syncingFilters = false;
 };
 
 }  // namespace uwf::ui

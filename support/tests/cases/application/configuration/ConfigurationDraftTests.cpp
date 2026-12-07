@@ -12,8 +12,9 @@
 #include "application/configuration/editing/GlobalConfigurationEditor.h"
 #include "application/configuration/exclusions/ExclusionDraft.h"
 #include "application/configuration/volumes/VolumeConfigurationEditor.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "application/state/ApplicationStateSession.h"
+#include "domain/uwf/policies/UwfConstraints.h"
 
 namespace {
 
@@ -36,7 +37,7 @@ class ConfigurationDraftTests final : public QObject {
         {"unprotected-system-ROM", true, false, 0, false, true, true},
         {"filter-off", false, true, 0, false, true, true},
         {"HORM-disabled-same-boot", true, true, 3, false, true, true},
-        {"FullCommit-future-writes", true, true, 4, true, true, false},
+        {"FullCommit-future-writes", true, true, 4, true, true, true},
     };
     for (const auto& item : cases) {
       app::ConfigurationEditSession session(8192, QStringLiteral("C:"));
@@ -50,18 +51,18 @@ class ConfigurationDraftTests final : public QObject {
       state.next.filter.enabled = true;
       state.next.volumes[0].isProtected = true;
       state.runtime.hormEnabled = false;
-      state.runtime.currentOverlayFlags = 4;
+      state.runtime.currentOverlayFlags = uwf::core::ObservedOverlayFlags::observed(4);
       state.runtime.systemVolumeProtected = item.systemProtected;
       state.runtime.romDisposition = item.disposition;
       state.runtime.fullCommit = item.fullCommit;
       app::OverlayPolicySnapshot policy;
       policy.transportAvailable = true;
-      policy.current.filterEnabled = {app::PolicyObservationStatus::Available, item.filter, {}};
-      policy.current.overlayType = {app::PolicyObservationStatus::Available, 0, {}};
-      policy.current.flags = {app::PolicyObservationStatus::Available, app::OverlayFlags{4}, {}};
+      policy.current.filterEnabled = app::PolicyObservation<bool>::available(item.filter);
+      policy.current.overlayType = app::PolicyObservation<std::int64_t>::available(0);
+      policy.current.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{4});
       policy.next = policy.current;
-      policy.next.filterEnabled.value = true;
-      session.resetSnapshot(state, policy, false);
+      policy.next.filterEnabled = app::PolicyObservation<bool>::available(true);
+      session.resetSnapshot(state, policy);
       const auto global = session.globalEditor();
       QVERIFY2(global->editingAllowed(), item.name);
       global->editFilterEnabled(false);
@@ -109,7 +110,7 @@ class ConfigurationDraftTests final : public QObject {
       const core::VolumeRecord record{"Volume{11111111-2222-3333-4444-555555555555}", "C:", false, core::VolumeBinding::DriveLetter};
       const core::VolumeInfo physical{"C:", record.volumeName, "NTFS", {}, 1000, 500, core::VolumeSupport::Supported, {true, true}};
       const bool protection = operation.startsWith(QStringLiteral("status-protection"));
-      owner->reset(&record, protection ? nullptr : &record, true, &physical);
+      owner->reset({.current = &record, .next = protection ? nullptr : &record, .available = true, .physical = &physical});
       QPointer lifetime(owner.get());
       const auto release = [&] { owner.reset(); };
       if (operation == QStringLiteral("status-protection-availability"))
@@ -117,7 +118,7 @@ class ConfigurationDraftTests final : public QObject {
       else
         connect(owner.get(), &app::VolumeStatusEditor::stateChanged, this, release);
       if (operation == QStringLiteral("status-reset"))
-        owner->reset(&record, &record);
+        owner->reset({.current = &record, .next = &record});
       else if (operation == QStringLiteral("status-unsupported"))
         owner->setUnsupported();
       else if (protection)
@@ -187,6 +188,7 @@ class ConfigurationDraftTests final : public QObject {
     core::UwfSnapshot first;
     first.uwfAvailable = true;
     first.elevated = operation == QStringLiteral("admission");
+    first.runtime.hormEnabled = false;
     first.current.volumes = {{volumeName, "C:", true, core::VolumeBinding::DriveLetter}};
     first.next = first.current;
     first.next.fileExclusions[volumeName] = {"\\First"};
@@ -195,7 +197,7 @@ class ConfigurationDraftTests final : public QObject {
     latest.elevated = true;
     latest.next.fileExclusions[volumeName] = {"\\Latest"};
     latest.next.registryExclusions = {"HKLM\\SOFTWARE\\Latest"};
-    if (operation == QStringLiteral("admission")) owner->applySnapshot(first, false);
+    if (operation == QStringLiteral("admission")) owner->applySnapshot(first);
     bool observed = false;
     const auto receive = [&] {
       if (std::exchange(observed, true)) return;
@@ -207,7 +209,7 @@ class ConfigurationDraftTests final : public QObject {
       if (releaseOwner)
         owner.reset();
       else if (operation == QStringLiteral("snapshot"))
-        owner->applySnapshot(latest, false);
+        owner->applySnapshot(latest);
       else
         owner->setEditingAllowed(true);
     };
@@ -234,7 +236,7 @@ class ConfigurationDraftTests final : public QObject {
     else
       connect(owner.get(), &app::VolumeConfigurationEditor::stateChanged, this, receive);
     if (operation == QStringLiteral("snapshot"))
-      owner->applySnapshot(first, false);
+      owner->applySnapshot(first);
     else
       owner->setEditingAllowed(false);
     QVERIFY(observed);
@@ -280,6 +282,9 @@ class ConfigurationDraftTests final : public QObject {
   void editSessionAccumulatesRepeatedVolumeEntries();
   void exclusionDraftReversesEditsWithoutChangingTheBaseline();
   void applicationStateSessionPreservesReferencesAndReconciliationGates();
+  void diskStorageStagingEnforcesDiskMinimumCapacityOnGlobalEditor();
+  void unstagingDiskStorageClampsUserEditedRamCapacityBackToTotalRam();
+  void importingClampedWarningThresholdClearsCachedWarningAcrossCriticalRaise();
 };
 
 void ConfigurationDraftTests::editSessionProjectsFieldIntentAndVolumeBoundaries() {
@@ -306,7 +311,7 @@ void ConfigurationDraftTests::editSessionProjectsFieldIntentAndVolumeBoundaries(
   const auto first = session.addVolume(volume);
   first->draft.hasTarget = true;
   first->draft.baselineProtected = true;
-  first->draft.protectedVolume = false;
+  first->draft.requestedProtection = false;
   QVERIFY(first->files.add(QStringLiteral("\\Data")));
   volume.driveLetter = "D:";
   volume.support = uwf::core::VolumeSupport::NotFixedLocalDisk;
@@ -335,7 +340,10 @@ void ConfigurationDraftTests::editSessionProjectsFieldIntentAndVolumeBoundaries(
   QCOMPARE(ram.maximum, uint32_t{8192});
   const auto disk = uwf::app::overlaySizeBounds(uwf::core::OverlayType::Disk, 8192, std::numeric_limits<uint32_t>::max());
   QCOMPARE(disk.minimum, uint32_t{1024});
-  QCOMPARE(disk.maximum, std::numeric_limits<uint32_t>::max());
+  QCOMPARE(disk.maximum, uwf::core::kDiskOverlayMaxSizeMb);
+  const auto ramWithStorage = uwf::app::overlaySizeBounds(uwf::core::OverlayType::RAM, 8192, std::numeric_limits<uint32_t>::max(), true);
+  QCOMPARE(ramWithStorage.minimum, uint32_t{1});
+  QCOMPARE(ramWithStorage.maximum, uwf::core::kDiskOverlayMaxSizeMb);
   QCOMPARE(uwf::app::strictThresholdUpper(1), uint32_t{0});
 }
 
@@ -380,11 +388,11 @@ void ConfigurationDraftTests::exclusionDraftReversesEditsWithoutChangingTheBasel
   QVERIFY(draft.added().isEmpty());
   QCOMPARE(draft.next(), QStringList{QStringLiteral("\\Data")});
   draft.domainSecretKey.baseNext = true;
-  draft.togglePersistence(draft.domainSecretKey);
+  draft.cancelOrDisablePersistence(draft.domainSecretKey);
   QCOMPARE(draft.domainSecretKey.pendingNext, std::optional<bool>{false});
-  draft.enablePersistence(draft.domainSecretKey);
+  draft.setPersistence(draft.domainSecretKey, true);
   QVERIFY(!draft.domainSecretKey.pendingNext);
-  draft.enablePersistence(draft.tscal);
+  draft.setPersistence(draft.tscal, true);
   QCOMPARE(draft.tscal.pendingNext, std::optional<bool>{true});
   draft.reset();
   QVERIFY(!draft.tscal.pendingNext);
@@ -413,6 +421,131 @@ void ConfigurationDraftTests::applicationStateSessionPreservesReferencesAndRecon
   QVERIFY(session.hasCommittedState());
   QVERIFY(!session.reconciliationRequired());
   QVERIFY(!session.configurationWritesAllowed());
+}
+
+void ConfigurationDraftTests::diskStorageStagingEnforcesDiskMinimumCapacityOnGlobalEditor() {
+  // Staging Disk storage (CreateSwapfile) on a sub-GiB RAM baseline lifts the
+  // RAM ceiling to kDiskOverlayMaxSizeMb while preserving CreateSwapfile's
+  // 1..kDiskOverlayMaxSizeMb capacity contract (no 1024 MB floor until Disk
+  // overlay type is explicitly selected).
+  uwf::app::GlobalConfigurationEditor editor(4096);
+  uwf::core::SessionSnapshot baseline;
+  baseline.overlay = {uwf::core::OverlayType::RAM, 512, 128, 256};
+  editor.reset(baseline);
+  QCOMPARE(editor.maximumRange().minimum, uint32_t{1});
+  QCOMPARE(editor.maximumRange().maximum, uint32_t{4096});
+  editor.setDiskStorageStaged(true);
+  QVERIFY(editor.pendingOverlay().empty());
+  QCOMPARE(editor.maximumRange().minimum, uint32_t{1});
+  QCOMPARE(editor.maximumRange().maximum, uwf::core::kDiskOverlayMaxSizeMb);
+
+  // Sub-GiB size edits remain legal under RAM + storageVolume and are not
+  // rewritten when unrelated controls normalize later.
+  editor.editMaximumSize(768);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{768});
+  editor.editWarningThreshold(100);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{768});
+
+  // Values above RAM are allowed up to kDiskOverlayMaxSizeMb, and values above
+  // kDiskOverlayMaxSizeMb are clamped to the signed-DWORD disk ceiling.
+  editor.editMaximumSize(8192);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{8192});
+  editor.editMaximumSize(int64_t{uwf::core::kDiskOverlayMaxSizeMb} + 1);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uwf::core::kDiskOverlayMaxSizeMb);
+
+  // Import preserves sub-GiB RAM + storageVolume without clobbering 768 -> 1024.
+  editor.reset(baseline);
+  editor.setDiskStorageStaged(true);
+  QCOMPARE(editor.importOverlayMaxMb(768).outcome, uwf::app::GlobalEditOutcome::Applied);
+  editor.finishImport();
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{768});
+  QCOMPARE(editor.pendingOverlay().maximumSizeMb, std::optional<uint32_t>{768});
+
+  // Explicitly switching overlay type to Disk enforces 1024..kDiskOverlayMaxSizeMb.
+  editor.editOverlayType(uwf::core::OverlayType::Disk);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{1024});
+  QCOMPARE(editor.maximumRange().minimum, uint32_t{1024});
+  QCOMPARE(editor.maximumRange().maximum, uwf::core::kDiskOverlayMaxSizeMb);
+}
+
+void ConfigurationDraftTests::unstagingDiskStorageClampsUserEditedRamCapacityBackToTotalRam() {
+  uwf::app::GlobalConfigurationEditor editor(8192);
+  uwf::core::SessionSnapshot baseline;
+  baseline.overlay = {uwf::core::OverlayType::RAM, 2048, 512, 1024};
+  editor.reset(baseline);
+
+  editor.setDiskStorageStaged(true);
+  editor.editMaximumSize(16384);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{16384});
+
+  int pendingSignals = 0;
+  connect(&editor, &uwf::app::GlobalConfigurationEditor::pendingChanged, this, [&] { ++pendingSignals; });
+  editor.setDiskStorageStaged(false);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{8192});
+  QCOMPARE(editor.maximumRange().maximum, uint32_t{8192});
+  QCOMPARE(editor.pendingOverlay().maximumSizeMb, std::optional<uint32_t>{8192});
+  QCOMPARE(pendingSignals, 1);
+
+  // An unedited observed baseline above total RAM stays untouched across stage/unstage.
+  baseline.overlay.maximumSizeMb = 16384;
+  editor.reset(baseline);
+  editor.setDiskStorageStaged(true);
+  editor.setDiskStorageStaged(false);
+  QCOMPARE(editor.draft().overlay.maximumSizeMb, uint32_t{16384});
+  QVERIFY(editor.pendingOverlay().empty());
+}
+
+void ConfigurationDraftTests::importingClampedWarningThresholdClearsCachedWarningAcrossCriticalRaise() {
+  uwf::app::GlobalConfigurationEditor editor(4096);
+  uwf::core::SessionSnapshot baseline;
+  baseline.overlay = {uwf::core::OverlayType::RAM, 2048, 80, 100};
+  editor.reset(baseline);
+
+  // Lowering critical to 60 clamps warning to 59 and caches 80.
+  editor.editCriticalThreshold(60);
+  QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{59});
+
+  // A rejected import (read-only) must not clear the cached warning threshold.
+  editor.setControlsEnabled(false);
+  QCOMPARE(editor.importOverlayWarnMb(59).outcome, uwf::app::GlobalEditOutcome::Rejected);
+  editor.setControlsEnabled(true);
+  editor.editCriticalThreshold(100);
+  QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{80});
+
+  // A matching import while thresholds are restricted (ROM active, editingAllowed() == true)
+  // returns Unchanged and must also preserve the cached warning threshold.
+  editor.editCriticalThreshold(60);
+  QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{59});
+  uwf::core::ConfigurationModeState romMode;
+  romMode.filterEnabled = true;
+  romMode.systemVolumeProtected = true;
+  romMode.runtime.hormEnabled = false;
+  romMode.runtime.overlayFlags = uwf::core::ObservedOverlayFlags::observed(uwf::core::OverlayFlags::ReadOnlyMedia);
+  romMode.runtime.romDisposition = 0;
+  romMode.runtime.fullCommit = false;
+  editor.setMode(romMode);
+  QVERIFY(editor.editingAllowed());
+  QVERIFY(!editor.thresholdEditingAllowed());
+  QCOMPARE(editor.importOverlayWarnMb(59).outcome, uwf::app::GlobalEditOutcome::Unchanged);
+  editor.setMode({false, {}, {}});
+  QVERIFY(editor.thresholdEditingAllowed());
+  editor.editCriticalThreshold(100);
+  QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{80});
+
+  // Re-clamp to 59, then explicitly import warning=59 (Unchanged) and critical=100:
+  // finishImport() and later critical edits must keep warning at 59.
+  editor.editCriticalThreshold(60);
+  QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{59});
+  QCOMPARE(editor.importOverlayWarnMb(59).outcome, uwf::app::GlobalEditOutcome::Unchanged);
+  QCOMPARE(editor.importOverlayCritMb(100).outcome, uwf::app::GlobalEditOutcome::Applied);
+  editor.finishImport();
+  QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{59});
+  QCOMPARE(editor.draft().overlay.criticalThresholdMb, uint32_t{100});
+  QCOMPARE(editor.pendingOverlay().warningThresholdMb, std::optional<uint32_t>{59});
+  QVERIFY(!editor.pendingOverlay().criticalThresholdMb.has_value());
+
+  editor.editCriticalThreshold(120);
+  QCOMPARE(editor.draft().overlay.warningThresholdMb, uint32_t{59});
 }
 
 }  // namespace

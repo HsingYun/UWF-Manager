@@ -6,7 +6,7 @@
 #include <QTimer>
 
 #include "application/commit/contracts/CommitPlan.h"
-#include "application/files/contracts/TextFileWriter.h"
+#include "application/files/contracts/TextFileIo.h"
 #include "presentation/viewmodels/commit/CommitReportViewModel.h"
 #include "presentation/viewmodels/common/AsyncTask.h"
 #include "presentation/viewmodels/common/LoadingGate.h"
@@ -45,6 +45,7 @@ class CommitOperationViewModel final : public QObject {
   [[nodiscard]] CommitOperationText text() const;
  signals:
   void stateChanged();
+  void executionFinished();
   void exportFinished(const QString& error);
 
  private:
@@ -59,11 +60,13 @@ class CommitOperationViewModel final : public QObject {
   QString m_error;
   Phase m_phase = Phase::Idle;
   AsyncTask m_task{this};
+  AsyncTask m_export{this};
   LoadingGate m_loading{this};
   QTimer m_pulse{this};
   std::shared_ptr<LiveProgress> m_live;
   int m_processed = 0;
   int m_untouched = 0;
+  qsizetype m_retainedContainers = 0;
   CommitCounts m_counts;
   bool m_partialAccepted = false;
   bool m_executionStarted = false;

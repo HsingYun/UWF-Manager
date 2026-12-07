@@ -19,7 +19,7 @@
 
 #include "application/configuration/contracts/ConfigurationPlan.h"
 #include "application/staging/editing/FileStagingEditor.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "cases/presentation/viewmodels/staging/MemoryStagingStore.h"
 #include "presentation/viewmodels/common/AutomaticCommitText.h"
 #include "presentation/viewmodels/staging/FileStagingViewModel.h"
@@ -130,6 +130,8 @@ class FileStagingViewModelTests final : public QObject {
   void editingPreparationKeepsTheEventLoopResponsive();
   void completedPreparationCannotReplaceANewerDraft();
   void destroyingTheViewModelReleasesSharedBusyWithoutJoining();
+  void commitDecisionRespectsVolumesExclusionsAndEntryTargets();
+  void commitAvailabilitySignalsTrackChangesBusyAndStorage();
 };
 
 void FileStagingViewModelTests::automaticCommitDispositionIsIndependentOfListWriteAdmission_data() {
@@ -221,7 +223,8 @@ void FileStagingViewModelTests::automaticCommitSummariesPreserveEveryScopeAndRec
   for (const auto reason : {D::SkipHormActive, D::SkipHormTransition, D::SkipFullCommit, D::SkipReadOnlyMedia, D::SkipRetainedOverlay, D::Unavailable})
     QVERIFY(unknown.description.contains(presentation::automaticCommitDescription(reason)));
   QVERIFY(model.index(0).data(Qt::ToolTipRole).toString().endsWith(unknown.description));
-  summary.unavailable = false;
+  summary = summaryFor({D::SkipHormActive, D::SkipHormTransition, D::SkipFullCommit, D::SkipReadOnlyMedia, D::SkipRetainedOverlay, D::CheckDurability,
+                        D::AlreadyPersistent});
   model.setAvailability({.enhancedModeAvailable = true, .automaticCommit = summary});
   QCOMPARE(model.index(0).data(presentation::StatusTextRole).toString(), QStringLiteral("Partially paused"));
   const auto beforeEditingLock = model.automaticCommitPresentation().description;
@@ -882,6 +885,148 @@ void FileStagingViewModelTests::destroyingTheViewModelReleasesSharedBusyWithoutJ
   QCOMPARE(peer.entries().constFirst().path, original.path);
   QCOMPARE(published.count(), 0);
   QCOMPARE(store->writes, 0);
+}
+
+void FileStagingViewModelTests::commitDecisionRespectsVolumesExclusionsAndEntryTargets() {
+  using namespace test::application;
+  auto editing = std::make_shared<ProjectedStagingEditing>();
+  const app::FileStagingEntry removedOnC{app::FileStagingKind::File, QStringLiteral("C:\\Data\\same.bin"),
+                                         app::FileCommitTarget{fixtureVolumeId, QStringLiteral("\\Data\\same.bin")}};
+  const app::FileStagingEntry addedOnD{app::FileStagingKind::File, QStringLiteral("C:\\Data\\same.bin"),
+                                       app::FileCommitTarget{otherFixtureVolumeId, QStringLiteral("\\Data\\same.bin")}};
+  const app::FileStagingEntry excludedOnC{app::FileStagingKind::File, QStringLiteral("C:\\Docs\\report.txt"),
+                                          app::FileCommitTarget{fixtureVolumeId, QStringLiteral("\\Docs\\report.txt")}};
+  const app::FileStagingEntry folderOnC{app::FileStagingKind::Directory, QStringLiteral("C:\\Data\\Folder"),
+                                        app::FileCommitTarget{R"(\\?\Volume{11111111-2222-3333-4444-555555555555}\)", QStringLiteral("\\Data\\Folder")}};
+  const app::FileStagingEntry offlineGuid{app::FileStagingKind::File,
+                                          QStringLiteral(R"(\\?\Volume{bbbbbbbb-cccc-dddd-eeee-ffffffffffff}\offline.bin)"),
+                                          app::FileCommitTarget{"bbbbbbbb-cccc-dddd-eeee-ffffffffffff", QStringLiteral("\\offline.bin")}};
+  const app::FileStagingEntry unbound{app::FileStagingKind::File, QStringLiteral("F:\\missing.bin")};
+  const app::FileStagingEntry driveRoot{app::FileStagingKind::Directory, QStringLiteral("C:\\"),
+                                        app::FileCommitTarget{fixtureVolumeId, QStringLiteral("\\")}};
+  const app::FileStagingEntry nonLocal{app::FileStagingKind::File, QStringLiteral("relative\\path.bin")};
+
+  editing->baseline = {removedOnC, excludedOnC, folderOnC, offlineGuid, unbound, driveRoot, nonLocal};
+  editing->current = {addedOnD, excludedOnC, folderOnC, offlineGuid, unbound, driveRoot, nonLocal};
+  presentation::FileStagingViewModel model(editing);
+  QCOMPARE(model.rowCount(), 8);
+
+  // Default availability has commits disabled with an unavailable hint.
+  const auto defaultDecision = model.commitDecision(model.index(0));
+  QVERIFY(defaultDecision.visible);
+  QVERIFY(!defaultDecision.allowed);
+  QCOMPARE(defaultDecision.restriction, QStringLiteral("UWF is currently unavailable"));
+
+  presentation::FileStagingViewModel::CommitAvailability commit;
+  commit.page = {.allowed = true, .restriction = {}, .fileExclusions = {std::string{"\\Docs"}}};
+  commit.volumes = std::map<std::string, presentation::FileStagingViewModel::VolumeCommitState>{
+      {fixtureVolumeId, {.allowed = true, .restriction = {}, .fileExclusions = {std::string{"\\Docs"}}, .driveLetter = QStringLiteral("C:")}},
+      {otherFixtureVolumeId,
+       {.allowed = false, .restriction = QStringLiteral("Volume B restriction"), .fileExclusions = {}, .driveLetter = QStringLiteral("D:")}},
+  };
+  commit.unknownVolumeRestriction = QStringLiteral("Unknown volume restriction");
+  commit.unresolvedTargetRestriction = QStringLiteral("Unresolved target restriction");
+  model.setAvailability({.commit = commit});
+
+  // Duplicate display path: row 0 is Removed on volume C (allowed, drive letter display + UUID identity),
+  // row 1 is Added on volume D (blocked by D's restriction).
+  const auto removedDecision = model.commitDecision(model.index(0));
+  QVERIFY(removedDecision.visible && removedDecision.allowed && !removedDecision.directory);
+  QCOMPARE(removedDecision.targetPath, QStringLiteral("C:\\Data\\same.bin"));
+  QCOMPARE(removedDecision.fileTarget, (std::optional<app::FileCommitTarget>{{fixtureVolumeId, QStringLiteral("\\Data\\same.bin")}}));
+  QVERIFY(removedDecision.restriction.isEmpty());
+
+  const auto addedDecision = model.commitDecision(model.index(1));
+  QVERIFY(addedDecision.visible && !addedDecision.allowed && !addedDecision.directory);
+  QCOMPARE(addedDecision.restriction, QStringLiteral("Volume B restriction"));
+
+  // Current-session file exclusion blocks commit with the matching exclusion hint.
+  const auto excludedDecision = model.commitDecision(model.index(2));
+  QVERIFY(excludedDecision.visible && !excludedDecision.allowed);
+  QVERIFY(excludedDecision.restriction.contains(QStringLiteral("\\Docs")));
+  QVERIFY(excludedDecision.targetPath.isEmpty());
+
+  // Directory entry normalizes its volume GUID, keeps drive-letter display path, and preserves directory flag.
+  const auto folderDecision = model.commitDecision(model.index(3));
+  QVERIFY(folderDecision.visible && folderDecision.allowed && folderDecision.directory);
+  QCOMPARE(folderDecision.targetPath, QStringLiteral("C:\\Data\\Folder"));
+  QCOMPARE(folderDecision.fileTarget, (std::optional<app::FileCommitTarget>{{fixtureVolumeId, QStringLiteral("\\Data\\Folder")}}));
+
+  // Offline GUID volume and unbound drive path report their specific restrictions.
+  const auto offlineDecision = model.commitDecision(model.index(4));
+  QVERIFY(offlineDecision.visible && !offlineDecision.allowed);
+  QCOMPARE(offlineDecision.restriction, QStringLiteral("Unknown volume restriction"));
+
+  const auto unboundDecision = model.commitDecision(model.index(5));
+  QVERIFY(unboundDecision.visible && !unboundDecision.allowed);
+  QCOMPARE(unboundDecision.restriction, QStringLiteral("Unresolved target restriction"));
+
+  // Volume root and non-local paths are never committable.
+  QVERIFY(!model.commitDecision(model.index(6)).visible);
+  QVERIFY(!model.commitDecision(model.index(7)).visible);
+  QVERIFY(!model.commitDecision(QModelIndex{}).visible);
+
+  QSignalSpy requested(&model, &presentation::FileStagingViewModel::commitFileRequested);
+  for (int row = 0; row < model.rowCount(); ++row) model.requestCommit(model.index(row));
+  QCOMPARE(requested.count(), 2);
+  QCOMPARE(requested.at(0).at(0).toString(), QStringLiteral("C:\\Data\\same.bin"));
+  QCOMPARE(requested.at(0).at(1).value<std::optional<app::FileCommitTarget>>(),
+           (std::optional<app::FileCommitTarget>{{fixtureVolumeId, QStringLiteral("\\Data\\same.bin")}}));
+  QCOMPARE(requested.at(0).at(2).value<std::optional<app::CommitTargetKind>>(), std::optional{app::CommitTargetKind::File});
+  QCOMPARE(requested.at(1).at(0).toString(), QStringLiteral("C:\\Data\\Folder"));
+  QCOMPARE(requested.at(1).at(1).value<std::optional<app::FileCommitTarget>>(),
+           (std::optional<app::FileCommitTarget>{{fixtureVolumeId, QStringLiteral("\\Data\\Folder")}}));
+  QCOMPARE(requested.at(1).at(2).value<std::optional<app::CommitTargetKind>>(), std::optional{app::CommitTargetKind::Folder});
+
+  // Unlettered volume without a mounted drive letter falls back to the GUID path.
+  commit.volumes->at(fixtureVolumeId).driveLetter.clear();
+  model.setAvailability({.commit = commit});
+  const auto unletteredDecision = model.commitDecision(model.index(0));
+  QVERIFY(unletteredDecision.visible && unletteredDecision.allowed);
+  QCOMPARE(unletteredDecision.targetPath, QStringLiteral(R"(\\?\Volume{11111111-2222-3333-4444-555555555555}\Data\same.bin)"));
+  QCOMPARE(unletteredDecision.fileTarget, (std::optional<app::FileCommitTarget>{{fixtureVolumeId, QStringLiteral("\\Data\\same.bin")}}));
+}
+
+void FileStagingViewModelTests::commitAvailabilitySignalsTrackChangesBusyAndStorage() {
+  auto editing = std::make_shared<ProjectedStagingEditing>();
+  editing->baseline = editing->current = {
+      {app::FileStagingKind::File, QStringLiteral("C:\\saved.bin"), test::application::memoryFileTarget(QStringLiteral("C:\\saved.bin"))}};
+  presentation::FileStagingViewModel model(editing);
+  QSignalSpy commitChanged(&model, &presentation::FileStagingViewModel::commitAvailabilityChanged);
+  QSignalSpy modChanged(&model, &presentation::FileStagingViewModel::modificationAvailabilityChanged);
+
+  // Unrelated availability edits do not emit commitAvailabilityChanged.
+  model.setAvailability({.readOnly = true});
+  QCOMPARE(commitChanged.count(), 0);
+  QCOMPARE(modChanged.count(), 1);
+
+  presentation::FileStagingViewModel::Availability allowed{.commit = {.page = {.allowed = true}}};
+  model.setAvailability(allowed);
+  QCOMPARE(commitChanged.count(), 1);
+  QVERIFY(model.canCommit(model.index(0)));
+
+  // Repeated identical availability does not emit again.
+  model.setAvailability(allowed);
+  QCOMPARE(commitChanged.count(), 1);
+
+  // Busy and storage availability transitions gate commit and notify observers.
+  editing->working = true;
+  emit editing->busyChanged();
+  QCOMPARE(commitChanged.count(), 2);
+  QVERIFY(!model.canCommit(model.index(0)));
+  QCOMPARE(model.commitRestriction(model.index(0)), QStringLiteral("Please wait for the operation to finish."));
+
+  editing->working = false;
+  emit editing->busyChanged();
+  QCOMPARE(commitChanged.count(), 3);
+  QVERIFY(model.canCommit(model.index(0)));
+
+  editing->available = false;
+  editing->error = QStringLiteral("registry offline");
+  emit editing->storageAvailabilityChanged();
+  QCOMPARE(commitChanged.count(), 4);
+  QVERIFY(!model.canCommit(model.index(0)));
+  QVERIFY(model.commitRestriction(model.index(0)).contains(QStringLiteral("registry offline")));
 }
 
 }  // namespace

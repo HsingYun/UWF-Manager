@@ -26,7 +26,7 @@ core::OverlayConfigDelta GlobalConfigurationDraft::pendingOverlay() const {
 
 std::optional<bool> VolumeConfigurationDraft::pendingProtection() const {
   if (!supported || !hasTarget) return std::nullopt;
-  return protectedVolume == bulkProtection.value_or(baselineProtected) ? std::nullopt : std::optional<bool>(protectedVolume);
+  return protectionOverride(requestedProtection);
 }
 
 core::VolumeBinding VolumeConfigurationDraft::creationBinding() const {
@@ -34,13 +34,14 @@ core::VolumeBinding VolumeConfigurationDraft::creationBinding() const {
 }
 std::optional<core::VolumeBinding> VolumeConfigurationDraft::pendingBinding() const {
   if (!supported || !hasTarget || !hasPlannedConfiguration()) return std::nullopt;
-  const auto inherited = hasConfiguration ? baselineBinding : bulkProtection == true ? core::VolumeBinding::VolumeId : creationBinding();
+  const auto inherited = hasConfiguration ? baselineBinding : bulkProtection.confirmed() == true ? core::VolumeBinding::VolumeId : creationBinding();
   return binding == inherited ? std::nullopt : std::optional<core::VolumeBinding>(binding);
 }
 
-OverlaySizeBounds overlaySizeBounds(const core::OverlayType type, const uint32_t totalRamMb, const uint32_t editorMaximum) {
-  const bool isRam = type == core::OverlayType::RAM;
-  const auto ceiling = (isRam && totalRamMb > 0) ? std::min(totalRamMb, editorMaximum) : editorMaximum;
+OverlaySizeBounds overlaySizeBounds(const core::OverlayType type, const uint32_t totalRamMb, const uint32_t editorMaximum, const bool diskStorageStaged) {
+  const bool usesDiskCeiling = type == core::OverlayType::Disk || diskStorageStaged;
+  const uint32_t ceiling =
+      usesDiskCeiling ? std::min(core::kDiskOverlayMaxSizeMb, editorMaximum) : (totalRamMb > 0 ? std::min(totalRamMb, editorMaximum) : editorMaximum);
   return {core::minimumOverlaySizeMb(type), ceiling};
 }
 

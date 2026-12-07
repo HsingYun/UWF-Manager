@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QEventLoop>
+#include <QFontMetrics>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTimer>
@@ -22,11 +23,13 @@
 
 #include "domain/uwf/model/UwfModel.h"
 #include "foundation/logging/Log.h"
+#include "presentation/platform/windows/taskbar/TaskbarLayoutCoordinator.h"
+#include "presentation/platform/windows/taskbar/TaskbarLayoutStrategy.h"
+#include "presentation/platform/windows/taskbar/Win11TaskbarEnvironment.h"
 #include "presentation/views/overlay/coordination/OverlayHub.h"
+#include "presentation/views/overlay/coordination/OverlayHubFactory.h"
 #include "presentation/views/overlay/coordination/OverlayHubView.h"
-#include "presentation/views/overlay/taskbar/TaskbarLayoutCoordinator.h"
-#include "presentation/views/overlay/taskbar/TaskbarLayoutStrategy.h"
-#include "presentation/views/overlay/taskbar/Win11TaskbarEnvironment.h"
+#include "presentation/views/overlay/hud/OverlayHudRenderer.h"
 
 namespace {
 constexpr std::array kAttachResults{uwf::ui::OverlayHubView::AttachResult::Prepared,       uwf::ui::OverlayHubView::AttachResult::Attached,
@@ -109,7 +112,7 @@ class TaskbarLayoutCoordinatorTestAccess {
   static void deliverTaskbarCreated(TaskbarLayoutCoordinator& coordinator) {
     MSG message{};
     message.message = coordinator.m_taskbarCreatedMessage;
-    (void)coordinator.nativeEventFilter({}, &message, nullptr);
+    (void)coordinator.nativeEventFilter("windows_generic_MSG", &message, nullptr);
   }
   static void advanceDetaching(TaskbarLayoutCoordinator& coordinator) {
     coordinator.postEvent(TaskbarLayoutCoordinator::Event{TaskbarLayoutCoordinator::EventType::DetachDue});
@@ -961,6 +964,8 @@ class HubLifecycleTests final : public QObject {
   void healthDueInvalidYieldsToFallback();
   void confirmationTimeoutExhaustionYieldsFallback();
   void externalRefreshDuringAttachingRepairsWithoutFallback();
+  void inPlaceRefreshDoesNotEmitInfoPresentationReleased();
+  void overlayHudEnvelopeWidthStaysInvariantWithinCapacity();
 };
 
 void HubLifecycleTests::staticCompatibilityFiltering() {
@@ -970,6 +975,13 @@ void HubLifecycleTests::staticCompatibilityFiltering() {
   strategies.push_back(fakeStrategy(state));
   TaskbarLayoutCoordinator coordinator(std::move(strategies), {});
   QVERIFY2(!coordinator.isCompatible(), "incompatible strategy must be removed at construction");
+
+  for (const bool taskbarHubSupported : {false, true}) {
+    const auto hub = uwf::ui::createDefaultOverlayHub(taskbarHubSupported);
+    const auto widgets = QApplication::topLevelWidgets();
+    QCOMPARE(std::ranges::any_of(widgets, [](const QWidget* widget) { return widget->objectName() == QStringLiteral("overlayTaskbarWidget"); }), taskbarHubSupported);
+    QVERIFY(std::ranges::any_of(widgets, [](const QWidget* widget) { return widget->objectName() == QStringLiteral("overlayFloatingWidget"); }));
+  }
 }
 
 void HubLifecycleTests::priorityFallbackAndTemporaryResult() {
@@ -2442,6 +2454,60 @@ void HubLifecycleTests::hubInitiatedSelectionAuthorizesActivationAfterRelease() 
   QVERIFY(highActivate != trace->end());
   QVERIFY2(lowDetach < highActivate && !lowVisibleAtActivation && highView->isVisible() && !lowView->isVisible(),
            "Hub-driven selection must finish fallback release before authorizing prepared taskbar visibility");
+}
+
+void HubLifecycleTests::inPlaceRefreshDoesNotEmitInfoPresentationReleased() {
+  const auto countInfo = [](const std::string_view marker) {
+    const auto lines = uwf::recentLogLines();
+    return std::ranges::count_if(lines, [&](const std::string& line) {
+      return line.find(" I hub] ") != std::string::npos && line.find(marker) != std::string::npos;
+    });
+  };
+
+  uwf::clearLogLines();
+  FakeHubView view(200);
+  view.requestEnabled();
+  QCOMPARE(view.displayState(), OverlayHubView::DisplayState::Confirmed);
+  QCOMPARE(countInfo("presentation confirmed:"), std::ptrdiff_t{1});
+  QCOMPARE(countInfo("presentation released:"), std::ptrdiff_t{0});
+
+  // Successful in-place refresh (Confirmed -> Refreshing -> Confirmed) must not
+  // report presentation release or duplicate confirmation at INFO level.
+  uwf::clearLogLines();
+  view.retryNow();
+  QCOMPARE(view.displayState(), OverlayHubView::DisplayState::Confirmed);
+  QCOMPARE(countInfo("presentation released:"), std::ptrdiff_t{0});
+  QCOMPARE(countInfo("presentation confirmed:"), std::ptrdiff_t{0});
+
+  // A refresh that actually fails/detaches must still emit INFO presentation released.
+  uwf::clearLogLines();
+  view.attachResult = OverlayHubView::AttachResult::Failed;
+  view.retryNow();
+  QVERIFY(view.displayState() != OverlayHubView::DisplayState::Confirmed);
+  QCOMPARE(countInfo("presentation released:"), std::ptrdiff_t{1});
+  uwf::clearLogLines();
+}
+
+void HubLifecycleTests::overlayHudEnvelopeWidthStaysInvariantWithinCapacity() {
+  const QFont hudFont = uwf::ui::overlayHudFont(QApplication::font());
+  const QFontMetrics metrics(hudFont);
+  constexpr uint32_t total = 40960;
+  const std::array consumptions{0u, 11u, 111u, 1111u, 15111u, 15146u, 15888u, 40960u};
+  int baselineWidth = -1;
+  for (const uint32_t used : consumptions) {
+    const uwf::core::OverlayRuntime runtime{.availableSpaceMb = total - used, .currentConsumptionMb = used};
+    const int width = uwf::ui::overlayUsagePreferredTextWidth(hudFont, runtime, true, false);
+    QVERIFY(width >= metrics.horizontalAdvance(uwf::ui::overlayUsageText(runtime)));
+    if (baselineWidth < 0)
+      baselineWidth = width;
+    else
+      QCOMPARE(width, baselineWidth);
+  }
+  const uwf::core::OverlayRuntime largerCapacity{.availableSpaceMb = 200000, .currentConsumptionMb = 10000};
+  const int largerWidth = uwf::ui::overlayUsagePreferredTextWidth(hudFont, largerCapacity, true, false);
+  QVERIFY(largerWidth > baselineWidth);
+  const int staleWidth = uwf::ui::overlayUsagePreferredTextWidth(hudFont, {.availableSpaceMb = 25814, .currentConsumptionMb = 15146}, true, true);
+  QVERIFY(staleWidth > baselineWidth);
 }
 
 }  // namespace

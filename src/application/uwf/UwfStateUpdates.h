@@ -6,14 +6,13 @@
 
 namespace uwf::app {
 enum class UwfStateUpdate { Complete, RefreshRequired };
-// Publish one successful raw entry-point receipt. Failed observations and writes
-// retain the last published values; composed steps are recorded individually.
-// The projection itself reports effects that its receipt and prior facts cannot
-// determine, so the caller can refresh once after the complete operation.
-UwfStateUpdate recordUwfState(compat::UwfStateFacts& state, const compat::Request& request, const compat::Response& response);
-
-// Explicit configuration/runtime refresh through the UWF interface, excluding
-// independent usage samples and private native state. Each failed read preserves
-// existing state and contributes its original failure to the returned receipt.
-[[nodiscard]] compat::Response refreshUwfState(const compat::Uwf& system, const compat::Context& context = {});
+// Record successful primitives individually. A possibly effective write invalidates prior
+// observations according to its dispatch facts. Refresh once after the operation when the
+// receipts do not determine the new configuration.
+UwfStateUpdate recordUwfState(compat::UwfStateFacts& state, const compat::Request& request, const compat::Response& response,
+                              const compat::UwfStateFacts* dispatchFacts = nullptr);
+// When a post-write refresh succeeded globally while degrading the written
+// optional policy field at field level, return its observation failure so the
+// write reports its missing receipt without blocking unrelated writes.
+[[nodiscard]] std::optional<compat::Failure> postRefreshWriteFailure(const compat::UwfStateFacts& state, const compat::Request& request);
 }  // namespace uwf::app

@@ -13,6 +13,7 @@
 #include "presentation/dialogs/DialogAppearance.h"
 #include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/InformationDialog.h"
+#include "presentation/dialogs/ModalExecution.h"
 
 namespace uwf::ui::dialogs {
 
@@ -34,30 +35,30 @@ struct MessageAction {
 };
 bool runMessageDialog(QWidget* parent, const QString& title, const QString& text, const Qt::TextFormat format,
                       const std::optional<MessageAction>& action = std::nullopt) {
-  InformationDialog dialog(parent);
-  dialog.setWindowTitle(title);
-  dialog.setHeaderStyle(DialogWindow::HeaderStyle::Message);
-  auto* frame = new DialogLayout(&dialog, DialogContent::Scrollable, QSize(design::messageWidth, 0));
-  auto* body = messageText(text, &dialog, format);
+  OwnedModal<InformationDialog> dialog(resolveModalParent(parent));
+  dialog->setWindowTitle(title);
+  dialog->setHeaderStyle(DialogWindow::HeaderStyle::Message);
+  auto* frame = new DialogLayout(dialog.get(), DialogContent::Scrollable, QSize(design::messageWidth, 0));
+  auto* body = messageText(text, dialog.get(), format);
   auto font = body->font();
   font.setPixelSize(13);
   body->setFont(font);
   body->setLineHeight(13 * 1.9);
-  body->setProperty("dialogTone", "muted");
+  body->setColorRole(design::Color::Muted);
   frame->body()->addWidget(body);
   if (action) {
-    auto* buttons = new QDialogButtonBox(&dialog);
+    auto* buttons = new QDialogButtonBox(dialog.get());
     auto* ok = buttons->addButton(action->text, QDialogButtonBox::AcceptRole);
-    QObject::connect(ok, &QPushButton::clicked, &dialog, &QDialog::accept);
+    QObject::connect(ok, &QPushButton::clicked, dialog.get(), &QDialog::accept);
     setDialogAction(ok, action->style);
     ok->setAutoDefault(false);
     auto* cancel = buttons->addButton(I18n::tr("Cancel"), QDialogButtonBox::RejectRole);
-    QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    QObject::connect(cancel, &QPushButton::clicked, dialog.get(), &QDialog::reject);
     cancel->setDefault(true);
     cancel->setFocus();
     frame->setActions(buttons);
   }
-  return dialog.exec() == QDialog::Accepted;
+  return dialog->exec() == QDialog::Accepted;
 }
 
 }  // namespace

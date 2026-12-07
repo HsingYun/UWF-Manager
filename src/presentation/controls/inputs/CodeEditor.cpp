@@ -9,12 +9,15 @@
 #include <QPainter>
 #include <QScopedValueRollback>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextLayout>
+#include <QWheelEvent>
+#include <algorithm>
 
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
-#include "presentation/design/painting/TextPainting.h"
 
 namespace uwf::ui {
 namespace {
@@ -34,11 +37,8 @@ class LineNumbers final : public QWidget {
 }  // namespace
 CodeEditor::CodeEditor(QWidget* parent) : QTextEdit(parent), m_numbers(new LineNumbers(this)) {
   setObjectName(QStringLiteral("codeEditor"));
-  setProperty("designCodeEditor", true);
   setFrameShape(QFrame::NoFrame);
-  // The outer Surface owns the rounded frame. A local rule also invalidates
-  // QTextEdit's pre-construction stylesheet cache and removes native corners.
-  setStyleSheet(QStringLiteral("QTextEdit { border: none; border-radius: 0; background: transparent; }"));
+  setPlainDocumentSurface(this, true);
   setLineWrapMode(QTextEdit::NoWrap);
   setAcceptRichText(false);
   setLayoutDirection(Qt::LeftToRight);
@@ -50,11 +50,28 @@ CodeEditor::CodeEditor(QWidget* parent) : QTextEdit(parent), m_numbers(new LineN
   setTabStopDistance(QFontMetricsF(type).horizontalAdvance(u' ') * 4);
   document()->setDocumentMargin(0);
   resetLineFormat();
-  connect(document(), &QTextDocument::contentsChange, this, [this](const int position, int, const int added) { normalizeLineFormats(position, added); });
+  viewport()->installEventFilter(this);
+  connect(document(), &QTextDocument::contentsChange, this, [this](const int position, int, const int added) {
+    if (m_formatting) return;
+    const int start = std::max(0, position - 1);
+    const int end = position + added + 1;
+    if (m_hasPendingFormat) {
+      m_pendingFormatStart = std::min(m_pendingFormatStart, start);
+      m_pendingFormatEnd = std::max(m_pendingFormatEnd, end);
+    } else {
+      m_pendingFormatStart = start;
+      m_pendingFormatEnd = end;
+      m_hasPendingFormat = true;
+    }
+  });
+  connect(document(), &QTextDocument::contentsChanged, this, &CodeEditor::normalizePendingLineFormats);
   connect(document(), &QTextDocument::blockCountChanged, this, [this] { updateGutter(); });
   connect(this, &QTextEdit::textChanged, m_numbers, qOverload<>(&QWidget::update));
   connect(verticalScrollBar(), &QScrollBar::valueChanged, m_numbers, qOverload<>(&QWidget::update));
-  connect(&DesignSystem::instance(), &DesignSystem::changed, this, [this] { m_numbers->update(); });
+  connect(&DesignSystem::instance(), &DesignSystem::changed, this, [this] {
+    m_numbers->update();
+    viewport()->update();
+  });
   updateGutter();
 }
 int CodeEditor::blockCount() const { return document()->blockCount(); }
@@ -65,7 +82,11 @@ void CodeEditor::setLineNumbersVisible(const bool visible) {
 }
 void CodeEditor::setLineHeight(const qreal pixels) {
   m_lineHeight = std::max(qreal{1}, pixels);
-  resetLineFormat();
+  {
+    const QSignalBlocker blockEdit(this);
+    resetLineFormat();
+  }
+  m_numbers->update();
 }
 void CodeEditor::setContentMargins(const QMargins& margins) {
   m_contentMargins = margins;
@@ -77,6 +98,13 @@ void CodeEditor::setPlaceholderText(const QString& text) {
   QTextEdit::setPlaceholderText({});
   viewport()->update();
   emit placeholderTextChanged(text);
+}
+void CodeEditor::wheelEvent(QWheelEvent* event) {
+  if (event->modifiers().testFlag(Qt::ControlModifier)) {
+    event->ignore();
+    return;
+  }
+  QTextEdit::wheelEvent(event);
 }
 void CodeEditor::paintEvent(QPaintEvent* event) {
   QTextEdit::paintEvent(event);
@@ -101,11 +129,27 @@ void CodeEditor::resetLineFormat() {
   format.setProperty(QTextFormat::BlockCodeLanguage, QStringLiteral("plain"));
   cursor.setBlockFormat(format);
 }
-void CodeEditor::normalizeLineFormats(const int position, const int added) {
-  if (m_formatting) return;
+void CodeEditor::normalizePendingLineFormats() {
+  if (m_formatting || !m_hasPendingFormat) return;
+  m_hasPendingFormat = false;
+  const int start = m_pendingFormatStart;
+  const int end = m_pendingFormatEnd;
+  auto block = document()->findBlock(start);
+  bool needsFormat = false;
+  for (auto scan = block; scan.isValid() && scan.position() <= end; scan = scan.next()) {
+    const auto format = scan.blockFormat();
+    if (format.lineHeightType() != QTextBlockFormat::FixedHeight || !qFuzzyCompare(format.lineHeight(), m_lineHeight) ||
+        !format.hasProperty(QTextFormat::BlockCodeLanguage)) {
+      needsFormat = true;
+      break;
+    }
+  }
+  if (!needsFormat) {
+    m_numbers->update();
+    return;
+  }
   const QScopedValueRollback formatting(m_formatting, true);
-  auto block = document()->findBlock(std::max(0, position - 1));
-  const int end = position + added + 1;
+  const QSignalBlocker blockEdit(this);
   QTextCursor edit(document());
   edit.joinPreviousEditBlock();
   while (block.isValid() && block.position() <= end) {
@@ -123,28 +167,65 @@ void CodeEditor::normalizeLineFormats(const int position, const int added) {
   m_numbers->update();
 }
 void CodeEditor::setPlainText(const QString& text) {
-  QTextEdit::setPlainText(text);
-  resetLineFormat();
+  m_hasPendingFormat = false;
+  {
+    const QScopedValueRollback formatting(m_formatting, true);
+    QTextEdit::setPlainText(text);
+  }
+  {
+    const QSignalBlocker blockEdit(this);
+    resetLineFormat();
+  }
   document()->clearUndoRedoStacks();
+  document()->setModified(false);
+  m_numbers->update();
 }
 void CodeEditor::clear() {
-  QTextEdit::clear();
-  resetLineFormat();
+  m_hasPendingFormat = false;
+  {
+    const QScopedValueRollback formatting(m_formatting, true);
+    QTextEdit::clear();
+  }
+  {
+    const QSignalBlocker blockEdit(this);
+    resetLineFormat();
+  }
   document()->clearUndoRedoStacks();
+  document()->setModified(false);
+  m_numbers->update();
 }
 void CodeEditor::insertFromMimeData(const QMimeData* source) {
-  if (source->hasText()) insertPlainText(source->text());
+  if (source && source->hasText()) insertPlainText(source->text());
+}
+int CodeEditor::gutterWidth() const {
+  return m_contentMargins.left() + (m_lineNumbersVisible ? 15 + QFontMetrics(font()).horizontalAdvance(QString::number(std::max(1, blockCount()))) : 0);
+}
+void CodeEditor::syncGutterGeometry() {
+  const QRect vp = viewport()->geometry();
+  const QRect target(0, vp.y(), gutterWidth(), std::max(0, vp.height()));
+  if (m_numbers->geometry() != target) m_numbers->setGeometry(target);
 }
 void CodeEditor::updateGutter() {
-  const int width =
-      m_contentMargins.left() + (m_lineNumbersVisible ? 15 + QFontMetrics(font()).horizontalAdvance(QString::number(std::max(1, blockCount()))) : 0);
-  setViewportMargins(width, m_contentMargins.top(), m_contentMargins.right(), m_contentMargins.bottom());
-  m_numbers->setGeometry(0, m_contentMargins.top(), width, std::max(0, height() - m_contentMargins.top() - m_contentMargins.bottom()));
+  setViewportMargins(gutterWidth(), m_contentMargins.top(), m_contentMargins.right(), m_contentMargins.bottom());
+  syncGutterGeometry();
   m_numbers->update();
+}
+bool CodeEditor::eventFilter(QObject* object, QEvent* event) {
+  if (object == viewport() && (event->type() == QEvent::Resize || event->type() == QEvent::Move)) {
+    syncGutterGeometry();
+    m_numbers->update();
+  }
+  return QTextEdit::eventFilter(object, event);
 }
 void CodeEditor::changeEvent(QEvent* event) {
   QTextEdit::changeEvent(event);
-  if (event->type() == QEvent::FontChange) updateGutter();
+  if (event->type() == QEvent::FontChange) {
+    const QFont currentFont = font();
+    document()->setDefaultFont(currentFont);
+    setTabStopDistance(QFontMetricsF(currentFont).horizontalAdvance(u' ') * 4);
+    updateGutter();
+    viewport()->update();
+  }
 }
 void CodeEditor::resizeEvent(QResizeEvent* event) {
   QTextEdit::resizeEvent(event);

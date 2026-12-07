@@ -18,11 +18,12 @@
 #include "application/staging/editing/FileStagingConflictPolicy.h"
 #include "application/staging/editing/FileStagingDraft.h"
 #include "application/staging/editing/FileStagingEditor.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "application/uwf/adapters/UwfConfigurationRepository.h"
 #include "domain/uwf/contracts/Types.h"
 #include "infrastructure/windows/commit/WindowsCommitTraversalSource.h"
 #include "infrastructure/windows/staging/RegistryFileStagingCodec.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/FileStagingFixture.h"
 #include "support/app/UwfMaintenanceFixture.h"
@@ -120,8 +121,12 @@ class ObservedSystem final : public compat::Uwf {
  public:
   std::shared_ptr<compat::Uwf> inner;
   std::function<void(const compat::Request&)> before;
-  compat::Capability probe(const compat::Request& request) const override { return inner->probe(request); }
-  compat::Response execute(const compat::Request& request, const compat::Context& context) const override {
+  compat::Capability probeImpl(const compat::Request& request) const override { return inner->probe(request); }
+  compat::UwfStateSnapshot stateSnapshot() const override { return inner->stateSnapshot(); }
+  void updateState(compat::UwfStateFacts state) const override { inner->updateState(std::move(state)); }
+  void synchronize(const std::function<void()>& work) const override { inner->synchronize(work); }
+  compat::Response refreshState(const compat::Context& context) const override { return inner->refreshState(context); }
+  compat::Response dispatch(const compat::Request& request, const compat::Context& context) const override {
     if (before) before(request);
     return inner->execute(request, context);
   }
@@ -135,6 +140,34 @@ class FileStagingDraftTests final : public QObject {
   const app::FileStagingEntry external{app::FileStagingKind::File, QStringLiteral("C:\\Data\\external.txt")};
   const std::string root{app::kFileStagingRegistryRoot};
  private slots:
+  void editingDuringWritePreservesTheNewTargetAndAcceptsTheStorageOutcome_data() {
+    QTest::addColumn<bool>("loseReadback");
+    QTest::newRow("confirmed") << false;
+    QTest::newRow("readback-unavailable") << true;
+  }
+  void editingDuringWritePreservesTheNewTargetAndAcceptsTheStorageOutcome() {
+    QFETCH(bool, loseReadback);
+    auto store = std::make_shared<Store>();
+    store->entries = {first};
+    app::FileStagingDraft draft(store);
+    static_cast<void>(draft.load());
+    draft.replace({second});
+    store->duringWrite = [&] { draft.replace({external}); };
+    store->failReadAfterWrite = loseReadback;
+    const auto receipt = draft.prepareWrite(*draft.changes())();
+    QVERIFY(receipt.attempted);
+    draft.acceptWrite(receipt);
+    QCOMPARE(store->entries, QList<app::FileStagingEntry>{second});
+    QCOMPARE(draft.editSnapshot()->after, QList<app::FileStagingEntry>{external});
+    QCOMPARE(draft.reconciliationRequired(), loseReadback);
+    if (loseReadback) {
+      QVERIFY_THROWS_EXCEPTION(std::exception, static_cast<void>(draft.reviewSnapshot()));
+      store->failReadAfterWrite = false;
+      draft.reconcile();
+    }
+    QCOMPARE(draft.reviewSnapshot().storedBefore, std::optional{store->entries});
+    QCOMPARE(draft.reviewSnapshot().after, QList<app::FileStagingEntry>{external});
+  }
   void anOldWriteReceiptCannotReplaceANewerObservation() {
     auto store = std::make_shared<Store>();
     store->entries = {first};
@@ -634,10 +667,13 @@ class FileStagingDraftTests final : public QObject {
     draft->replace({second});
     const auto snapshot = protectedSnapshot();
     const auto backend = protectedBackend();
+    const auto system = simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
+    backend->clearPrimitiveRequests();
     store.failBeforeWrite = !partial;
     store.failAfterWrite = partial;
-    app::ConfigurationExecutor executor(settingsRepository(backend, draft), draft->changes());
-    const auto result = executor.apply(app::planConfiguration({}, snapshot, draft->changes()).changes, snapshot);
+    app::ConfigurationExecutor executor(settingsRepository(system, draft));
+    const auto result = executor.apply(app::planConfiguration({}, snapshot, draft->changes()));
     QVERIFY(result.failed());
     QVERIFY(result.reconciliationRequired());
     QCOMPARE(draft->baseline(), store.entries);
@@ -678,9 +714,12 @@ class FileStagingDraftTests final : public QObject {
     store.failReadAfterWrite = true;
     store.classifiedReadFailure = classified;
     const auto backend = protectedBackend();
-    app::ConfigurationExecutor executor(settingsRepository(backend, draft), draft->changes());
+    const auto system = simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
+    backend->clearPrimitiveRequests();
+    app::ConfigurationExecutor executor(settingsRepository(system, draft));
     const auto snapshot = protectedSnapshot();
-    const auto result = executor.apply(app::planConfiguration({}, snapshot, draft->changes()).changes, snapshot);
+    const auto result = executor.apply(app::planConfiguration({}, snapshot, draft->changes()));
     QVERIFY(result.reconciliationRequired());
     QVERIFY(result.staging() && result.staging()->failure);
     try {
@@ -740,19 +779,22 @@ class FileStagingDraftTests final : public QObject {
     static_cast<void>(draft->load());
     draft->replace({});
     const auto backend = protectedBackend();
+    const auto system = simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
+    backend->clearPrimitiveRequests();
     auto observed = std::make_shared<ObservedSystem>();
-    observed->inner = backend;
+    observed->inner = system;
     bool cleanupFollowedSave = false;
     observed->before = [&](const compat::Request& request) {
       if (const auto* edit = std::get_if<compat::EditRegistryExclusion>(&request); edit && edit->action == compat::ExclusionAction::Remove)
         cleanupFollowedSave = store->entries.isEmpty() && store->writes == 1;
     };
     const auto snapshot = protectedSnapshot();
-    app::ConfigurationExecutor executor(settingsRepository(observed, draft), draft->changes());
-    const auto changes = app::planConfiguration({}, snapshot, draft->changes()).changes;
+    app::ConfigurationExecutor executor(settingsRepository(observed, draft));
+    const auto plan = app::planConfiguration({}, snapshot, draft->changes());
     QCOMPARE(store->writes, 0);
     QVERIFY(backend->trace().empty());
-    const auto result = executor.apply(changes, snapshot);
+    const auto result = executor.apply(plan);
     QCOMPARE(result.failedOperations(), 0);
     QCOMPARE(result.succeededOperations(), 2);
     QVERIFY(cleanupFollowedSave);
@@ -770,11 +812,14 @@ class FileStagingDraftTests final : public QObject {
     static_cast<void>(draft->load());
     draft->replace({});
     const auto snapshot = protectedSnapshot();
-    const auto changes = app::planConfiguration({}, snapshot, draft->changes()).changes;
+    const auto plan = app::planConfiguration({}, snapshot, draft->changes());
     const auto backend = protectedBackend();
-    app::ConfigurationExecutor executor(settingsRepository(backend, draft), draft->changes());
+    const auto system = simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
+    backend->clearPrimitiveRequests();
+    app::ConfigurationExecutor executor(settingsRepository(system, draft));
     store.failBeforeWrite = true;
-    const auto result = executor.apply(changes, snapshot);
+    const auto result = executor.apply(plan);
     QVERIFY(result.failed());
     QVERIFY(backend->trace().empty());
     QCOMPARE(store.entries, QList<app::FileStagingEntry>{first});
@@ -795,6 +840,9 @@ class FileStagingDraftTests final : public QObject {
     static_cast<void>(draft->load());
     draft->replace({});
     const auto backend = protectedBackend();
+    const auto system = simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
+    backend->clearPrimitiveRequests();
     if (failureStage != 3) {
       const compat::Request request = failureStage == 0 ? compat::Request{compat::GetRegistryExclusions{compat::Session::Next}}
                                                         : compat::Request{compat::EditRegistryExclusion{root, compat::ExclusionAction::Remove}};
@@ -806,8 +854,8 @@ class FileStagingDraftTests final : public QObject {
                        .code = 0});
     }
     const auto plan = app::planConfiguration({}, protectedSnapshot(), draft->changes());
-    app::ConfigurationExecutor executor(settingsRepository(backend, draft), plan.staging);
-    const auto result = executor.apply(plan.changes, plan.snapshot);
+    app::ConfigurationExecutor executor(settingsRepository(system, draft));
+    const auto result = executor.apply(plan);
     QVERIFY(store->entries.isEmpty());
     QVERIFY(result.anyWriteConfirmed());
     QVERIFY(result.reconciliationRequired());
@@ -835,13 +883,31 @@ class FileStagingDraftTests final : public QObject {
     app::FileStagingEditor editor(QStringLiteral("C:"), draft, uwf::windows::systemCommitTraversalSource(), &conflicts);
     editor.load();
     complete(editor.prepareRemovePaths({first.path}));
-    conflicts.setFileExclusions({first.path});
+    conflicts.setFileExclusionSource([path = first.path] { return QStringList{path}; });
     QSignalSpy rejected(&editor, &app::FileStagingEditing::pathRejected);
     complete(editor.prepareRestorePaths({first.path}));
     QCOMPARE(rejected.count(), 1);
     QVERIFY(draft.load().isEmpty());
     QCOMPARE(store.entries, QList<app::FileStagingEntry>{first});
     QCOMPARE(store.writes, 0);
+  }
+  void readFailureBumpsRevisionAndRejectsStaleProjection() {
+    auto store = std::make_shared<Store>();
+    store->entries = {first};
+    app::FileStagingDraft draft(store);
+    QCOMPARE(draft.load(), QList<app::FileStagingEntry>{first});
+    const auto revision = draft.revision();
+    const auto project = draft.prepareProjection({});
+    auto projection = project({second}, {});
+    QVERIFY(projection.has_value());
+
+    QSignalSpy availability(&draft, &app::FileStagingDraft::storageAvailabilityChanged);
+    QVERIFY(draft.acceptReadFailure(revision, QStringLiteral("Registry unavailable")));
+    QVERIFY(draft.revision() > revision);
+    QVERIFY(!draft.storageAvailable());
+    QCOMPARE(availability.count(), 1);
+    QVERIFY(!draft.acceptProjection(revision, std::move(*projection)));
+    QCOMPARE(draft.storageError(), QStringLiteral("Registry unavailable"));
   }
 };
 QTEST_APPLESS_MAIN(FileStagingDraftTests)

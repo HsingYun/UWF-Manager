@@ -6,10 +6,12 @@
 #include <QFont>
 #include <QFrame>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 #include "presentation/appearance/I18n.h"
 #include "presentation/controls/layout/Surface.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogLayout.h"
 
@@ -29,7 +31,7 @@ CommandOutputDialog::CommandOutputDialog(const QString& title, const QString& te
 
   auto* output = new QPlainTextEdit(surface);
   output->setObjectName(QStringLiteral("commandOutputText"));
-  output->setProperty("accessibleName", title);
+  setAccessibleLabel(output, title);
   output->setFrameShape(QFrame::NoFrame);
   output->setReadOnly(true);
   output->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
@@ -45,7 +47,8 @@ CommandOutputDialog::CommandOutputDialog(const QString& title, const QString& te
   frame->body()->addWidget(surface, 1);
 
   auto* actions = new QDialogButtonBox(this);
-  actions->addButton(I18n::tr("Close"), QDialogButtonBox::RejectRole);
+  auto* close = actions->addButton(I18n::tr("Close"), QDialogButtonBox::RejectRole);
+  close->setDefault(true);
   connect(actions, &QDialogButtonBox::rejected, this, &QDialog::reject);
   frame->setActions(actions);
   output->setFocus();

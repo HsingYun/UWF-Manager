@@ -3,7 +3,6 @@
 #pragma once
 
 #include <QString>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,7 +14,7 @@ struct VolumeFilePath {
   std::string volume;  // A normalized GUID or literal drive prefix, never a resolved descendant mount.
   QString relativePath;
 };
-using VolumeIdentities = std::map<QString, std::string, ObjectNameLess>;
+using VolumeIdentities = app::VolumeIdentities;
 // Split the management volume address from its literal pattern. Do not clean
 // separators, dot segments, whitespace or an absent path body.
 [[nodiscard]] std::optional<VolumeFilePath> splitVolumeFilePath(const QString& path);
@@ -42,12 +41,12 @@ using VolumeIdentities = std::map<QString, std::string, ObjectNameLess>;
 [[nodiscard]] QString parentDirectory(const QString& path);
 [[nodiscard]] QString fileName(const QString& path);
 [[nodiscard]] QString joinFilePath(const QString& directory, const QString& name);
-[[nodiscard]] ObjectIdentity identity(const QString& path);
 // Resolve registry hive aliases for object coverage without cleaning key suffixes.
 // An absolute file path is unchanged.
 [[nodiscard]] QString expandRegistryHive(const QString& path);
 [[nodiscard]] bool contains(const QString& parent, const QString& path);
 [[nodiscard]] bool isDriveRoot(const QString& path);
+[[nodiscard]] bool isValidWindowsFileName(const QString& name);
 [[nodiscard]] std::string stripTrailingSeparators(std::string path);
 
 }  // namespace uwf::app::paths

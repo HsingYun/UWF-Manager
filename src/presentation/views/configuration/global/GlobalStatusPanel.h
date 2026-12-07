@@ -9,29 +9,25 @@
 #include "presentation/viewmodels/configuration/GlobalConfigurationViewModel.h"
 #include "presentation/viewmodels/configuration/OverlayAdvancedViewModel.h"
 
-class QLabel;
 class QComboBox;
 class QDoubleSpinBox;
 class QGridLayout;
 class QHBoxLayout;
 class QVBoxLayout;
 class QSpacerItem;
-class QPushButton;
 
 namespace uwf::ui {
-class Notice;
+class IconActionButton;
 class IconView;
-
+class SegmentedBar;
 class SwitchButton;
-class OverlayUsageBar;
-class OverlaySettingsButton;
+class TextLabel;
 
 class GlobalStatusPanel : public QWidget {
   Q_OBJECT
  public:
-  GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigurationViewModel> model, QWidget* parent = nullptr);
-  GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigurationViewModel> model, std::shared_ptr<presentation::OverlayAdvancedViewModel> overlay,
-                    QWidget* parent = nullptr);
+  explicit GlobalStatusPanel(std::shared_ptr<presentation::GlobalConfigurationViewModel> model,
+                             std::shared_ptr<presentation::OverlayAdvancedViewModel> overlay = {}, QWidget* parent = nullptr);
   [[nodiscard]] presentation::GlobalConfigurationViewModel& viewModel() const { return *m_viewModel; }
 
   void setLayoutSize(const QSize& size);
@@ -49,7 +45,6 @@ class GlobalStatusPanel : public QWidget {
 
   void refreshTypeDependentUi();
 
-  void applyTheme();
   void renderUsage();
   QWidget* makeSection(const char* title, QGridLayout* rows, QWidget* hint = nullptr, QWidget* footer = nullptr);
   struct SectionLayout {
@@ -64,12 +59,12 @@ class GlobalStatusPanel : public QWidget {
   QSpacerItem* m_usageCaptionGap = nullptr;
   QSpacerItem* m_usageBarGap = nullptr;
   QSpacerItem* m_usageLegendGap = nullptr;
-  QLabel* m_title = nullptr;
+  TextLabel* m_title = nullptr;
 
   // The editable group excludes diagnostic headings and warnings.
   QWidget* m_controls = nullptr;
 
-  QLabel* m_filterCur = nullptr;
+  TextLabel* m_filterCur = nullptr;
   IconView* m_filterCurrentIcon = nullptr;
   SwitchButton* m_filterNext = nullptr;
 
@@ -77,20 +72,20 @@ class GlobalStatusPanel : public QWidget {
   QDoubleSpinBox* m_maxNext = nullptr;
   QDoubleSpinBox* m_warnNext = nullptr;
   QDoubleSpinBox* m_critNext = nullptr;
-  QLabel* m_maxLabel = nullptr;
-  QLabel* m_usedLabel = nullptr;
-  QLabel* m_usagePercent = nullptr;
-  QLabel* m_filterNextText = nullptr;
+  TextLabel* m_maxLabel = nullptr;
+  TextLabel* m_usedLabel = nullptr;
+  TextLabel* m_usagePercent = nullptr;
+  TextLabel* m_filterNextText = nullptr;
+  TextLabel* m_overlayRomHint = nullptr;
   // Advanced settings remain accessible when the ordinary form is read-only.
-  OverlaySettingsButton* m_advancedSettings = nullptr;
+  IconActionButton* m_advancedSettings = nullptr;
 
-  QLabel* m_overlayLegend = nullptr;
-  QLabel* m_criticalLegend = nullptr;
-  OverlayUsageBar* m_usageBar = nullptr;
+  TextLabel* m_overlayLegend = nullptr;
+  TextLabel* m_criticalLegend = nullptr;
+  SegmentedBar* m_usageBar = nullptr;
 
   std::shared_ptr<presentation::GlobalConfigurationViewModel> m_viewModel;
   std::shared_ptr<presentation::OverlayAdvancedViewModel> m_overlayPolicy;
-  uint32_t m_totalRamMb = 0;
   QString m_usageWarning;
 };
 

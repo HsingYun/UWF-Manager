@@ -12,9 +12,10 @@
 #include <vector>
 
 #include "application/configuration/contracts/ConfiguredExclusionIdentity.h"
-#include "application/overlay/files/OverlayFileCatalog.h"
 #include "application/paths/ExclusionCoverage.h"
+#include "application/overlay/files/OverlayFileCatalog.h"
 #include "application/paths/PathPolicy.h"
+#include "application/paths/contracts/WindowsPathOperations.h"
 #include "application/staging/editing/FileStagingConflictPolicy.h"
 
 namespace {
@@ -32,6 +33,7 @@ class PathPolicyTests final : public QObject {
   void fileSystemNavigationPreservesNamespace_data();
   void fileSystemNavigationPreservesNamespace();
   void ordinaryFileSystemNavigationKeepsQtAddressSpelling();
+  void windowsAddressPrimitivesKeepQtAndFilesystemSemantics();
   void volumeAliasesShareCoverageAndConflicts();
   void pathMatchingHonorsSegmentBoundaries();
   void pathMatchingPropertiesPreserveSegmentSemantics();
@@ -51,6 +53,7 @@ class PathPolicyTests final : public QObject {
   void registryCoverageAggregatesIndependentEvidenceBeforeReadingContext();
   void fileCoveragePreservesStoredSeparatorsAndComponents_data();
   void fileCoveragePreservesStoredSeparatorsAndComponents();
+  void fileExclusionCoverageMatchesVolumeRelativePatternWithEmptyVolumes();
 };
 
 void PathPolicyTests::localFileSyntaxDoesNotRequireAPhysicalVolumeMapping() {
@@ -118,6 +121,29 @@ void PathPolicyTests::ordinaryFileSystemNavigationKeepsQtAddressSpelling() {
   QCOMPARE(parentDirectory(QStringLiteral("C:/")), QStringLiteral("C:/"));
   QCOMPARE(fileName(QStringLiteral("C:/Data/leaf ")), QStringLiteral("leaf "));
   QCOMPARE(joinFilePath(QStringLiteral("C:/Data"), QStringLiteral("Folder/leaf ")), QStringLiteral("C:/Data/Folder/leaf "));
+  // Root-relative Windows paths anchor to the browsing directory's drive or UNC share root.
+  QCOMPARE(absoluteFilePath(QStringLiteral("\\Logs"), QStringLiteral("D:\\Work")), QStringLiteral("D:/Logs"));
+  QCOMPARE(absoluteFilePath(QStringLiteral("/Logs/../Sub"), QStringLiteral("D:/Work")), QStringLiteral("D:/Sub"));
+  QCOMPARE(absoluteFilePath(QStringLiteral("\\Logs"), QStringLiteral("\\\\server\\share\\Work")), QStringLiteral("//server/share/Logs"));
+  QCOMPARE(joinFilePath(QStringLiteral("D:/Work"), QStringLiteral("\\Logs")), QStringLiteral("D:/Logs"));
+}
+void PathPolicyTests::windowsAddressPrimitivesKeepQtAndFilesystemSemantics() {
+  using namespace uwf::app::paths::platform;
+  QVERIFY(absolute(QStringLiteral("/foo")));
+  QVERIFY(!fullyQualified(QStringLiteral("/foo")));
+  QVERIFY(!fullyQualified(QStringLiteral(R"(\\)")));
+  QVERIFY(fullyQualified(QStringLiteral(R"(\\server\share)")));
+  QVERIFY(absolute(QStringLiteral("C:foo")));
+  QVERIFY(!fullyQualified(QStringLiteral("C:foo")));
+  QCOMPARE(fileName(QStringLiteral("C:foo")), QStringLiteral("foo"));
+  QCOMPARE(uwf::app::paths::platform::parent(QStringLiteral(R"(C:\a\b\)")), QStringLiteral("C:/a/b"));
+  QCOMPARE(uwf::app::paths::platform::parent(QStringLiteral("//server/share")), QStringLiteral("//server/share"));
+  QCOMPARE(uwf::app::paths::platform::parent(QStringLiteral("//server/share/../foo")), QStringLiteral("//server/share"));
+  const auto base = QStringLiteral("C:/d");
+  QCOMPARE(join(base, QStringLiteral("/s")), QStringLiteral("C:/s"));
+  QCOMPARE(join(QStringLiteral("//server/share/d"), QStringLiteral("/s")), QStringLiteral("//server/share/s"));
+  QCOMPARE(resolve(base, QStringLiteral(R"(C:foo)")), QStringLiteral("C:foo"));
+  QCOMPARE(resolve(base, QStringLiteral(R"(a\..\b)")), QStringLiteral(R"(C:/d/a\..\b)"));
 }
 
 void PathPolicyTests::volumeAddressesRetainLiteralSuffixes() {
@@ -156,6 +182,9 @@ void PathPolicyTests::volumeAliasesShareCoverageAndConflicts() {
   const auto target = QStringLiteral("C:\\Data\\leaf.bin");
   const auto full = guid(QStringLiteral("\\Data\\leaf.bin"));
   for (const auto& pattern : {QStringLiteral("C:\\Data"), guid(QStringLiteral("\\Data"))}) {
+    QVERIFY(fileExclusionIntersectsDirectory(pattern, QStringLiteral("C:\\"), mounts));
+    QVERIFY(fileExclusionIntersectsDirectory(pattern, guid(QStringLiteral("\\")), mounts));
+    QVERIFY(!fileExclusionIntersectsDirectory(pattern, QStringLiteral("D:\\"), mounts));
     for (const auto& actual : {target, full}) {
       const auto coverage = fileExclusionCoverage(QStringList{pattern}, actual, mounts);
       QVERIFY(coverage.writesBypass());
@@ -176,11 +205,14 @@ void PathPolicyTests::volumeAliasesShareCoverageAndConflicts() {
   // address-looking prefix (native QueryMultiSzValue / PopulatePrefixTable).
   const auto raw = guid(QStringLiteral("\\Data"));
   const auto wrappedRaw = paths::volumeFilePath({id, raw});
+  const auto wrappedDriveRaw = paths::volumeFilePath({id, QStringLiteral("D:\\Data")});
   QVERIFY(!fileExclusionCoverage(QStringList{wrappedRaw}, target, mounts).preventsCommit());
+  QVERIFY(!fileExclusionCoverage(QStringList{wrappedDriveRaw}, target, mounts).preventsCommit());
   const FileStagingEntry entry{FileStagingKind::File, full, FileCommitTarget{id, QStringLiteral("\\Data\\leaf.bin")}};
   QVERIFY(firstFileStagingExclusionConflict({entry}, {QStringLiteral("C:\\Data")}, mounts));
   QVERIFY(firstFileStagingExclusionConflict({entry}, {guid(QStringLiteral("\\Data"))}, mounts));
   QVERIFY(!firstFileStagingExclusionConflict({entry}, {wrappedRaw}, mounts));
+  QVERIFY(!firstFileStagingExclusionConflict({entry}, {wrappedDriveRaw}, mounts));
   QVERIFY(!firstFileStagingExclusionConflict({entry}, {QStringLiteral("D:\\Data")}, mounts));
 }
 
@@ -456,6 +488,8 @@ void PathPolicyTests::pathMatchingHonorsSegmentBoundaries() {
   QVERIFY(uwf::app::paths::contains(QStringLiteral(R"(c:/data)"), QStringLiteral(R"(C:/Data/Child/file.bin)")));
   QVERIFY(!uwf::app::paths::contains(QStringLiteral(R"(C:\Data)"), QStringLiteral(R"(C:\Database\file.bin)")));
   QVERIFY(!uwf::app::paths::contains(QStringLiteral(R"(C:\Data)"), QStringLiteral(R"(C:\Data2)")));
+  QVERIFY(!uwf::app::paths::contains(QStringLiteral(R"(HKLM\Software\A)"), QStringLiteral(R"(HKLM\Software\A/B)")));
+  QVERIFY(uwf::app::paths::contains(QStringLiteral(R"(HKLM\Software\A/B)"), QStringLiteral(R"(HKLM\Software\A/B\Child)")));
   QVERIFY(!uwf::app::paths::contains(QString{}, QStringLiteral(R"(C:\Data)")));
 
   const std::vector<std::string> exclusions = {R"(C:\Program Data\)", R"(D:\Cache)"};
@@ -562,7 +596,7 @@ void PathPolicyTests::objectAndConfigurationIdentityRemainDistinct() {
 
   const auto parent = QStringLiteral("C:\\Data\\") + left;
   const auto alternate = QStringLiteral("C:\\Data\\") + right;
-  QCOMPARE(paths::identity(parent) == paths::identity(alternate), sameObject);
+  QCOMPARE(equalObjectNames(parent, alternate), sameObject);
   QCOMPARE(paths::contains(parent, alternate + QStringLiteral("\\child")), sameObject);
   QVERIFY(!paths::contains(parent, alternate + QStringLiteral("-sibling\\child")));
   QCOMPARE(fileExclusionCoverage(QStringList{parent}, alternate + QStringLiteral("\\child")).writesBypass(), sameObject);
@@ -571,8 +605,54 @@ void PathPolicyTests::objectAndConfigurationIdentityRemainDistinct() {
   QCOMPARE(change.added().size(), sameObject ? 0 : 1);
   QCOMPARE(change.removed().size(), sameObject ? 0 : 1);
   const auto catalog = buildOverlayFileCatalog(QStringLiteral("C:"), {{parent, {}, false, false, 1}, {alternate, {}, false, false, 2}});
-  QCOMPARE(catalog.size(), sameObject ? 1 : 2);
-  QCOMPARE(overlayFileCatalogSize(catalog), qulonglong{3});
+  QCOMPARE(catalog.entries.size(), sameObject ? 1 : 2);
+  QCOMPARE(catalog.totalBytes, qulonglong{3});
+}
+
+void PathPolicyTests::fileExclusionCoverageMatchesVolumeRelativePatternWithEmptyVolumes() {
+  // When volumes identity map is empty, a volume-relative exclusion pattern
+  // (`\Data\foo`) matches a drive-qualified target (`C:\Data\foo\bar.txt`),
+  // whereas an unaddressed relative target must never strip a drive prefix
+  // from a stored pattern (nor may raw provider matching strip literal prefixes).
+  const auto relativePattern = uwf::app::fileExclusionCoverage(QStringList{QStringLiteral("\\Data\\foo")}, QStringLiteral("C:\\Data\\foo\\bar.txt"), {});
+  QVERIFY(relativePattern.writesBypass());
+  QVERIFY(relativePattern.commitSkipped());
+  const auto drivePattern = uwf::app::fileExclusionCoverage(QStringList{QStringLiteral("C:\\Data\\foo")}, QStringLiteral("\\Data\\foo\\bar.txt"), {});
+  QVERIFY(!drivePattern.writesBypass());
+  QVERIFY(!drivePattern.commitSkipped());
+  const auto otherDrivePattern = uwf::app::fileExclusionCoverage(QStringList{QStringLiteral("D:\\Data")}, QStringLiteral("\\Data\\file.txt"), {});
+  QVERIFY(!otherDrivePattern.preventsCommit());
+  QVERIFY(uwf::app::fileCommitSkipExclusion(QStringList{QStringLiteral("D:\\Data")}, QStringLiteral("\\Data\\file.txt"), {}).isEmpty());
+  const auto mismatch = uwf::app::fileExclusionCoverage(QStringList{QStringLiteral("\\Data\\foo")}, QStringLiteral("C:\\Other\\bar.txt"), {});
+  QVERIFY(!mismatch.writesBypass());
+  QVERIFY(!mismatch.commitSkipped());
+
+  const QStringList rawLiteralPrefixes{
+      QStringLiteral("D:\\Data"),
+      QStringLiteral("C:\\Data"),
+      QStringLiteral("\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\Data"),
+      QStringLiteral("/Data"),
+  };
+  const std::vector<std::string> rawLiteralUtf8{
+      "D:\\Data",
+      "C:\\Data",
+      "\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\Data",
+      "/Data",
+  };
+  QVERIFY(!uwf::app::rawFileExclusionCoverage(rawLiteralPrefixes, QStringLiteral("\\Data\\file.txt")).preventsCommit());
+  QVERIFY(!uwf::app::rawFileExclusionCoverage(rawLiteralUtf8, QStringLiteral("\\Data\\file.txt")).preventsCommit());
+  QVERIFY(uwf::app::rawFileCommitSkipExclusion(rawLiteralPrefixes, QStringLiteral("\\Data\\file.txt")).isEmpty());
+  QVERIFY(uwf::app::rawFileCommitSkipExclusion(rawLiteralUtf8, QStringLiteral("\\Data\\file.txt")).isEmpty());
+
+  const auto rawMatched = uwf::app::rawFileExclusionCoverage(QStringList{QStringLiteral("D:\\Data"), QStringLiteral("\\Data")}, QStringLiteral("\\Data\\file.txt"));
+  QVERIFY(rawMatched.writesBypass());
+  QVERIFY(rawMatched.commitSkipped());
+  QCOMPARE(rawMatched.directWriteExclusion, QStringLiteral("\\Data"));
+  QCOMPARE(uwf::app::rawFileCommitSkipExclusion(std::vector<std::string>{"D:\\Data", "\\Data"}, QStringLiteral("/Data/file.txt")), QStringLiteral("\\Data"));
+  const auto rawTrailing = uwf::app::rawFileExclusionCoverage(QStringList{QStringLiteral("\\Data\\")}, QStringLiteral("\\Data\\file.txt"));
+  QVERIFY(!rawTrailing.writesBypass());
+  QVERIFY(rawTrailing.commitSkipped());
+  QCOMPARE(rawTrailing.commitSkipExclusion, QStringLiteral("\\Data\\"));
 }
 
 }  // namespace

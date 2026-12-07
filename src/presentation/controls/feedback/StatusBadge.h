@@ -8,8 +8,10 @@
 
 namespace uwf::ui {
 class StatusBadge final : public TextLabel {
+  Q_OBJECT
  public:
   explicit StatusBadge(QWidget* parent = nullptr);
+  [[nodiscard]] static QSize measureSize(const QString& text, const QFont& font, const QIcon& icon = {});
   void setTone(design::Color foreground, design::Color background);
   void setIcon(const QIcon& icon);
   [[nodiscard]] QSize sizeHint() const override;

@@ -4,12 +4,12 @@
 
 #include <QObject>
 #include <QTimer>
-#include <cstddef>
 #include <memory>
+#include <optional>
+#include <string>
 
-#include "application/overlay/contracts/OverlayUsageReader.h"
+#include "application/overlay/contracts/OverlayUsage.h"
 #include "presentation/viewmodels/common/AsyncTask.h"
-#include "presentation/viewmodels/common/ObservationPause.h"
 #include "presentation/viewmodels/common/PresentationTiming.h"
 
 namespace uwf::presentation {
@@ -18,29 +18,26 @@ class OverlayViewModel final : public QObject {
   Q_OBJECT
  public:
   explicit OverlayViewModel(std::shared_ptr<app::OverlayUsageReader> reader, std::chrono::milliseconds refreshInterval = timing::kOverlayUsageRefreshInterval);
-  void applySnapshot(const core::UwfSnapshot& snapshot, bool usageSampled = true);
+  void applySnapshot(const core::UwfSnapshot& snapshot, bool usageSampled = true, const std::optional<std::string>& usageError = std::nullopt);
   void refreshUsage();
+  // Triggers an immediate usage read, or schedules one follow-up read when a
+  // read is already in flight so post-write changes are reflected immediately.
+  void requestFreshUsage();
   [[nodiscard]] bool refreshing() const { return m_read.isRunning(); }
   [[nodiscard]] const app::OverlayUsageState& usage() const { return m_usage; }
-  // Pauses automatic and manual reads. An existing worker receives a stop
-  // request and cannot publish its result; it is never joined or forcibly
-  // interrupted. The final lease restarts automatic polling if a snapshot exists.
-  [[nodiscard]] ObservationPause pauseObservation();
-  [[nodiscard]] bool observationPaused() const { return m_observationPauses != 0; }
  signals:
   void usageChanged(const uwf::app::OverlayUsageState& state);
   void availabilityChanged();
 
  private:
   void publishUsageState(const app::OverlayUsageState& state, bool usageSampled = true);
-  void resumeObservation();
   std::shared_ptr<app::OverlayUsageReader> m_reader;
   AsyncTask m_read;
   app::OverlayUsageState m_usage{app::OverlayUsageUnavailable{}};
   QTimer m_usageTimer;
-  std::size_t m_observationPauses = 0;
   bool m_hasCommittedSnapshot = false;
   bool m_usageRefreshFailed = false;
+  bool m_refreshQueued = false;
   core::OverlayConfig m_currentConfig;
 };
 }  // namespace uwf::presentation

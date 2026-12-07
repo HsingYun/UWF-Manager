@@ -8,16 +8,18 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <stop_token>
 
 #include "application/staging/contracts/FileStagingTypes.h"
 
 namespace uwf::windows {
-using PreshutdownCommit = std::function<app::FileStagingCommitResult()>;
+using PreshutdownCommit = std::function<app::FileStagingCommitResult(std::stop_token)>;
 class PreshutdownCommitGate;
 
 enum class ServiceShutdownEvent { Stop, AgentFailure, Preshutdown };
 
-// Preserve stop/failure precedence when multiple native events are pending.
+// Preserve stop > preshutdown > agent-failure precedence when multiple native events are pending.
+// Passing agentFailure == nullptr waits solely on stop and preshutdown (degraded mode).
 ServiceShutdownEvent waitForServiceShutdown(HANDLE stop, HANDLE agentFailure, HANDLE preshutdown);
 
 // The native adapter owns handles and joins its agent threads in stopAgent.

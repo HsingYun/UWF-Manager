@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Режим симуляції · Зміни UWF зберігаються лише в пам’яті</translation></message>
     <message><source>Access denied</source><translation>Доступ заборонено</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Текст і сценарії (*.txt *.bat *.ps1 *.cmd);;Текстові файли (*.txt);;Усі файли (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>Не вдалося завершити операцію</translation></message>
     <message><source>Select files</source><translation>Вибрати файли</translation></message>
     <message><source>Open configuration file</source><translation>Відкрити файл конфігурації</translation></message>
     <message><source>Committed to disk</source><translation>Збережено на диску</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>Експорт завершено</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>Помилка: Відкриття файлу (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>Помилка: Запис файлу (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>Збережено записів: %1. Шлях:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>Не можна виключити том повністю (%1).</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>Файли підкачки, swap і гібернації не можна додавати як виключення.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>Не можна виключити каталог повністю: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>Один із компонентів ключа реєстру задовгий.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>Шлях реєстру перевищує граничну глибину вкладення UWF.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>Додати файл або папку до списку виключень.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>Вибрати файл для додавання · Виключення файлів.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>Вибрати папку для додавання · Виключення файлів. Включно з усіма вкладеними папками.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>Введіть шлях ключа реєстру для виключення.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>Введіть шлях ключа реєстру для виключення. / Збереження між сеансами.</translation></message>
     <message><source>Registry key…</source><translation>Реєстр · Ключ…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>Зафіксувати зміни папки з накладання на диску…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>Зафіксувати зміни файлу з накладання на диску…</translation></message>
     <message><source>Copied to clipboard</source><translation>Скопійовано до буфера обміну</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>Вибрати файл для додавання · Виключення файлів. Можна вибрати кілька файлів.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>Вибрати папку для додавання · Виключення файлів</translation></message>
     <message><source>Add registry exclusion</source><translation>Додавання виключення реєстру</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>Шлях %1 не на томі %2; його не можна додати до виключень цього тому.</translation></message>
     <message><source>Path is not on this volume</source><translation>Шлях не на цьому томі</translation></message>
@@ -257,7 +249,6 @@ Next session: %2</source><translation>Поточний сеанс: %1
     <message><source>✓ Filter: %1</source><translation>✓ Фільтр: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ Задання порогу попередження: %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ Задання критичного порогу: %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ Тип / максимальну місткість не застосовано: UWF увімкнено. Спочатку вимкніть UWF і перезапустіть пристрій.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ Задання типу накладання: %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ Максимальну місткість накладання встановлено на %1 МБ</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ Том %1 · Захист UWF: %2</translation></message>
@@ -320,9 +311,18 @@ Exclusion: %1</source><translation>Ключ у виключеннях реєст
     <message><source>No current-session registry filter record found.</source><translation>Немає запису фільтра реєстру для поточного сеансу.</translation></message>
 
     <message><source>Export commands to file</source><translation>Експортувати команди у файл</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>Експорт у файл… · Команда: %1
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>Експортовано %n команду до:
+%1</numerusform>
+            <numerusform>Експортовано %n команди до:
+%1</numerusform>
+            <numerusform>Експортовано %n команд до:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>Імпорт</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>Імпортувати команди uwfmgr до чернетки. Зміни записуються лише після підтвердження в розділі «Перевірка й застосування».</translation></message>
     <message><source>Load from file…</source><translation>Завантажити з файлу…</translation></message>
@@ -375,6 +375,7 @@ Exclusion: %1</source><translation>Ключ у виключеннях реєст
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>Текстові файли (*.txt *.cmd);;Усі файли (*)</translation></message>
     <message><source>Status</source><translation>Стан</translation></message>
     <message><source>Import failed</source><translation>Помилка імпорту</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>Конфігурація змінилася. Перевірте поточні значення та спробуйте ще раз.</translation></message>
     <message><source>Command import is not ready.</source><translation>Імпорт команд не готовий.</translation></message>
     <message><source>Nothing to import</source><translation>Немає команд для імпорту</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>У введених даних не знайдено команд uwfmgr.</translation></message>
@@ -387,19 +388,24 @@ Exclusion: %1</source><translation>Ключ у виключеннях реєст
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>Файл %1 більший за 5 MB і не розібраний. Спочатку вручну відфільтруйте вміст.</translation></message>
     <message><source>Cannot read file</source><translation>Не вдалося прочитати файл</translation></message>
     <message><source>Could not open file %1: %2</source><translation>Помилка: Відкриття файлу (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>Файл %1 не є коректним текстом UTF-8 і не може бути імпортований.</translation></message>
     <message><source>Discard pending changes?</source><translation>Відкинути зміни в очікуванні?</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>Не застосовано змін: %1.
+Discard them and continue?</source><translation><numerusform>Не застосовано %n зміну.
 
-Відкинути їх і продовжити?</translation></message>
+Відкинути її та продовжити?</numerusform><numerusform>Не застосовано %n зміни.
+
+Відкинути їх і продовжити?</numerusform><numerusform>Не застосовано %n змін.
+
+Відкинути їх і продовжити?</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>Неповна команда uwfmgr</translation></message>
     <message><source>Missing size argument (MB)</source><translation>Відсутній аргумент: Розмір (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>Розмір має бути невід’ємним цілим числом (МБ)</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>Введіть ціле число від 0 до %1 МБ. Максимальний розмір накладання має становити щонайменше 1 МБ.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>Відсутній аргумент: Накладання · Тип (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>Неприпустиме значення: Накладання · Тип: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>Відсутній аргумент: Том (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>Том має бути буквою диска, наприклад C:</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>Укажіть літеру диска (%1), шлях тому з ідентифікатором GUID (%2) або шлях до пристрою (%3).</translation></message>
     <message><source>Missing path argument</source><translation>Відсутній аргумент: Шлях</translation></message>
     <message><source>Missing registry key argument</source><translation>Відсутній аргумент: Реєстр · Ключ</translation></message>
     <message><source>Unclosed double quote in command</source><translation>Незакрита подвійна лапка в команді</translation></message>
@@ -419,7 +425,6 @@ Discard them and continue?</source><translation>Не застосовано зм
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>Том %1: UWF Не підтримується</translation></message>
     <message><source>file exclusion</source><translation>Виключення файлів</translation></message>
     <message><source>registry exclusion</source><translation>Виключення реєстру</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>Вкладка реєстру відсутня; виключення реєстру недоступні</translation></message>
     <message><source>Unsupported command</source><translation>Команда: Не підтримується</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>Показати або приховати віджет накладання.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: Увімкнено</translation></message>
@@ -517,17 +522,24 @@ Discard them and continue?</source><translation>Не застосовано зм
     <message><source>Clear…</source><translation>Очистити…</translation></message>
     <message><source>Committing</source><translation>Фіксація</translation></message>
     <message><source> · %1 selected</source><translation> · Вибрано: %1</translation></message>
-    <message><source>%1 changes</source><translation>Змін: %1</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n зміна</numerusform><numerusform>%n зміни</numerusform><numerusform>%n змін</numerusform></translation></message>
     <message><source>%1 commands</source><translation>Команд: %1</translation></message>
-    <message><source>%1 items</source><translation>Елементів: %1</translation></message>
-    <message><source>%1 items · %2</source><translation>Елементів: %1 · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>Змін, що очікують: %1</translation></message>
-    <message><source>%1 records</source><translation>Записів: %1</translation></message>
-    <message><source>%1 records · %2 total</source><translation>Записів: %1 · усього %2</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n елемент</numerusform><numerusform>%n елементи</numerusform><numerusform>%n елементів</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n елемент · %1</numerusform><numerusform>%n елементи · %1</numerusform><numerusform>%n елементів · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n зміна, що очікує</numerusform><numerusform>%n зміни, що очікують</numerusform><numerusform>%n змін, що очікують</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n запис</numerusform><numerusform>%n записи</numerusform><numerusform>%n записів</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n запис · усього %1</numerusform><numerusform>%n записи · усього %1</numerusform><numerusform>%n записів · усього %1</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>Вибрано: %1</translation></message>
-    <message><source>/ %1 files</source><translation>/ файлів: %1</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln файл</numerusform>
+            <numerusform>/ %Ln файли</numerusform>
+            <numerusform>/ %Ln файлів</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32-розрядна</translation></message>
     <message><source>64-bit</source><translation>64-розрядна</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;Поширюється на умовах &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Повні умови містяться у файлі LICENSE, що входить до складу застосунку.&lt;/p&gt;&lt;p&gt;Ви можете поширювати та змінювати програму на умовах GPL v3. Програма надається як є, без жодних гарантій.&lt;/p&gt;</translation></message>
@@ -672,7 +684,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Line</source><translation>Рядок</translation></message>
     <message><source>Local disk (%1)</source><translation>Локальний диск (%1)</translation></message>
     <message><source>Log level</source><translation>Рівень журналу</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>Не вдалося прочитати журнал. Повторіть спробу або перевірте доступ до файлу журналу.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>Не вдалося прочитати журнал. Спробуйте прочитати ще раз або перегляньте відомості про помилку нижче.</translation></message>
     <message><source>Maximize</source><translation>Розгорнути вікно</translation></message>
     <message><source>Message details</source><translation>Подробиці повідомлення</translation></message>
     <message><source>Minimize</source><translation>Згорнути вікно</translation></message>
@@ -841,7 +853,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Try another search term.</source><translation>Спробуйте інший пошуковий запит.</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>Перш ніж змінювати тип або максимальну місткість накладання, вимкніть UWF і перезапустіть пристрій.</translation></message>
     <message><source>UI agent</source><translation>Агент інтерфейсу</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · рядків: %1</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n рядок</numerusform><numerusform>UTF-8 · %n рядки</numerusform><numerusform>UTF-8 · %n рядків</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>Не вдалося прочитати конфігурацію UWF. Переконайтеся, що Unified Write Filter встановлено у Windows, і прочитайте знову.</translation></message>
     <message><source>UWF feature</source><translation>Компонент UWF</translation></message>
     <message><source>UWF filter</source><translation>Фільтр UWF</translation></message>
@@ -897,10 +909,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Command processing result</source><translation>Результат обробки команди</translation></message>
     <message><source>Copy command</source><translation>Копіювати команду</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · Не вдалося прочитати гілок: %1</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>Не вдалося прочитати гілок: %1. Продовжте зі знайденим вмістом або повторіть лише невдалі операції читання.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>Файлів: %1 · тек: %2</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>Значень: %1 · ключів: %2</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · Не вдалося прочитати %n гілку</numerusform><numerusform> · Не вдалося прочитати %n гілки</numerusform><numerusform> · Не вдалося прочитати %n гілок</numerusform></translation></message>
     <message><source>Attempts</source><translation>Спроби</translation></message>
     <message><source>Cancel remaining tasks</source><translation>Скасувати решту завдань</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>Зафіксувати лише успішно переглянутий вміст. Непрочитані гілки залишаться без змін.</translation></message>
@@ -949,8 +958,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>No operations succeeded</source><translation>Жодна операція не була успішною</translation></message>
     <message><source>No targets to process</source><translation>Немає об’єктів для обробки</translation></message>
     <message><source>Commit interrupted</source><translation>Фіксацію перервано</translation></message>
-    <message><source>%1 items were not processed.</source><translation>Не оброблено елементів: %1.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>Не вдалося виконати операцій із реєстром: %1.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>Не оброблено %n елемент.</numerusform><numerusform>Не оброблено %n елементи.</numerusform><numerusform>Не оброблено %n елементів.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>Папка не існує.</translation></message>
     <message><source>Access denied.</source><translation>Доступ заборонено.</translation></message>
     <message><source>An item with this name already exists.</source><translation>Елемент із таким ім’ям уже існує.</translation></message>
@@ -1105,6 +1113,10 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>Набуде чинності під час наступного запуску після застосування.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>Використовувати збережений режим</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1340,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>Шлях виключення містить символи, які не підтримує UWF.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>Шлях виключення перевищує граничну довжину UWF.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>Коли HORM активний, фіксація змін файлів і реєстру недоступна.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>Коли HORM активний, запис до реєстру недоступний.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>У режимі носія лише для читання записи до реєстру неможливо зберегти постійно.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>У режимі носія лише для читання фіксація змін файлів і реєстру недоступна.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>Перехоплює запис на фізичний носій, зокрема метадані. Виключення не обходять захист. Фіксація окремих змін файлів і реєстру недоступна; Full Commit — окрема глобальна операція.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>Коли HORM активний, змінювати налаштування UWF неможливо.</translation></message>
@@ -1424,7 +1434,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>Успішно збережені зміни вже неможливо скасувати перезапуском.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>Успішно збережені зміни залишаться</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>Стан HORM невідомий. Зчитайте стан знову, перш ніж продовжити.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>Стан HORM невідомий. Оновіть його, перш ніж продовжити.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>Стан фіксації або HORM невідомий. Оновіть його, перш ніж продовжити.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>Не вдалося зчитати поточний стан UWF. Оновіть його, перш ніж продовжити.</translation></message>
@@ -1535,7 +1544,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>Для налаштування місця зберігання та повної фіксації томів потрібні різні поточні режими UWF.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>Виберіть том для зберігання перед застосуванням змін.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>Налаштування місця зберігання на диску конфліктує із запитаним накладанням у RAM.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>Застосуйте зміну фільтра й перезавантажте комп’ютер перед запитом повної фіксації томів.</translation></message>
     <message><source>Canceled</source><translation>Скасовано</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>Перевірений том для зберігання більше недоступний. Поверніться до редагування та виберіть інший том.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>Цей том неможливо зареєструвати в UWF, оскільки його шина зберігання не підтримується.</translation></message>
@@ -1546,7 +1554,9 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>Призупинені елементи: %1 · Призупинені файли: %2</translation></message>
     <message><source>Read-only ROM</source><translation>ROM лише для читання</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 змін · %2 команд</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n команда</numerusform><numerusform>%n команди</numerusform><numerusform>%n команд</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>Не вдалося визначити файлову систему. Виключення файлів і пофайлове закріплення тимчасово недоступні.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>Зміни в реєстрі можна й надалі фіксувати. Пофайлова фіксація недоступна, оскільки не вдалося визначити файлову систему.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>Файлова система %1: виключення файлів і пофайлове закріплення не підтримуються.</translation></message>
     <message><source>Applying changes</source><translation>Застосування змін</translation></message>
     <message><source>Automatic commits paused</source><translation>Автоматичне закріплення призупинено</translation></message>
@@ -1564,8 +1574,228 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>Зміна порогів потребує закріплення реєстру, недоступного в режимі ROM лише для читання.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Очікування завершення операції Windows. Це може тривати певний час.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM вимкнено. Автоматичне закріплення підготовлених файлів призупинено до перезавантаження. Ручні операції залежать від поточних можливостей UWF.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>Цей знімок конфігурації містить параметри, для яких потрібно вимкнути UWF у поточному сеансі. Вимкніть UWF і перезавантажте комп’ютер перед його виконанням.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>Дії поточного сеансу (HORM, FullCommit і скидання постійного накладання; експортуйте їх із розділу «Зміни, що очікують»)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>Масове зняття захисту потребує підтвердження повного переліку томів наступного сеансу.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>На цьому вузлі неможливо перевірити режим носія лише для читання, тому звичайні налаштування UWF можуть не зберігатися постійно на захищеному системному томі. Вимкніть UWF і перезавантажте систему перед їх зміною.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>Перелік томів наступного сеансу неповний; автономні або неперелічені томи можуть бути відсутні.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>Не вдалося підтвердити конфігурацію тому для наступного сеансу. Оновіть стан перед видаленням виключень.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>Не вдалося підтвердити поточний стан захисту тому. Оновіть стан перед переглядом накладання.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>Не вдалося підтвердити поточний стан захисту тому. Оновіть стан перед фіксацією змін.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>Неможливо підтвердити постійне збереження записів для виключень, доки поточні прапорці накладання не підтримуються.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>Система прийняла запит на видалення, але не вдалося перевірити стан об'єкта: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>Надіслано запит на видалення служби розширеного режиму, але не вдалося перевірити її кінцевий стан.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>Надіслано запит на видалення служби розширеного режиму, але залишки служби або конфігурації все ще присутні.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>Останнє зафіксоване використання</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>Помилка оновлення даних про використання</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>Не вдалося підтвердити зі службою розширеного режиму пропуск автоматичної фіксації файлів. Пряму дію живлення скасовано.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>Кілька записів у цьому каталозі відрізняються лише регістром символів (%1 і %2) і не можуть бути однозначно зафіксовані UWF.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · Збережено %n батьківську теку або ключ</numerusform>
+            <numerusform> · Збережено %n батьківські теки або ключі</numerusform>
+            <numerusform> · Збережено %n батьківських тек або ключів</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>Не вдалося прочитати %n гілку. Продовжте зі знайденим вмістом або повторіть лише невдалі операції читання.</numerusform>
+            <numerusform>Не вдалося прочитати %n гілки. Продовжте зі знайденим вмістом або повторіть лише невдалі операції читання.</numerusform>
+            <numerusform>Не вдалося прочитати %n гілок. Продовжте зі знайденим вмістом або повторіть лише невдалі операції читання.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n файл</numerusform>
+            <numerusform>%n файли</numerusform>
+            <numerusform>%n файлів</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n тека</numerusform>
+            <numerusform>%n теки</numerusform>
+            <numerusform>%n тек</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n елемент уже є в списку виключень.</numerusform>
+            <numerusform>%n елементи вже є в списку виключень.</numerusform>
+            <numerusform>%n елементів уже є в списку виключень.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n ключ</numerusform>
+            <numerusform>%n ключі</numerusform>
+            <numerusform>%n ключів</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>Не вдалося виконати %n операцію з реєстром.</numerusform>
+            <numerusform>Не вдалося виконати %n операції з реєстром.</numerusform>
+            <numerusform>Не вдалося виконати %n операцій із реєстром.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n значення</numerusform>
+            <numerusform>%n значення</numerusform>
+            <numerusform>%n значень</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>Збережено %n запис до:
+%1</numerusform>
+            <numerusform>Збережено %n записи до:
+%1</numerusform>
+            <numerusform>Збережено %n записів до:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>Кореневий каталог тому не можна видалити.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>Уже в списку виключень: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>Видалити й зафіксувати лише доступні для обробки об’єкти. Пропущені елементи та їхні батьківські теки або ключі буде збережено.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>Видалити й зафіксувати зміни реєстру в активному кущі. Цю дію неможливо скасувати.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Розташування сховища накладання Disk</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Досягнуто критичного порога накладання. Перезапуск зберігає дані постійного накладання; очистіть постійне накладання або змініть його налаштування.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Досягнуто порога попередження накладання. Перезапуск зберігає дані постійного накладання; очистіть постійне накладання або змініть його налаштування.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>Ключ реєстру не знайдено: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>Виберіть підтеку замість кореневого каталогу тому.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>Деякі зміни, можливо, вже записано. Стан системи оновлюється автоматично; знову відкрийте «Перевірка й застосування», щоб повторити решту змін.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>Деякі батьківські теки або ключі буде збережено</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>Раніше вибраний ключ реєстру більше недоступний.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>Раніше вибране значення реєстру більше недоступне.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>Цей ключ реєстру не можна вибрати в цьому режимі: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1 (уже налаштовано)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>Налаштований поріг попередження або критичний поріг дорівнює чи перевищує максимальну місткість накладення й може не спрацювати до його заповнення.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>Корінь тому відображається лише для діагностики і не може бути зафіксований.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>Скасувати очищення постійних даних під час наступного запуску</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>Скасовує запланований запит очищення. Оскільки UWF вимкнено для наступного запуску, постійне накладення не буде завантажено.</translation></message>
+    <message><source>Critical Off</source><translation>Критичний поріг Вимк.</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>Вимикає UWF під час наступного запуску й негайно знімає поточні обмеження режиму носія лише для читання.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>Вимкнення UWF негайно знімає обмеження фіксації режиму носія лише для читання до кінця цього запуску та блокує повну фіксацію томів і HORM до перезавантаження.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>Увімкнення HORM і зміну захисту UWF не можна застосувати одночасно.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>Повну фіксацію томів і зміну захисту UWF не можна застосувати одночасно. Спочатку застосуйте повну фіксацію томів, а потім змініть захист UWF.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>Повна фіксація томів очікує в чернетці й ще не почалася. Підтвердження вилучить її з чернетки.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>Активний режим повної фіксації томів; окрема фіксація файлів і реєстру недоступна.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>Активний режим повної фіксації томів; нові зміни зберігаються напряму. Доступним залишається лише видалення з реєстру.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>Режим HORM ще не ввімкнено. Підтвердження вилучить заплановане ввімкнення з чернетки без зміни системи.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>Режим HORM усе ще активний у поточному сеансі. Підтвердження вилучить заплановане вимкнення з чернетки без зміни системи.</translation></message>
+    <message><source>Last refresh error</source><translation>Остання помилка оновлення</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>Наступний сеанс: усе ще охоплюється %1</translation></message>
+    <message><source>Not processed</source><translation>Не оброблено</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>Не оброблено, оскільки операцію скасовано.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>Не оброблено, оскільки операцію перервано.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>Режим носія лише для читання потребує ОЗП. Вимкніть його в додаткових параметрах накладення перед застосуванням.</translation></message>
+    <message><source>Remove from draft</source><translation>Вилучити з чернетки</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>Вилучити заплановане вимкнення HORM із чернетки?</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>Вилучити заплановане ввімкнення HORM із чернетки?</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>Вилучити заплановану повну фіксацію томів із чернетки?</translation></message>
+    <message><source>Restore for next session</source><translation>Відновити для наступного сеансу</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>Зберігається явно (перевизначає стандартну поведінку дискового накладення). Набуде чинності під час наступного запуску після застосування.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>Запущено в режимі сумісності. Ця редакція Windows може не підтримувати єдиний фільтр запису; перевірте доступність або прочитайте знову.</translation></message>
+    <message><source>Suppressed until restart</source><translation>Приглушено до перезавантаження</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>Стан фільтра UWF уже змінився протягом цього запуску. Перезавантажте комп’ютер перед використанням повної фіксації томів.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>Цей знімок конфігурації містить параметри, для яких потрібно вимкнути UWF у поточному сеансі. Вимкніть UWF і перезавантажте комп’ютер перед його виконанням. Винятки файлів і реєстру в цьому скрипті є додатковими й не видаляють наявні винятки.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>Ця папка розташована на томі, захищеному UWF, тому файл UWF.ini було записано в накладання. Зафіксуйте UWF.ini на диску, щоб зберегти його після перезавантаження (додавання винятку файлу набуває чинності лише після перезавантаження).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>Цей шлях охоплюється винятком файлів поточного сеансу і не може бути зафіксований.
+Виняток: %1</translation></message>
+    <message><source>Warning Off</source><translation>Поріг попередження Вимк.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>Цей знімок конфігурації містить параметри, для яких потрібно вимкнути UWF у поточному сеансі. Вимкніть UWF і перезавантажте комп’ютер перед його виконанням. Цей скрипт містить явне видалення винятків із відкладених змін; інші наявні винятки файлів і реєстру зберігаються.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>Ця папка розташована на томі, захищеному UWF, тому файл UWF.ini було записано в накладання й буде втрачено після перезавантаження. Вибіркова фіксація файлів недоступна для цього розташування; скопіюйте UWF.ini на незахищений том перед перезавантаженням.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>Не вдалося отримати доступ до ключа реєстру %1: %2</translation></message>
+    <message><source>Files or folders…</source><translation>Файли або папки…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>Виберіть файли або папки для додавання до списку виключень.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>Виберіть ключ реєстру для додавання до списку виключень.</translation></message>
+    <message><source>Enter path…</source><translation>Ввести шлях…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>Введіть шлях до файлу або папки для додавання до списку виключень.</translation></message>
+    <message><source>Add file exclusion</source><translation>Додавання виключення файлу</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>Введіть шлях до файлу або папки на цьому томі. Дозволено шляхи, яких ще не існує.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>Введіть шлях ключа реєстру в HKEY_LOCAL_MACHINE. Дозволено ключі, яких ще не існує.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>Приймається повний шлях на %1 або відносний шлях тома, що починається з \.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>Введіть відносний шлях тома, що починається з \.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>Введіть шлях на цьому томі.</translation></message>
+    <message><source>Example: %1</source><translation>Приклад: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>Шляхи зі зворотною скісною рискою в кінці не виключають файли всередині папки. Приберіть її, щоб виключити папку та її вміст.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>Ключі зі зворотною скісною рискою в кінці не виключають підключі чи значення. Приберіть її, щоб виключити ключ і його підключі.</translation></message>
+    <message><source>Will be added as</source><translation>Буде додано як</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>Для огляду потрібна літера диска. Натомість введіть шлях відносно тому.</translation></message>
 </context>
 </TS>

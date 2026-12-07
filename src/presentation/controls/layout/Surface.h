@@ -2,6 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
+#include <QPointer>
 #include <QWidget>
 
 #include "design/DesignTokens.h"
@@ -9,6 +10,7 @@
 namespace uwf::ui {
 class SurfaceClip;
 class Surface : public QWidget {
+  Q_OBJECT
  public:
   explicit Surface(design::Color fill = design::Color::Surface, QWidget* parent = nullptr);
   void setFill(design::Color fill);
@@ -30,7 +32,7 @@ class Surface : public QWidget {
   design::Color m_borderColor = design::Color::Line;
   qreal m_borderOpacity = 1.0;
   int m_radius = 0;
-  SurfaceClip* m_clip = nullptr;
+  QPointer<SurfaceClip> m_clip;
   int m_backdropOpacity = 100;
 };
 }  // namespace uwf::ui

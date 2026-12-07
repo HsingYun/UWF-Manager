@@ -3,11 +3,10 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 
-#include "application/configuration/contracts/ConfigurationEditing.h"
 #include "application/configuration/editing/ConfigurationDraft.h"
 #include "application/configuration/editing/ConfigurationState.h"
 #include "application/configuration/editing/EditorUpdate.h"
@@ -15,7 +14,13 @@
 
 namespace uwf::app {
 
-class GlobalConfigurationEditor final : public QObject, public app::GlobalConfigurationEditing {
+enum class GlobalEditOutcome { Applied, Unchanged, Rejected };
+struct GlobalEditResult {
+  GlobalEditOutcome outcome;
+  QString reason;
+};
+
+class GlobalConfigurationEditor final : public QObject {
   Q_OBJECT
  public:
   struct Range {
@@ -23,43 +28,28 @@ class GlobalConfigurationEditor final : public QObject, public app::GlobalConfig
     uint32_t maximum = std::numeric_limits<uint32_t>::max();
   };
 
-  explicit GlobalConfigurationEditor(uint32_t totalRamMb = 0, QObject* parent = nullptr);
-  GlobalConfigurationEditor(std::shared_ptr<app::GlobalConfigurationState> state, uint32_t totalRamMb, QObject* parent = nullptr);
-
-  // Cross-editor updates resume every participant before explicit publication.
-  class Update : public EditorUpdate<GlobalConfigurationEditor> {
-   public:
-    explicit Update(GlobalConfigurationEditor& editor);
-    Update(Update&& other) noexcept = default;
-    Update(const Update&) = delete;
-    Update& operator=(const Update&) = delete;
-    [[nodiscard]] bool publishSnapshot(const std::function<bool()>& continuePublishing = {});
-    [[nodiscard]] bool publishAvailability(const std::function<bool()>& continuePublishing = {});
-
-   private:
-    bool m_controlsEnabled;
-    bool m_thresholdEditingAllowed;
-  };
-  [[nodiscard]] Update beginUpdate() { return Update(*this); }
+  explicit GlobalConfigurationEditor(uint32_t totalRamMb = 0, std::shared_ptr<app::GlobalConfigurationState> state = {}, QObject* parent = nullptr);
 
   void reset(const core::SessionSnapshot& next);
   // Rebase an already reviewed target without treating it as a new UI edit.
-  void restoreChanges(std::optional<bool> filterEnabled, const core::OverlayConfigDelta& overlay);
+  void restoreChanges(std::optional<bool> filterEnabled, const core::OverlayConfigDelta& overlay, std::optional<uint32_t> requestedWarningMb = std::nullopt);
+  [[nodiscard]] std::optional<uint32_t> requestedWarningMb() const { return m_requestedWarningMb; }
   void setAvailable(bool available);
   void setControlsEnabled(bool enabled);
   void setOverlayConfigLocked(bool locked);
+  void setDiskStorageStaged(bool staged);
   void setMode(core::ConfigurationModeState mode);
   [[nodiscard]] bool controlsEnabled() const { return m_available && m_controlsEnabled; }
-  [[nodiscard]] bool editingAllowed() const override { return controlsEnabled(); }
+  [[nodiscard]] bool editingAllowed() const { return controlsEnabled(); }
   [[nodiscard]] bool overlayStorageEditingAllowed() const { return editingAllowed() && !m_overlayConfigLocked; }
   [[nodiscard]] bool thresholdEditingAllowed() const {
     return editingAllowed() && core::configurationWriteRestriction(m_mode, core::ConfigurationWrite::Threshold) == core::ConfigurationWriteRestriction::None;
   }
   [[nodiscard]] QString thresholdRestriction() const;
   [[nodiscard]] QString overlayStorageRestriction() const;
-  [[nodiscard]] bool available() const override { return m_available; }
-  [[nodiscard]] bool filterEnabled() const override { return m_draft.filterEnabled; }
-  [[nodiscard]] core::OverlayConfig overlayConfiguration() const override { return m_draft.overlay; }
+  [[nodiscard]] bool available() const { return m_available; }
+  [[nodiscard]] const core::ConfigurationModeState& mode() const { return m_mode; }
+  [[nodiscard]] bool overlayConfigLocked() const { return m_overlayConfigLocked; }
   [[nodiscard]] uint32_t totalRamMb() const { return m_totalRamMb; }
   [[nodiscard]] const app::GlobalConfigurationDraft& draft() const { return m_draft; }
   [[nodiscard]] Range maximumRange() const { return m_maximumRange; }
@@ -74,12 +64,15 @@ class GlobalConfigurationEditor final : public QObject, public app::GlobalConfig
   void editWarningThreshold(int64_t value);
   void editCriticalThreshold(int64_t value);
 
-  GlobalEditResult importFilterEnabled(bool value) override;
-  GlobalEditResult importOverlayType(core::OverlayType value) override;
-  GlobalEditResult importOverlayMaxMb(uint32_t value) override;
-  GlobalEditResult importOverlayWarnMb(uint32_t value) override;
-  GlobalEditResult importOverlayCritMb(uint32_t value) override;
-  void finishImport() override;
+  GlobalEditResult importFilterEnabled(bool value);
+  GlobalEditResult importOverlayType(core::OverlayType value);
+  GlobalEditResult importOverlayMaxMb(uint32_t value);
+  GlobalEditResult importOverlayWarnMb(uint32_t value);
+  GlobalEditResult importOverlayCritMb(uint32_t value);
+  void finishImport();
+
+  using Update = EditorUpdate<GlobalConfigurationEditor, &GlobalConfigurationEditor::controlsEnabled, &GlobalConfigurationEditor::thresholdEditingAllowed>;
+  [[nodiscard]] Update beginUpdate();
 
  signals:
   void availabilityChanged();
@@ -90,10 +83,11 @@ class GlobalConfigurationEditor final : public QObject, public app::GlobalConfig
   void updateRanges();
   void normalize();
   void publishEdit();
-  GlobalEditResult importNumber(uint32_t value, uint32_t& target, Range& range);
+  GlobalEditResult importNumber(uint32_t value, uint32_t& target, Range& range, const QString& restriction);
 
   std::shared_ptr<app::GlobalConfigurationState> m_state;
   app::GlobalConfigurationDraft& m_draft;
+  std::optional<uint32_t> m_requestedWarningMb;
   Range m_maximumRange;
   Range m_warningRange;
   Range m_criticalRange;
@@ -101,6 +95,7 @@ class GlobalConfigurationEditor final : public QObject, public app::GlobalConfig
   bool& m_available;
   bool m_controlsEnabled = true;
   bool m_overlayConfigLocked = false;
+  bool m_diskStorageStaged = false;
   core::ConfigurationModeState m_mode{false, {}, {}};
 };
 

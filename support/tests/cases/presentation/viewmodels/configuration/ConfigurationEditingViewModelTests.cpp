@@ -11,8 +11,10 @@
 
 #include "application/configuration/commands/UwfmgrCommandCodec.h"
 #include "cases/presentation/viewmodels/common/ViewModelStateFixture.h"
+#include "domain/uwf/policies/UwfConstraints.h"
 #include "presentation/viewmodels/configuration/ConfigurationViewModel.h"
 #include "presentation/viewmodels/configuration/ImportViewModel.h"
+#include "support/app/ImportReports.h"
 #include "support/app/ConfigurationFixture.h"
 
 namespace {
@@ -36,10 +38,11 @@ class ConfigurationEditingViewModelTests final : public QObject {
   void negativeEditorValuesClampToTheLowerBound();
   void globalImportProducesConstrainedPendingDelta();
   void unavailableGlobalConfigurationRejectsImports();
+  void loweringAndRaisingCriticalRestoresWarningAndDiskStagingLiftsRamCeiling();
 };
 
 void ConfigurationEditingViewModelTests::editingDoesNotRequireWidgets() {
-  presentation::GlobalConfigurationViewModel model(16384);
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(16384));
   model.reset(snapshot().next);
   QSignalSpy pending(&model, &presentation::GlobalConfigurationViewModel::pendingChanged);
   model.editFilterEnabled(false);
@@ -79,7 +82,7 @@ void ConfigurationEditingViewModelTests::configurationResetPreservesTheSystemBas
   core::SessionSnapshot baseline;
   baseline.filter.enabled = true;
   baseline.overlay = {static_cast<core::OverlayType>(type), maximum, warning, critical};
-  presentation::GlobalConfigurationViewModel model(ram);
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(ram));
   model.reset(baseline);
   QCOMPARE(model.draft().overlay.type, baseline.overlay.type);
   QCOMPARE(model.draft().overlay.maximumSizeMb, maximum);
@@ -107,7 +110,7 @@ void ConfigurationEditingViewModelTests::unrelatedImportsPreserveLargeSystemThre
   constexpr auto providerMaximum = std::numeric_limits<uint32_t>::max();
   baseline.overlay = {core::OverlayType::Disk, providerMaximum, providerMaximum - 1, providerMaximum};
   model.reset(baseline);
-  model.finishImport();
+  model.editor()->finishImport();
   QVERIFY(model.pendingOverlay().empty());
   QVERIFY(session.importCommands({}).isEmpty());
   QVERIFY(model.pendingOverlay().empty());
@@ -153,15 +156,15 @@ void ConfigurationEditingViewModelTests::thresholdEditsAndImportsUseTheSameConst
   QFETCH(uint32_t, expectedWarning);
   core::SessionSnapshot baseline;
   baseline.overlay = {core::OverlayType::RAM, 1024, 512, 1024};
-  presentation::GlobalConfigurationViewModel edited(16384);
-  presentation::GlobalConfigurationViewModel imported(16384);
+  presentation::GlobalConfigurationViewModel edited(std::make_shared<app::GlobalConfigurationEditor>(16384));
+  presentation::GlobalConfigurationViewModel imported(std::make_shared<app::GlobalConfigurationEditor>(16384));
   edited.reset(baseline);
   imported.reset(baseline);
   edited.editCriticalThreshold(critical);
   edited.editWarningThreshold(warning);
-  imported.importOverlayWarnMb(warning);
-  imported.importOverlayCritMb(critical);
-  imported.finishImport();
+  imported.editor()->importOverlayWarnMb(warning);
+  imported.editor()->importOverlayCritMb(critical);
+  imported.editor()->finishImport();
   for (const auto* model : {&edited, &imported}) {
     QCOMPARE(model->draft().overlay.maximumSizeMb, baseline.overlay.maximumSizeMb);
     QCOMPARE(model->draft().overlay.warningThresholdMb, expectedWarning);
@@ -173,25 +176,28 @@ void ConfigurationEditingViewModelTests::thresholdEditsAndImportsUseTheSameConst
 }
 
 void ConfigurationEditingViewModelTests::batchImportPreservesUnconstrainedIntentUntilCompletion() {
-  presentation::GlobalConfigurationViewModel model(16384);
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(16384));
   model.reset(snapshot().next);
-  QCOMPARE((model.importOverlayCritMb(70000)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((model.importOverlayWarnMb(60000)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((model.importOverlayMaxMb(100000)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((model.importOverlayType(core::OverlayType::Disk)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((model.editor()->importOverlayCritMb(70000)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((model.editor()->importOverlayWarnMb(60000)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((model.editor()->importOverlayMaxMb(100000)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((model.editor()->importOverlayType(core::OverlayType::Disk)).outcome, uwf::app::GlobalEditOutcome::Applied);
   QCOMPARE(model.draft().overlay.criticalThresholdMb, uint32_t{70000});
   QCOMPARE(model.draft().overlay.warningThresholdMb, uint32_t{60000});
-  model.finishImport();
+  model.editor()->finishImport();
   QCOMPARE(model.draft().overlay.maximumSizeMb, uint32_t{100000});
   QCOMPARE(model.draft().overlay.criticalThresholdMb, uint32_t{70000});
   QCOMPARE(model.draft().overlay.warningThresholdMb, uint32_t{60000});
-  QCOMPARE((model.importOverlayMaxMb(std::numeric_limits<uint32_t>::max())).outcome, uwf::app::GlobalEditOutcome::Applied);
-  model.finishImport();
+  QCOMPARE((model.editor()->importOverlayMaxMb(std::numeric_limits<uint32_t>::max())).outcome, uwf::app::GlobalEditOutcome::Applied);
   QCOMPARE(model.draft().overlay.maximumSizeMb, std::numeric_limits<uint32_t>::max());
+  QCOMPARE((model.editor()->importOverlayCritMb(std::numeric_limits<uint32_t>::max())).outcome, uwf::app::GlobalEditOutcome::Applied);
+  model.editor()->finishImport();
+  QCOMPARE(model.draft().overlay.maximumSizeMb, core::kDiskOverlayMaxSizeMb);
+  QCOMPARE(model.draft().overlay.criticalThresholdMb, std::numeric_limits<uint32_t>::max());
 }
 
 void ConfigurationEditingViewModelTests::thresholdEventsCanBeDisabledIndependently() {
-  presentation::GlobalConfigurationViewModel model(16384);
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(16384));
   model.reset(snapshot().next);
   model.editCriticalThreshold(0);
   QCOMPARE(model.draft().overlay.warningThresholdMb, uint32_t{4096});
@@ -208,11 +214,11 @@ void ConfigurationEditingViewModelTests::thresholdEventsCanBeDisabledIndependent
 }
 
 void ConfigurationEditingViewModelTests::unavailableStateHidesPendingWithoutDiscardingDraft() {
-  presentation::GlobalConfigurationViewModel model(16384);
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(16384));
   model.reset(snapshot().next);
   model.editFilterEnabled(false);
   model.setAvailable(false);
-  QCOMPARE((model.importFilterEnabled(true)).outcome, uwf::app::GlobalEditOutcome::Rejected);
+  QCOMPARE((model.editor()->importFilterEnabled(true)).outcome, uwf::app::GlobalEditOutcome::Rejected);
   QVERIFY(!model.pendingFilterEnabled());
   QVERIFY(model.pendingOverlay().empty());
   model.setAvailable(true);
@@ -228,14 +234,14 @@ void ConfigurationEditingViewModelTests::unavailableStateHidesPendingWithoutDisc
 }
 
 void ConfigurationEditingViewModelTests::editStateOutlivesItsPresentationObject() {
-  app::ConfigurationEditSession session;
+  app::ConfigurationEditSession session(16384);
   {
-    presentation::GlobalConfigurationViewModel model(session.global(), 16384);
+    presentation::GlobalConfigurationViewModel model(session.globalEditor());
     model.reset(snapshot().next);
     model.editFilterEnabled(false);
     model.editMaximumSize(7000);
   }
-  presentation::GlobalConfigurationViewModel replacement(session.global(), 16384);
+  presentation::GlobalConfigurationViewModel replacement(session.globalEditor());
   QCOMPARE(replacement.pendingFilterEnabled(), std::optional<bool>(false));
   QCOMPARE(replacement.pendingOverlay().maximumSizeMb, std::optional<uint32_t>(7000));
   QCOMPARE(session.pendingChanges().setOverlay.maximumSizeMb, std::optional<uint32_t>(7000));
@@ -244,12 +250,10 @@ void ConfigurationEditingViewModelTests::editStateOutlivesItsPresentationObject(
 void ConfigurationEditingViewModelTests::importReportsAccumulateAndFailuresRetainInput() {
   presentation::ImportViewModel model;
   QSignalSpy warnings(&model, &presentation::ImportViewModel::warningRaised);
-  model.setText(QStringLiteral(":: comment"));
-  model.importText();
+  model.importText(QStringLiteral(":: comment"));
   QCOMPARE(warnings.count(), 1);
-  QCOMPARE(model.text(), QStringLiteral(":: comment"));
   int calls = 0;
-  model.setApplier([&](const QList<app::UwfmgrCommand>& commands) {
+  model.setImportSource(uwf::test::importReports([&](const QList<app::UwfmgrCommand>& commands) {
     ++calls;
     QList<app::ImportResult> rows;
     for (const auto& command : commands) {
@@ -259,14 +263,13 @@ void ConfigurationEditingViewModelTests::importReportsAccumulateAndFailuresRetai
       rows.append(row);
     }
     return rows;
-  });
-  model.importText();
+  }));
+  model.importText(QStringLiteral(":: comment"));
   QCOMPARE(calls, 0);
-  QCOMPARE(warnings.count(), 2);
+  QTRY_COMPARE(warnings.count(), 2);
   for (int batch = 0; batch < 2; ++batch) {
-    model.setText(QStringLiteral(":: comment\nuwfmgr filter enable"));
-    model.importText();
-    QCOMPARE(model.text(), QStringLiteral(":: comment\nuwfmgr filter enable"));
+    model.importText(QStringLiteral(":: comment\nuwfmgr filter enable"));
+    QTRY_COMPARE(model.totals().batches, batch + 1);
   }
   QCOMPARE(model.totals().batches, 2);
   QCOMPARE(model.totals().success, 1);
@@ -275,7 +278,7 @@ void ConfigurationEditingViewModelTests::importReportsAccumulateAndFailuresRetai
 }
 
 void ConfigurationEditingViewModelTests::negativeEditorValuesClampToTheLowerBound() {
-  presentation::GlobalConfigurationViewModel model(16384);
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(16384));
   model.reset(snapshot().next);
   model.editWarningThreshold(-1);
   QCOMPARE(model.draft().overlay.warningThresholdMb, uint32_t{0});
@@ -300,17 +303,17 @@ void ConfigurationEditingViewModelTests::globalImportProducesConstrainedPendingD
 
   QVERIFY(!model.pendingFilterEnabled().has_value());
   QVERIFY(model.pendingOverlay().empty());
-  QCOMPARE((model.importFilterEnabled(true)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((model.editor()->importFilterEnabled(true)).outcome, uwf::app::GlobalEditOutcome::Applied);
   const auto pendingFilter = model.pendingFilterEnabled();
   QVERIFY(pendingFilter.has_value());
   QCOMPARE(pendingFilter.value_or(false), true);
-  QCOMPARE((model.importFilterEnabled(true)).outcome, uwf::app::GlobalEditOutcome::Unchanged);
+  QCOMPARE((model.editor()->importFilterEnabled(true)).outcome, uwf::app::GlobalEditOutcome::Unchanged);
 
-  QCOMPARE((model.importOverlayType(uwf::core::OverlayType::Disk)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((model.importOverlayMaxMb(2000)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((model.importOverlayWarnMb(2500)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  QCOMPARE((model.importOverlayCritMb(2200)).outcome, uwf::app::GlobalEditOutcome::Applied);
-  model.finishImport();
+  QCOMPARE((model.editor()->importOverlayType(uwf::core::OverlayType::Disk)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((model.editor()->importOverlayMaxMb(2000)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((model.editor()->importOverlayWarnMb(2500)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  QCOMPARE((model.editor()->importOverlayCritMb(2200)).outcome, uwf::app::GlobalEditOutcome::Applied);
+  model.editor()->finishImport();
 
   const auto delta = model.pendingOverlay();
   QVERIFY(delta.type.has_value());
@@ -340,13 +343,33 @@ void ConfigurationEditingViewModelTests::unavailableGlobalConfigurationRejectsIm
   configuration.resetSnapshot(test::application::configurationSnapshot(current, next, {4096, 1024}));
   model.setAvailable(false);
 
-  QCOMPARE((model.importFilterEnabled(true)).outcome, uwf::app::GlobalEditOutcome::Rejected);
-  QCOMPARE((model.importOverlayType(uwf::core::OverlayType::Disk)).outcome, uwf::app::GlobalEditOutcome::Rejected);
-  QCOMPARE((model.importOverlayMaxMb(8192)).outcome, uwf::app::GlobalEditOutcome::Rejected);
-  QCOMPARE((model.importOverlayWarnMb(4096)).outcome, uwf::app::GlobalEditOutcome::Rejected);
-  QCOMPARE((model.importOverlayCritMb(6144)).outcome, uwf::app::GlobalEditOutcome::Rejected);
+  QCOMPARE((model.editor()->importFilterEnabled(true)).outcome, uwf::app::GlobalEditOutcome::Rejected);
+  QCOMPARE((model.editor()->importOverlayType(uwf::core::OverlayType::Disk)).outcome, uwf::app::GlobalEditOutcome::Rejected);
+  QCOMPARE((model.editor()->importOverlayMaxMb(8192)).outcome, uwf::app::GlobalEditOutcome::Rejected);
+  QCOMPARE((model.editor()->importOverlayWarnMb(4096)).outcome, uwf::app::GlobalEditOutcome::Rejected);
+  QCOMPARE((model.editor()->importOverlayCritMb(6144)).outcome, uwf::app::GlobalEditOutcome::Rejected);
   QVERIFY(!model.pendingFilterEnabled().has_value());
   QVERIFY(model.pendingOverlay().empty());
+}
+
+void ConfigurationEditingViewModelTests::loweringAndRaisingCriticalRestoresWarningAndDiskStagingLiftsRamCeiling() {
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(4096));
+  core::SessionSnapshot baseline;
+  baseline.overlay = {core::OverlayType::RAM, 1024, 512, 1024};
+  model.reset(baseline);
+
+  model.editCriticalThreshold(300);
+  QCOMPARE(model.draft().overlay.warningThresholdMb, uint32_t{299});
+  model.editCriticalThreshold(1024);
+  QCOMPARE(model.draft().overlay.warningThresholdMb, uint32_t{512});
+  QVERIFY(model.pendingOverlay().empty());
+
+  const auto ramMaxWithoutStaging = model.maximumRange().maximum;
+  QCOMPARE(model.maximumRange().minimum, uint32_t{1});
+  model.editor()->setDiskStorageStaged(true);
+  QCOMPARE(model.maximumRange().minimum, uint32_t{1});
+  QVERIFY(model.maximumRange().maximum > ramMaxWithoutStaging);
+  QCOMPARE(model.maximumRange().maximum, core::kDiskOverlayMaxSizeMb);
 }
 
 }  // namespace

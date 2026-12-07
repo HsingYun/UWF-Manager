@@ -31,7 +31,7 @@ LogViewModel::LogRow parseLine(const std::string& line) {
 }
 
 }  // namespace
-LogViewModel::LogViewModel(std::shared_ptr<app::LogSource> source) : m_source(std::move(source)), m_filtered(std::make_unique<LogFilterModel>(this)) {
+LogViewModel::LogViewModel(std::shared_ptr<app::LogSource> source) : m_source(std::move(source)), m_filtered(std::make_unique<LogFilterModel>()) {
   if (!m_source) throw std::invalid_argument("log source must be provided");
   m_filtered->setSourceModel(this);
 }
@@ -62,17 +62,17 @@ void LogViewModel::reload() {
         });
       });
 }
+void LogViewModel::enqueueUpdate(PendingUpdate update) {
+  m_publishGate.publish(this, std::move(update), [this](PendingUpdate next) {
+    if (!m_loading.isCurrent(next.generation)) return;
+    if (next.kind == UpdateKind::Clear)
+      publishClear(next.generation);
+    else
+      publishLoad(next.generation, std::move(next.result));
+  });
+}
 void LogViewModel::onLoadFinished(const LoadingGate::Ticket generation, LoadResult result) {
-  m_pendingLoad = PendingLoad{generation, std::move(result)};
-  if (m_publishing) return;
-  m_publishing = true;
-  const QPointer self(this);
-  while (m_pendingLoad) {
-    auto next = std::move(*std::exchange(m_pendingLoad, {}));
-    if (m_loading.isCurrent(next.generation)) publishLoad(next.generation, std::move(next.result));
-    if (!self) return;
-  }
-  m_publishing = false;
+  enqueueUpdate(PendingUpdate{UpdateKind::Load, generation, std::move(result)});
 }
 void LogViewModel::publishLoad(const LoadingGate::Ticket generation, LoadResult result) {
   if (const auto* failure = std::get_if<std::exception_ptr>(&result)) {
@@ -97,18 +97,37 @@ void LogViewModel::publishLoad(const LoadingGate::Ticket generation, LoadResult 
     return;
   }
   m_entries = std::move(entries);
+  m_state = total ? ContentLoadState::Ready : ContentLoadState::Empty;
   endResetModel();
   if (!self || !m_loading.isCurrent(generation)) return;
-  m_state = total ? ContentLoadState::Ready : ContentLoadState::Empty;
   emit entriesChanged();
   if (self && m_loading.isCurrent(generation)) emit loadingFinished(total);
 }
+void LogViewModel::publishClear(const LoadingGate::Ticket generation) {
+  const QPointer<LogViewModel> self(this);
+  beginResetModel();
+  if (!self) return;
+  if (!m_loading.isCurrent(generation)) {
+    endResetModel();
+    return;
+  }
+  m_entries.clear();
+  m_state = ContentLoadState::Empty;
+  endResetModel();
+  if (!self || !m_loading.isCurrent(generation)) return;
+  emit entriesChanged();
+  if (self && m_loading.isCurrent(generation)) reload();
+}
 void LogViewModel::cancelLoading() {
-  if (!loading()) return;
+  const bool activeLoad = loading();
+  if (!activeLoad && !m_publishGate.active()) return;
+  const bool notifyCancel = activeLoad || m_state == ContentLoadState::Loading;
   m_loading.cancel();
   m_loader.cancel();
-  m_state = ContentLoadState::Canceled;
-  emit loadingCanceled();
+  if (notifyCancel) {
+    m_state = ContentLoadState::Canceled;
+    emit loadingCanceled();
+  }
 }
 int LogViewModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(entries().size()); }
 int LogViewModel::columnCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : 4; }
@@ -141,7 +160,10 @@ void LogViewModel::clear() {
   const auto generation = m_loading.currentTicket();
   try {
     source->clear();
-    if (self && m_loading.isCurrent(generation)) reload();
+    if (!self || !m_loading.isCurrent(generation)) return;
+    m_loading.cancel();
+    m_loader.cancel();
+    enqueueUpdate(PendingUpdate{UpdateKind::Clear, m_loading.currentTicket(), {}});
   } catch (const std::exception& error) {
     if (!self || !m_loading.isCurrent(generation)) return;
     m_loading.cancel();

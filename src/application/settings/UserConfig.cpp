@@ -2,18 +2,24 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "application/settings/UserConfig.h"
 
+#ifndef _WIN32
 #include <QDir>
+#endif
 #include <algorithm>
-#include <filesystem>
 #include <stdexcept>
 
+#include "application/paths/PathPolicy.h"
+#include "application/paths/contracts/WindowsPathOperations.h"
 #include "foundation/logging/Log.h"
 
 namespace uwf::app {
 QString userConfigPath(const QString& applicationDirectory) {
-  if (!std::filesystem::path(applicationDirectory.toStdWString()).is_absolute() || applicationDirectory.contains(QChar::Null))
-    throw std::invalid_argument("user configuration directory must be absolute");
-  return QDir(applicationDirectory).filePath(QStringLiteral("UWF.ini"));
+  if (applicationDirectory.contains(QChar::Null)) throw std::invalid_argument("user configuration directory must be absolute");
+  if (paths::platform::fullyQualified(applicationDirectory)) return paths::joinFilePath(applicationDirectory, QStringLiteral("UWF.ini"));
+#ifndef _WIN32
+  if (applicationDirectory.startsWith(u'/')) return QDir(applicationDirectory).filePath(QStringLiteral("UWF.ini"));
+#endif
+  throw std::invalid_argument("user configuration directory must be absolute");
 }
 
 QString serializeUserConfig(const UserConfig& config) {

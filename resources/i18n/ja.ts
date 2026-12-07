@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>シミュレーションモード · UWF の変更はメモリ内にのみ保持されます</translation></message>
     <message><source>Access denied</source><translation>アクセスが拒否されました</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>テキストとスクリプト (*.txt *.bat *.ps1 *.cmd);;テキストファイル (*.txt);;すべてのファイル (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>操作を完了できません</translation></message>
     <message><source>Select files</source><translation>ファイルを選択</translation></message>
     <message><source>Open configuration file</source><translation>構成ファイルを開く</translation></message>
     <message><source>Committed to disk</source><translation>ディスクにコミットしました</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>エクスポート完了</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>失敗: ファイルを開く (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>失敗: ファイルの書き込み (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>%1 件の項目を次の場所に保存しました：
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>ボリューム全体（%1）は除外できません。</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>ページファイル、スワップファイル、休止状態ファイルは除外一覧に追加できません。</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>ディレクトリ全体は除外できません： \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>レジストリ キーの構成要素が長すぎます。</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>レジストリ パスが UWF の入れ子の深さの上限を超えています。</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>ファイルまたはフォルダーを除外リストに追加します。</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>追加するファイルを選択 · ファイルの除外.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>除外一覧に追加するフォルダーを選択します。フォルダー内のすべての内容が含まれます。</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>除外するレジストリキーのパスを入力してください。</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>除外するレジストリキーのパスを入力してください。 / 永続化.</translation></message>
     <message><source>Registry key…</source><translation>レジストリ · キー…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>フォルダーの変更をオーバーレイからディスクにコミット…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>ファイルの変更をオーバーレイからディスクにコミット…</translation></message>
     <message><source>Copied to clipboard</source><translation>クリップボードにコピーしました</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>除外一覧に追加するファイルを選択（複数選択可）</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>追加するフォルダーを選択 · ファイルの除外</translation></message>
     <message><source>Add registry exclusion</source><translation>レジストリ除外の追加</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>パス %1 はボリューム %2 上にないため、このボリュームの除外項目に追加できません。</translation></message>
     <message><source>Path is not on this volume</source><translation>このボリューム上のパスではありません</translation></message>
@@ -257,7 +249,6 @@ Next session: %2</source><translation>現在のセッション: %1
     <message><source>✓ Filter: %1</source><translation>✓ フィルター: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ 警告しきい値の設定: %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ 重大しきい値の設定: %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ 種類／最大容量を適用できません：UWF が有効です。先に UWF を無効にして再起動してください。</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ オーバーレイ種類の設定: %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ オーバーレイの最大容量を %1 MB に設定しました</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ ボリューム %1 · UWF 保護: %2</translation></message>
@@ -320,9 +311,14 @@ Exclusion: %1</source><translation>このキーはレジストリ除外一覧に
     <message><source>No current-session registry filter record found.</source><translation>現在のセッションのレジストリフィルター情報がありません。</translation></message>
 
     <message><source>Export commands to file</source><translation>コマンドをファイルにエクスポート</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>%1 件のコマンドを次の場所にエクスポートしました：
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n 件のコマンドを次の場所にエクスポートしました：
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>インポート</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>uwfmgr コマンドを下書きにインポートします。「確認して適用」で確定するまで、変更は書き込まれません。</translation></message>
     <message><source>Load from file…</source><translation>ファイルから読み込む…</translation></message>
@@ -375,6 +371,7 @@ Exclusion: %1</source><translation>このキーはレジストリ除外一覧に
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>テキストファイル (*.txt *.cmd);;すべてのファイル (*)</translation></message>
     <message><source>Status</source><translation>状態</translation></message>
     <message><source>Import failed</source><translation>インポート失敗</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>構成が変更されました。最新の値を確認してから、もう一度お試しください。</translation></message>
     <message><source>Command import is not ready.</source><translation>コマンドのインポートはまだ準備できていません。</translation></message>
     <message><source>Nothing to import</source><translation>インポートするコマンドがありません</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>入力に uwfmgr コマンドが見つかりませんでした。</translation></message>
@@ -387,19 +384,20 @@ Exclusion: %1</source><translation>このキーはレジストリ除外一覧に
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>%1 は 5 MB を超えるため解析しませんでした。必要な内容を手動で絞り込んでください。</translation></message>
     <message><source>Cannot read file</source><translation>ファイルを読み取れません</translation></message>
     <message><source>Could not open file %1: %2</source><translation>失敗: ファイルを開く (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>ファイル %1 は有効な UTF-8 テキストではないため読み込めませんでした。</translation></message>
     <message><source>Discard pending changes?</source><translation>保留中の変更を破棄しますか？</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>%1 件の変更がまだ適用されていません。
+Discard them and continue?</source><translation><numerusform>%n 件の変更がまだ適用されていません。
 
-破棄して続行しますか？</translation></message>
+破棄して続行しますか？</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>uwfmgr コマンドが不完全です</translation></message>
     <message><source>Missing size argument (MB)</source><translation>引数がありません： サイズ (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>容量は 0 以上の整数（MB）で指定してください</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>0 から %1 までの整数を MB 単位で入力してください。オーバーレイの最大サイズは 1 MB 以上にしてください。</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>引数がありません： オーバーレイ · 種類 (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>無効な値： オーバーレイ · 種類: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>引数がありません： ボリューム (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>ボリュームは C: のようなドライブ文字で指定してください</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>ドライブ文字（%1）、ボリューム GUID パス（%2）、またはデバイスパス（%3）を指定してください。</translation></message>
     <message><source>Missing path argument</source><translation>引数がありません： パス</translation></message>
     <message><source>Missing registry key argument</source><translation>引数がありません： レジストリ · キー</translation></message>
     <message><source>Unclosed double quote in command</source><translation>コマンド内の二重引用符が閉じられていません</translation></message>
@@ -419,7 +417,6 @@ Discard them and continue?</source><translation>%1 件の変更がまだ適用�
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>ボリューム %1: UWF 未対応</translation></message>
     <message><source>file exclusion</source><translation>ファイルの除外</translation></message>
     <message><source>registry exclusion</source><translation>レジストリの除外</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>レジストリ除外を扱うタブがありません</translation></message>
     <message><source>Unsupported command</source><translation>コマンド: 未対応</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>オーバーレイウィジェットを表示または非表示にします。</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: 有効</translation></message>
@@ -517,17 +514,22 @@ Discard them and continue?</source><translation>%1 件の変更がまだ適用�
     <message><source>Clear…</source><translation>クリア…</translation></message>
     <message><source>Committing</source><translation>コミット中</translation></message>
     <message><source> · %1 selected</source><translation> · %1 件選択</translation></message>
-    <message><source>%1 changes</source><translation>%1 件の変更</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n 件の変更</numerusform></translation></message>
     <message><source>%1 commands</source><translation>%1 個のコマンド</translation></message>
-    <message><source>%1 items</source><translation>%1 項目</translation></message>
-    <message><source>%1 items · %2</source><translation>%1 項目 · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>%1 件の保留中の変更</translation></message>
-    <message><source>%1 records</source><translation>%1 件のレコード</translation></message>
-    <message><source>%1 records · %2 total</source><translation>%1 件のレコード · 合計 %2 件</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n 項目</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n 項目 · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n 件の保留中の変更</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n 件のレコード</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n 件のレコード · 合計 %1 件</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>%1 件選択</translation></message>
-    <message><source>/ %1 files</source><translation>/ %1 ファイル</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln ファイル</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32 ビット</translation></message>
     <message><source>64-bit</source><translation>64 ビット</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;&lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt; に基づいて公開されています。全文はアプリに付属の LICENSE ファイルをご覧ください。&lt;/p&gt;&lt;p&gt;GPL v3 の条件に従って再配布・改変できます。本ソフトウェアは現状のまま提供され、いかなる保証もありません。&lt;/p&gt;</translation></message>
@@ -672,7 +674,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Line</source><translation>行</translation></message>
     <message><source>Local disk (%1)</source><translation>ローカルディスク (%1)</translation></message>
     <message><source>Log level</source><translation>ログレベル</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>ログの読み取りに失敗しました。再試行するか、ログファイルへのアクセスを確認してください。</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>ログの読み取りに失敗しました。再度読み取るか、下のエラー詳細を確認してください。</translation></message>
     <message><source>Maximize</source><translation>最大化</translation></message>
     <message><source>Message details</source><translation>メッセージの詳細</translation></message>
     <message><source>Minimize</source><translation>最小化</translation></message>
@@ -841,7 +843,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Try another search term.</source><translation>別の検索語を試してください。</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>オーバーレイの種類や最大容量を変更する前に、UWF を無効にして再起動してください。</translation></message>
     <message><source>UI agent</source><translation>UI エージェント</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1 行</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n 行</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>UWF 設定を読み取れませんでした。Windows に Unified Write Filter がインストールされていることを確認し、再読み取りしてください。</translation></message>
     <message><source>UWF feature</source><translation>UWF 機能</translation></message>
     <message><source>UWF filter</source><translation>UWF フィルター</translation></message>
@@ -897,10 +899,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Command processing result</source><translation>コマンド処理結果</translation></message>
     <message><source>Copy command</source><translation>コマンドをコピー</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · %1 個の分岐を読み取れませんでした</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>%1 個の分岐を読み取れませんでした。検出済みの内容で続行するか、失敗した項目のみ再試行してください。</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>%1 個のファイル · %2 個のフォルダー</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>%1 個の値 · %2 個のキー</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · %n 個の分岐を読み取れませんでした</numerusform></translation></message>
     <message><source>Attempts</source><translation>試行回数</translation></message>
     <message><source>Cancel remaining tasks</source><translation>残りのタスクをキャンセル</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>走査できた内容のみコミットします。読み取れなかった分岐は変更しません。</translation></message>
@@ -949,8 +948,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>No operations succeeded</source><translation>成功した操作はありません</translation></message>
     <message><source>No targets to process</source><translation>処理する対象はありません</translation></message>
     <message><source>Commit interrupted</source><translation>コミットが中断されました</translation></message>
-    <message><source>%1 items were not processed.</source><translation>%1 件は処理されていません。</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>%1 件のレジストリ操作が失敗しました。</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>%n 件は処理されていません。</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>フォルダーが存在しません。</translation></message>
     <message><source>Access denied.</source><translation>アクセスが拒否されました。</translation></message>
     <message><source>An item with this name already exists.</source><translation>同じ名前の項目が既に存在します。</translation></message>
@@ -1105,6 +1103,10 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>適用後、次回の起動時に有効になります。</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>保存されたモードを使用</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1330,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>除外パスに UWF がサポートしていない文字が含まれています。</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>除外パスが UWF の長さ制限を超えています。</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>HORM が有効な間は、ファイルとレジストリの変更をコミットできません。</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>HORM が有効な間は、レジストリに書き込めません。</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>読み取り専用メディアモードが有効な間は、レジストリへの書き込みを永続化できません。</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>読み取り専用メディアモードが有効な間は、ファイルとレジストリの変更をコミットできません。</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>メタデータを含む物理メディアへの書き込みを捕捉します。除外設定でも保護を回避できません。ファイルとレジストリの変更を個別にコミットすることはできません。Full Commit は別の全体操作です。</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>HORM が有効な間は、UWF 設定を変更できません。</translation></message>
@@ -1424,7 +1424,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>保存に成功した変更は、再起動しても元に戻せません。</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>保存に成功した変更は保持されます</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>HORM の状態が不明です。続行する前に、状態を再度読み取ってください。</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>HORM の状態が不明です。続行する前に更新してください。</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>コミットまたは HORM の状態が不明です。続行する前に更新してください。</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>現在の UWF の状態を読み取れませんでした。続行する前に更新してください。</translation></message>
@@ -1535,7 +1534,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>保存先の設定とボリューム全体のコミットでは、現在の UWF モードの要件が異なります。</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>適用前に保存先のボリュームを選択してください。</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>ディスクの保存先の設定は、指定した RAM オーバーレイと競合します。</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>ボリューム全体のコミットを要求する前に、フィルターの変更を適用して再起動してください。</translation></message>
     <message><source>Canceled</source><translation>キャンセル済み</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>確認済みの保存先ボリュームは使用できなくなりました。編集に戻り、別のボリュームを選択してください。</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>このボリュームのストレージバスはサポートされていないため、UWF に登録できません。</translation></message>
@@ -1546,7 +1544,9 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>一時停止した項目: %1 · 一時停止したファイル: %2</translation></message>
     <message><source>Read-only ROM</source><translation>読み取り専用 ROM</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 件の変更 · %2 個のコマンド</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n 個のコマンド</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>ファイルシステムを特定できませんでした。ファイル除外とファイル単位のコミットは一時的に利用できません。</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>レジストリの変更は引き続きコミットできます。ファイルシステムを特定できなかったため、ファイル単位のコミットは利用できません。</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>%1 ファイルシステムでは、ファイル除外とファイル単位のコミットはサポートされていません。</translation></message>
     <message><source>Applying changes</source><translation>変更を適用しています</translation></message>
     <message><source>Automatic commits paused</source><translation>自動コミットを一時停止中</translation></message>
@@ -1564,8 +1564,208 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>しきい値の変更にはレジストリのコミットが必要ですが、読み取り専用 ROM では利用できません。</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Windows の完了を待っています。時間がかかる場合があります。</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM は無効です。再起動するまでステージング済みファイルの自動コミットを一時停止します。手動操作は現在の UWF の機能に従います。</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>この構成スナップショットには、現在のセッションで UWF を無効にする必要がある設定が含まれます。実行前に UWF を無効にして再起動してください。</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>現在のセッションの操作（HORM、FullCommit、永続オーバーレイのリセット。「保留中の変更」からエクスポートしてください）</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>一括保護解除には、次回セッションのボリューム範囲全体の確認が必要です。</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>このホストでは読み取り専用メディアモードを確認できないため、保護されたシステムボリューム上の通常の UWF 設定が永続保存されない可能性があります。変更する前に UWF を無効にして再起動してください。</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>次回セッションのボリューム一覧が不完全です。オフラインまたは列挙されていないボリュームが欠落している可能性があります。</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>このボリュームの次期セッション設定を確認できませんでした。除外を削除する前に更新してください。</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>このボリュームの現在の保護状態を確認できませんでした。オーバーレイを検査する前に更新してください。</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>このボリュームの現在の保護状態を確認できませんでした。変更をコミットする前に更新してください。</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>現在のオーバーレイフラグがサポートされていない場合、除外によって書き込みが永続化されることを確認できません。</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>システムは削除要求を受け付けましたが、対象の状態を確認できませんでした: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>拡張モードサービスの削除を要求しましたが、最終的なサービス状態を確認できませんでした。</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>拡張モードサービスの削除を要求しましたが、サービスまたは構成の残留がまだ存在します。</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>最後に観測された使用量</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>使用量更新エラー</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>拡張モードサービスで自動ファイルコミットのスキップを確認できなかったため、直接電源操作をキャンセルしました。</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>このディレクトリには大文字と小文字のみが異なる複数のエントリ（%1 と %2）が存在するため、UWF は曖昧さなくコミットできません。</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · %n 個の親フォルダーまたはキーを保持</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>%n 個の分岐を読み取れませんでした。検出済みの内容で続行するか、失敗した項目のみ再試行してください。</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n 個のファイル</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n 個のフォルダー</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n 件の項目はすでに除外リストに含まれています。</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n 個のキー</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>%n 件のレジストリ操作が失敗しました。</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n 個の値</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n 件の項目を次の場所に保存しました：
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>ボリュームのルートは削除できません。</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>すでに除外リストに含まれています: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>処理可能な対象のみを削除してコミットします。スキップされた項目とその親フォルダーまたはキーは保持されます。</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>アクティブなハイブからレジストリ変更を削除してコミットします。この操作は元に戻せません。</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Disk オーバーレイの保存場所</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>オーバーレイの重大しきい値に達しました。再起動しても永続オーバーレイデータは保持されます。永続オーバーレイを消去するか、オーバーレイ設定を調整してください。</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>オーバーレイの警告しきい値に達しました。再起動しても永続オーバーレイデータは保持されます。永続オーバーレイを消去するか、オーバーレイ設定を調整してください。</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>レジストリキーが見つかりません: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>ボリュームのルートではなくサブフォルダーを選択してください。</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>一部の変更はすでに書き込まれている可能性があります。システム状態は自動的に更新されます。「確認して適用」を再度開いて残りの変更を再試行してください。</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>一部の親フォルダーまたはキーは保持されます</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>以前選択していたレジストリキーは利用できなくなりました。</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>以前選択していたレジストリ値は利用できなくなりました。</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>このモードではこのレジストリキーを選択できません: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1（設定済み）</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>設定された警告または重大しきい値がオーバーレイ最大容量以上のため、オーバーレイが満杯になる前に通知されない場合があります。</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>ボリュームのルートは診断表示専用であり、コミットできません。</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>次回起動時の永続データ消去をキャンセル</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>予定されている消去要求をキャンセルします。次回起動時は UWF が無効になるため、永続オーバーレイは読み込まれません。</translation></message>
+    <message><source>Critical Off</source><translation>重大 オフ</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>次回起動時に UWF を無効にし、現在の読み取り専用メディア制限を直ちに解除します。</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>UWF を無効にすると、この起動の残り時間で読み取り専用メディアのコミット制限が直ちに解除され、再起動までボリューム全体のコミットと HORM がブロックされます。</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>HORM の有効化と UWF 保護の変更は同時に適用できません。</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>ボリューム全体のコミットと UWF 保護の変更は同時に適用できません。先にボリューム全体のコミットを適用してから、UWF 保護を変更してください。</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>ボリューム全体のコミットは下書きで保留中であり、まだ開始されていません。確定すると下書きから削除されます。</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>ボリューム全体のコミットモードが有効なため、個別のファイルおよびレジストリのコミットは利用できません。</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>ボリューム全体のコミットモードが有効なため、新しい変更は直接保存されます。レジストリの削除のみ利用できます。</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>HORM はまだ有効になっていません。確定すると、システムを変更せずに保留中の有効化を下書きから削除します。</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>HORM は現在のセッションでまだ有効です。確定すると、システムを変更せずに保留中の無効化を下書きから削除します。</translation></message>
+    <message><source>Last refresh error</source><translation>前回の更新エラー</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>次回セッション: 引き続き %1 の対象です</translation></message>
+    <message><source>Not processed</source><translation>未処理</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>操作がキャンセルされたため処理されませんでした。</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>操作が中断されたため処理されませんでした。</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>読み取り専用メディアモードには RAM が必要です。適用する前にオーバーレイ詳細設定で無効にしてください。</translation></message>
+    <message><source>Remove from draft</source><translation>下書きから削除</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>保留中の HORM 無効化を下書きから削除しますか？</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>保留中の HORM 有効化を下書きから削除しますか？</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>保留中のボリューム全体のコミットを下書きから削除しますか？</translation></message>
+    <message><source>Restore for next session</source><translation>次回セッション用に復元</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>明示的に保持されます（ディスクオーバーレイの既定を上書き）。適用後の次回起動時に有効になります。</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>互換モードで実行中です。この Windows エディションでは Unified Write Filter がサポートされていない可能性があります。利用可否を確認するか、再読み込みしてください。</translation></message>
+    <message><source>Suppressed until restart</source><translation>再起動まで抑制中</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>この起動中に UWF フィルターの状態がすでに変更されました。ボリューム全体のコミットを使用する前に再起動してください。</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>この構成スナップショットには、現在のセッションで UWF を無効にする必要がある設定が含まれます。実行前に UWF を無効にして再起動してください。このスクリプトのファイルおよびレジストリ除外は追加適用され、既存の除外は削除されません。</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>このフォルダーは UWF で保護されたボリューム上にあるため、UWF.ini はオーバーレイに書き込まれました。再起動後も保持するには UWF.ini をディスクにコミットしてください（ファイル除外の追加は再起動後にのみ有効になります）。</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>このパスは現在のセッションのファイル除外に該当するため、コミットできません。
+除外: %1</translation></message>
+    <message><source>Warning Off</source><translation>警告 オフ</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>この構成スナップショットには、現在のセッションで UWF を無効にする必要がある設定が含まれます。実行前に UWF を無効にして再起動してください。このスクリプトには保留中の変更による明示的な除外削除が含まれます。その他の既存のファイルおよびレジストリ除外は保持されます。</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>このフォルダーは UWF で保護されたボリューム上にあるため、UWF.ini はオーバーレイに書き込まれ、再起動後に失われます。この場所では個別ファイルのコミットは利用できません。再起動前に UWF.ini を保護されていないボリュームへコピーしてください。</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>レジストリキー %1 にアクセスできません: %2</translation></message>
+    <message><source>Files or folders…</source><translation>ファイルまたはフォルダー…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>除外リストに追加するファイルまたはフォルダーを参照して選択します。</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>除外リストに追加するレジストリキーを参照して選択します。</translation></message>
+    <message><source>Enter path…</source><translation>パスを入力…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>除外リストに追加するファイルまたはフォルダーのパスを入力します。</translation></message>
+    <message><source>Add file exclusion</source><translation>ファイル除外の追加</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>このボリューム上のファイルまたはフォルダーのパスを入力してください。まだ存在しないパスも指定できます。</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>HKEY_LOCAL_MACHINE 配下のレジストリキーのパスを入力してください。まだ存在しないキーも指定できます。</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>%1 の完全パス、または \ で始まるボリューム相対パスを指定できます。</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>\ で始まるボリューム相対パスを入力してください。</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>このボリューム上のパスを入力してください。</translation></message>
+    <message><source>Example: %1</source><translation>例: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>末尾にバックスラッシュがあるパスはフォルダー内のファイルを除外しません。フォルダーとその内容を除外するには末尾のバックスラッシュを削除してください。</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>末尾にバックスラッシュがあるキーは配下のサブキーや値を除外しません。キーとそのサブキーを除外するには末尾のバックスラッシュを削除してください。</translation></message>
+    <message><source>Will be added as</source><translation>追加されるパス</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>参照にはドライブ文字が必要です。代わりにボリューム相対パスを入力してください。</translation></message>
 </context>
 </TS>

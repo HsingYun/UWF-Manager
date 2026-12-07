@@ -48,6 +48,61 @@
         </message>
     </context>
     <context>
+        <name>QScrollBar</name>
+        <message>
+            <source>Scroll here</source>
+            <translation>Прокрутить сюда</translation>
+        </message>
+        <message>
+            <source>Left edge</source>
+            <translation>К левой границе</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>Вверх</translation>
+        </message>
+        <message>
+            <source>Right edge</source>
+            <translation>К правой границе</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>Вниз</translation>
+        </message>
+        <message>
+            <source>Page left</source>
+            <translation>На страницу влево</translation>
+        </message>
+        <message>
+            <source>Page up</source>
+            <translation>На страницу вверх</translation>
+        </message>
+        <message>
+            <source>Page right</source>
+            <translation>На страницу вправо</translation>
+        </message>
+        <message>
+            <source>Page down</source>
+            <translation>На страницу вниз</translation>
+        </message>
+        <message>
+            <source>Scroll left</source>
+            <translation>Прокрутить влево</translation>
+        </message>
+        <message>
+            <source>Scroll up</source>
+            <translation>Прокрутить вверх</translation>
+        </message>
+        <message>
+            <source>Scroll right</source>
+            <translation>Прокрутить вправо</translation>
+        </message>
+        <message>
+            <source>Scroll down</source>
+            <translation>Прокрутить вниз</translation>
+        </message>
+    </context>
+    <context>
         <name>QUnicodeControlCharacterMenu</name>
         <message>
             <source>LRM Left-to-right mark</source>

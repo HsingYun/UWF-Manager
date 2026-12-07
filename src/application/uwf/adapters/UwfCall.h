@@ -8,8 +8,10 @@
 namespace uwf::app {
 [[nodiscard]] WriteEffect uwfWriteEffect(compat::Effect effect);
 [[nodiscard]] OperationFailureKind uwfFailureKind(compat::ErrorKind kind);
+[[nodiscard]] OperationFailure uwfOperationFailure(const compat::Failure& failure);
 [[nodiscard]] std::string uwfDiagnostics(const compat::Error& error);
 [[noreturn]] void throwUwfOperationError(const compat::Error& error);
+[[nodiscard]] compat::Response uwfWriteResponse(const compat::Uwf& system, const compat::Request& request, const compat::Context& context = {});
 [[nodiscard]] WriteEffect callUwfWrite(const compat::Uwf& system, const compat::Request& request, const compat::Context& context = {});
 
 // Translate compatibility failures while preserving typed cancellation and write effects.

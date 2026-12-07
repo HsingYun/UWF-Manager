@@ -4,9 +4,9 @@
 
 #include <QAbstractTableModel>
 #include <QStringView>
-#include <optional>
 
 #include "application/registry/contracts/RegistryValueInfo.h"
+#include "presentation/viewmodels/common/ModelPublishGate.h"
 
 namespace uwf::presentation {
 class RegistryValueModel final : public QAbstractTableModel {
@@ -39,7 +39,6 @@ class RegistryValueModel final : public QAbstractTableModel {
   void publishRows(QList<Row> rows);
   Selection m_selection;
   QList<Row> m_rows;
-  std::optional<QList<Row>> m_pendingRows;
-  bool m_publishing = false;
+  LatestPublishGate<QList<Row>> m_publishGate;
 };
 }  // namespace uwf::presentation

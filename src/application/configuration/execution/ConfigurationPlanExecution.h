@@ -6,16 +6,20 @@
 #include <functional>
 #include <string_view>
 
-#include "application/configuration/contracts/ConfigurationRepository.h"
+#include "application/configuration/contracts/ConfigurationActions.h"
 
 namespace uwf::app {
 struct PreparedConfigurationPhase {
   ConfigurationPhase phase{};
-  ConfigurationRepository::WriteOperation write{};
+  std::function<ConfigurationApplyResult(const OverlayPolicySnapshot&)> write{};
 };
 struct ConfigurationObservations {
   OverlayPolicySnapshot policy;
-  std::optional<OverlayMaintenanceSnapshot> maintenance;
+  std::optional<OverlayMaintenanceDetails> maintenance;
+  [[nodiscard]] std::optional<OverlayMaintenanceSnapshot> takeMaintenance() && {
+    if (!maintenance) return {};
+    return OverlayMaintenanceSnapshot{std::move(*maintenance), std::move(policy)};
+  }
 };
 // Log only exceptions converted into a result at this boundary. Failed results
 // returned by a repository are already logged by their operation owner.
@@ -23,6 +27,6 @@ void logConfigurationException(std::string_view context, std::exception_ptr erro
 // Admission checks published memory against the reviewed snapshot. Successful
 // receipts supply later baselines; execution never refreshes the repository.
 [[nodiscard]] ConfigurationApplyResult executeConfigurationPlan(const ConfigurationPlan& plan, const std::vector<PreparedConfigurationPhase>& phases,
-                                                                const OverlayPolicySnapshot& published,
-                                                                const std::function<ConfigurationObservations()>& publishedAfterExecution = {});
+                                                                ConfigurationObservations published,
+                                                                const std::function<ConfigurationObservations(bool includeMaintenance)>& readPublished);
 }  // namespace uwf::app

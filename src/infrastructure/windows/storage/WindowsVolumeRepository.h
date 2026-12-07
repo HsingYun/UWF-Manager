@@ -9,11 +9,10 @@
 #include "infrastructure/windows/management/wmi/WmiOperations.h"
 
 namespace uwf::windows {
-using PhysicalVolumeReader = std::function<core::PhysicalVolumeFacts(const std::string&)>;
+using VolumeInventoryReader = std::function<std::vector<core::VolumeInfo>(std::stop_token)>;
+using PhysicalVolumeReader = std::function<core::PhysicalVolumeFacts(const std::string&, std::stop_token)>;
 // Explicit transports stay isolated unless a fallback is supplied.
-[[nodiscard]] std::shared_ptr<app::VolumeRepository> windowsVolumeRepository(wmi::WmiOperations& inventory,
-                                                                             std::shared_ptr<const app::VolumeRepository> fallback = {},
+[[nodiscard]] std::shared_ptr<app::VolumeRepository> windowsVolumeRepository(wmi::WmiOperations& inventory, VolumeInventoryReader fallback = {},
                                                                              PhysicalVolumeReader physical = {});
-[[nodiscard]] std::shared_ptr<app::VolumeRepository> win32VolumeRepository();
 [[nodiscard]] std::shared_ptr<app::VolumeRepository> systemVolumeRepository();
 }  // namespace uwf::windows

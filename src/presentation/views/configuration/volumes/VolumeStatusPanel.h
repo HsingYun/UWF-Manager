@@ -5,21 +5,20 @@
 #include <QWidget>
 #include <memory>
 
-#include "presentation/viewmodels/configuration/VolumeStatusViewModel.h"
+#include "presentation/viewmodels/configuration/VolumeConfigurationViewModel.h"
 
-class QLabel;
 class QComboBox;
-class QHBoxLayout;
+class QLayout;
 
 namespace uwf::ui {
 class Notice;
-
 class SwitchButton;
+class TextLabel;
 
 class VolumeStatusPanel : public QWidget {
   Q_OBJECT
  public:
-  VolumeStatusPanel(std::shared_ptr<presentation::VolumeStatusViewModel> model, QWidget* parent = nullptr);
+  explicit VolumeStatusPanel(std::shared_ptr<presentation::VolumeConfigurationViewModel> model, QWidget* parent = nullptr);
 
   void setUnsupported(const QString& reason);
   // Adds a persistent warning without changing control availability.
@@ -32,11 +31,11 @@ class VolumeStatusPanel : public QWidget {
 
   Notice* m_banner = nullptr;
 
-  QLabel* m_protectCur = nullptr;
+  TextLabel* m_protectCur = nullptr;
   SwitchButton* m_protectNext = nullptr;
   QComboBox* m_bindNext = nullptr;
 
-  std::shared_ptr<presentation::VolumeStatusViewModel> m_viewModel;
+  std::shared_ptr<presentation::VolumeConfigurationViewModel> m_viewModel;
   // Retained across editor rendering.
   bool m_hasStickyNotice = false;
   QLayout* m_cardLayout = nullptr;

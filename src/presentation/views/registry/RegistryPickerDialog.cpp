@@ -2,37 +2,42 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/views/registry/RegistryPickerDialog.h"
 
-#include <QBrush>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QItemSelectionModel>
-#include <QLabel>
 #include <QLineEdit>
-#include <QMouseEvent>
+#include <QPersistentModelIndex>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTableView>
 #include <QTreeView>
 #include <QVBoxLayout>
 #include <memory>
+#include <utility>
 
+#include "application/identity/contracts/ObjectIdentity.h"
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/clipboard/ClipboardText.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/feedback/ContentState.h"
+#include "presentation/controls/inputs/LinkButton.h"
 #include "presentation/controls/layout/FlowLayout.h"
 #include "presentation/controls/layout/Surface.h"
 #include "presentation/controls/navigation/CommandMenu.h"
 #include "presentation/controls/tables/ItemDelegate.h"
 #include "presentation/controls/tables/TablePresentation.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogAppearance.h"
 #include "presentation/dialogs/DialogLayout.h"
+#include "presentation/dialogs/ModalExecution.h"
 #include "presentation/models/ItemRoles.h"
 
 namespace uwf::ui {
@@ -46,7 +51,7 @@ RegistryPickerDialog::RegistryPickerDialog(std::shared_ptr<presentation::Registr
     : PanelDialog(parent), m_viewModel(std::move(model)) {
   setWindowTitle(title);
   buildUi();
-  populateRootHives();
+  expandMachineRoot();
 }
 
 void RegistryPickerDialog::buildUi() {
@@ -55,6 +60,13 @@ void RegistryPickerDialog::buildUi() {
   auto* frame = new DialogLayout(this, DialogContent::Scrollable, QSize(design::panelWidth, design::panelHeight), QSize(720, 500));
   auto* root = frame->body();
   root->setSpacing(16);
+  buildAddressBar(root);
+  buildBrowserSplitter(root);
+  buildSelectionSummary(root, frame);
+  refreshSelectionLabels();
+}
+
+void RegistryPickerDialog::buildAddressBar(QVBoxLayout* root) {
   auto* address = new QHBoxLayout();
   address->setSpacing(10);
   m_addressBar = new QLineEdit(this);
@@ -66,16 +78,16 @@ void RegistryPickerDialog::buildUi() {
   addressFont.setFamilies(DesignSystem::monospaceFamilies());
   addressFont.setPixelSize(12);
   m_addressBar->setFont(addressFont);
-  auto* go = new QPushButton(ThemeManager::instance().icon(QStringLiteral(":/icons/arrow.svg")), {}, this);
-  go->setProperty("designRole", "quiet");
+  auto* go = new QPushButton(QIcon(QStringLiteral(":/icons/arrow.svg")), {}, this);
+  setButtonRole(go, ButtonRole::Quiet);
   go->setObjectName(QStringLiteral("registryGoButton"));
-  go->setProperty("accessibleName", I18n::tr("Navigate to registry path"));
+  setAccessibleLabel(go, I18n::tr("Navigate to registry path"));
   go->setToolTip(I18n::tr("Navigate to registry path"));
   go->setFixedSize(36, 36);
-  auto* refresh = new QPushButton(ThemeManager::instance().icon(QStringLiteral(":/icons/refresh.svg")), {}, this);
+  auto* refresh = new QPushButton(QIcon(QStringLiteral(":/icons/refresh.svg")), {}, this);
   refresh->setObjectName(QStringLiteral("registryRefreshButton"));
-  refresh->setProperty("designRole", "quiet");
-  refresh->setProperty("accessibleName", I18n::tr("Refresh"));
+  setButtonRole(refresh, ButtonRole::Quiet);
+  setAccessibleLabel(refresh, I18n::tr("Refresh"));
   refresh->setToolTip(I18n::tr("Refresh"));
   refresh->setFixedSize(36, 36);
   connect(go, &QPushButton::clicked, this, &RegistryPickerDialog::onAddressBarReturnPressed);
@@ -86,15 +98,20 @@ void RegistryPickerDialog::buildUi() {
   root->addLayout(address);
   connect(m_addressBar, &QLineEdit::returnPressed, this, &RegistryPickerDialog::onAddressBarReturnPressed);
   connect(m_addressBar, &QLineEdit::textChanged, this, [this](const QString& text) {
+    if (!(m_pendingRefreshRestore && m_pendingRefreshRestore->valueName && m_viewModel->accessError())) clearNavigationNotice();
     if (text.isEmpty()) {
+      m_pendingRefreshRestore.reset();
+      m_exactAddressLookup.clear();
+      m_viewModel->cancelNavigation();
       m_tree->clearSelection();
       m_valueTable->clearSelection();
-      populateRootHives();
       refreshSelectionLabels();
       updateOkButton();
     }
   });
+}
 
+void RegistryPickerDialog::buildBrowserSplitter(QVBoxLayout* root) {
   auto* surface = new Surface(design::Color::Surface, this);
   surface->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
   surface->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 6);
@@ -107,9 +124,9 @@ void RegistryPickerDialog::buildUi() {
   split->setChildrenCollapsible(false);
   m_tree = new QTreeView(split);
   m_tree->setObjectName(QStringLiteral("registryTree"));
-  m_tree->verticalScrollBar()->setProperty("designThinScrollBar", true);
-  m_tree->horizontalScrollBar()->setProperty("designThinScrollBar", true);
-  m_tree->setProperty("designSoftSurface", true);
+  setThinScrollBar(m_tree->verticalScrollBar(), true);
+  setThinScrollBar(m_tree->horizontalScrollBar(), true);
+  setSoftSurface(m_tree, true);
   m_tree->setHeaderHidden(true);
   m_tree->setUniformRowHeights(true);
   m_tree->setIndentation(16);
@@ -128,36 +145,72 @@ void RegistryPickerDialog::buildUi() {
   connect(m_tree, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
     const auto index = m_tree->indexAt(point);
     if (!index.isValid()) return;
-    CommandMenu menu(this);
+    OwnedModal<CommandMenu> menu(this);
     const auto path = index.data(presentation::PathRole).toString();
-    menu.addAction(ThemeManager::instance().icon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy path"), &menu,
-                   [path] { static_cast<void>(writeClipboardText(path)); });
-    auto* expand = menu.addAction(ThemeManager::instance().icon(QStringLiteral(":/icons/chevron.svg")),
-                                  m_tree->isExpanded(index) ? I18n::tr("Collapse") : I18n::tr("Expand"), &menu,
-                                  [this, index] { m_tree->setExpanded(index, !m_tree->isExpanded(index)); });
+    menu->addAction(QIcon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy path"), menu.get(), [path] { static_cast<void>(writeClipboardText(path)); });
+    const QPersistentModelIndex persistent(index);
+    auto* expand = menu->addAction(QIcon(QStringLiteral(":/icons/chevron.svg")), m_tree->isExpanded(index) ? I18n::tr("Collapse") : I18n::tr("Expand"),
+                                   menu.get(), [this, persistent] {
+                                     if (persistent.isValid()) m_tree->setExpanded(persistent, !m_tree->isExpanded(persistent));
+                                   });
     expand->setEnabled(m_viewModel->hasChildren(index));
-    menu.exec(m_tree->viewport()->mapToGlobal(point));
+    menu->exec(m_tree->viewport()->mapToGlobal(point));
   });
   connect(m_tree, &QTreeView::expanded, this, [this](const QModelIndex& index) {
     if (m_tree->isExpanded(index)) m_viewModel->loadChildren(index);
   });
   connect(m_tree->selectionModel(), &QItemSelectionModel::selectionChanged, this, &RegistryPickerDialog::onTreeSelectionChanged);
-  connect(m_viewModel.get(), &presentation::RegistryPickerViewModel::rootsLoaded, this, [this] {
-    for (int row = 0; row < m_viewModel->rowCount(); ++row) {
-      const auto index = m_viewModel->index(row, 0);
-      if (index.data().toString() == QLatin1String("HKEY_LOCAL_MACHINE")) m_tree->expand(index);
-    }
-  });
-  connect(m_viewModel.get(), &presentation::RegistryPickerViewModel::navigationFinished, this, [this](const QModelIndex& current) {
-    if (!current.isValid()) {
-      m_tree->selectionModel()->clear();
-      if (m_valueTable) m_valueTable->selectionModel()->clear();
-      return;
-    }
-    for (auto ancestor = current.parent(); ancestor.isValid(); ancestor = ancestor.parent()) m_tree->expand(ancestor);
-    m_tree->setCurrentIndex(current);
-    m_tree->scrollTo(current);
-  });
+  connect(m_viewModel.get(), &presentation::RegistryPickerViewModel::rootsLoaded, this, &RegistryPickerDialog::expandMachineRoot);
+  connect(m_viewModel.get(), &presentation::RegistryPickerViewModel::navigationStateChanged, this, &RegistryPickerDialog::updateOkButton);
+  connect(m_viewModel.get(), &presentation::RegistryPickerViewModel::navigationFinished, this,
+          [this](const presentation::RegistryPickerViewModel::NavigationResult& result) {
+            using NavStatus = presentation::RegistryPickerViewModel::NavigationResult::Status;
+            const auto& current = result.index;
+            const QString lookup = std::exchange(m_exactAddressLookup, QString{});
+            const bool restoringRefresh = m_pendingRefreshRestore.has_value();
+            const bool accessFailedOnRestore = restoringRefresh && result.status == NavStatus::AccessFailed;
+            if (!current.isValid() || !m_viewModel->flags(current).testFlag(Qt::ItemIsSelectable) || accessFailedOnRestore) {
+              m_pendingRefreshRestore.reset();
+              {
+                const QScopedValueRollback applying(m_applyingNavigation, true);
+                m_tree->selectionModel()->clear();
+                if (m_valueTable) m_valueTable->selectionModel()->clear();
+              }
+              if (current.isValid()) {
+                for (auto ancestor = current.parent(); ancestor.isValid(); ancestor = ancestor.parent()) m_tree->expand(ancestor);
+                m_tree->scrollTo(current);
+              }
+              if (result.status == NavStatus::AccessFailed) {
+                const QString target = !result.failedKey.isEmpty() ? result.failedKey : lookup;
+                const QString detail = result.errorMessage.isEmpty() ? I18n::tr("Unable to access this registry key") : result.errorMessage;
+                m_navigationNotice = target.isEmpty() ? I18n::tr("Failed to enumerate registry keys: %1").arg(detail)
+                                                      : I18n::tr("Unable to access registry key %1: %2").arg(target, detail);
+              } else if (result.status == NavStatus::Resolved && current.isValid() && !lookup.isEmpty()) {
+                m_navigationNotice = I18n::tr("This registry key cannot be selected in this mode: %1").arg(current.data(presentation::PathRole).toString());
+              } else if (!lookup.isEmpty()) {
+                m_navigationNotice = I18n::tr("Registry key not found: %1").arg(lookup);
+              } else if (restoringRefresh) {
+                m_navigationNotice = I18n::tr("The previously selected registry key is no longer available.");
+              }
+              refreshSelectionLabels();
+              updateOkButton();
+              return;
+            }
+            const QString resolvedPath = current.data(presentation::PathRole).toString();
+            if (m_pendingRefreshRestore && (!m_pendingRefreshRestore->valueName || !app::equalObjectNames(resolvedPath, m_pendingRefreshRestore->key)))
+              m_pendingRefreshRestore.reset();
+            m_navigationNotice.clear();
+            for (auto ancestor = current.parent(); ancestor.isValid(); ancestor = ancestor.parent()) m_tree->expand(ancestor);
+            {
+              const QScopedValueRollback applying(m_applyingNavigation, true);
+              m_tree->setCurrentIndex(current);
+            }
+            m_tree->scrollTo(current);
+            syncAddressBar();
+            refreshSelectionLabels();
+            updateOkButton();
+            tryRestoreRefreshedValue();
+          });
   connect(m_viewModel.get(), &presentation::RegistryPickerViewModel::childrenLoadFailed, this,
           [this](const QModelIndex& index, const QString&) { m_tree->collapse(index); });
   split->addWidget(m_tree);
@@ -169,45 +222,32 @@ void RegistryPickerDialog::buildUi() {
   connect(m_valueTable, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
     const auto index = m_valueTable->indexAt(point);
     if (!index.isValid()) return;
-    CommandMenu menu(this);
+    OwnedModal<CommandMenu> menu(this);
     const auto name = index.siblingAtColumn(0).data().toString();
-    menu.addAction(ThemeManager::instance().icon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy name"), &menu,
-                   [name] { static_cast<void>(writeClipboardText(name)); });
+    menu->addAction(QIcon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy name"), menu.get(), [name] { static_cast<void>(writeClipboardText(name)); });
     const auto path = currentKeyPath();
-    menu.addAction(ThemeManager::instance().icon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy path"), &menu,
-                   [path] { static_cast<void>(writeClipboardText(path)); });
-    menu.exec(m_valueTable->viewport()->mapToGlobal(point));
+    menu->addAction(QIcon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy path"), menu.get(), [path] { static_cast<void>(writeClipboardText(path)); });
+    menu->exec(m_valueTable->viewport()->mapToGlobal(point));
   });
   m_valueTable->setModel(&m_viewModel->valueModel());
-  configureReportTable(m_valueTable);
-  auto valueFont = m_valueTable->font();
-  valueFont.setPixelSize(13);
-  m_valueTable->setFont(valueFont);
-  m_valueTable->verticalHeader()->hide();
-  m_valueTable->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-  m_valueTable->verticalHeader()->setDefaultSectionSize(38);
-  m_valueTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  m_valueTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-  m_valueTable->setSelectionMode(supportsValueSelection() ? QAbstractItemView::SingleSelection : QAbstractItemView::NoSelection);
+  configureReportTable(m_valueTable, {.selectionMode = supportsValueSelection() ? QAbstractItemView::SingleSelection : QAbstractItemView::NoSelection,
+                                      .rowHeight = 38,
+                                      .clearSelectionOnBlankClick = supportsValueSelection()});
   m_valueTable->setMouseTracking(true);
-  m_valueTable->setWordWrap(false);
-  m_valueTable->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
   auto* header = m_valueTable->horizontalHeader();
-  header->setFixedHeight(design::tableHeaderHeight);
   header->setSectionResizeMode(QHeaderView::Interactive);
   header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   header->resizeSection(0, 145);
   header->resizeSection(1, 112);
   header->setStretchLastSection(true);
   connect(m_valueTable->selectionModel(), &QItemSelectionModel::selectionChanged, this, &RegistryPickerDialog::onValueSelectionChanged);
-  m_valueTable->viewport()->installEventFilter(this);
   m_valueTable->viewport()->setMouseTracking(true);
   m_details->addWidget(m_valueTable);
   m_accessError = new ContentState(m_details, ContentState::ScrollMode::SelfManaged);
   m_accessError->setObjectName(QStringLiteral("registryAccessError"));
   m_accessError->setText(I18n::tr("Unable to access this registry key"), I18n::tr("Choose another key, or check access permissions and try again."));
-  m_accessError->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/lock.svg")), design::Color::Danger);
-  m_accessError->setAction(I18n::tr("Retry"), ThemeManager::instance().icon(QStringLiteral(":/icons/refresh.svg")));
+  m_accessError->setIcon(QIcon(QStringLiteral(":/icons/lock.svg")), design::Color::Danger);
+  m_accessError->setAction(I18n::tr("Retry"), QIcon(QStringLiteral(":/icons/refresh.svg")));
   connect(m_accessError, &ContentState::actionRequested, this, &RegistryPickerDialog::onRefresh);
   auto* error = new QWidget(m_accessError);
   auto* errorLayout = new QVBoxLayout(error);
@@ -232,7 +272,9 @@ void RegistryPickerDialog::buildUi() {
   split->setSizes({232, 798});
   surfaceLayout->addWidget(split);
   root->addWidget(surface, 1);
+}
 
+void RegistryPickerDialog::buildSelectionSummary(QVBoxLayout* root, DialogLayout* frame) {
   auto* selection = new Surface(design::Color::SurfaceSoft, this);
   selection->setBorder(Qt::LeftEdge | Qt::TopEdge | Qt::RightEdge | Qt::BottomEdge, 6);
   root->addWidget(selection);
@@ -256,10 +298,10 @@ void RegistryPickerDialog::buildUi() {
   m_keyLabel->setFont(keyFont);
   m_keyLabel->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(m_keyLabel, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
-    CommandMenu menu(m_keyLabel);
-    auto* copy = menu.addAction(ThemeManager::instance().icon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy path"));
-    connect(copy, &QAction::triggered, &menu, [this] { static_cast<void>(writeClipboardText(currentKeyPath())); });
-    menu.exec(m_keyLabel->mapToGlobal(point));
+    OwnedModal<CommandMenu> menu(m_keyLabel);
+    auto* copy = menu->addAction(QIcon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy path"));
+    connect(copy, &QAction::triggered, menu.get(), [this] { static_cast<void>(writeClipboardText(currentKeyPath())); });
+    menu->exec(m_keyLabel->mapToGlobal(point));
   });
   description->addWidget(m_keyLabel);
   auto* scopeHost = new QWidget(selection);
@@ -273,22 +315,16 @@ void RegistryPickerDialog::buildUi() {
   m_valueLabel->setColorRole(design::Color::Faint);
   m_valueLabel->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(m_valueLabel, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
-    CommandMenu menu(m_valueLabel);
-    auto* copy = menu.addAction(ThemeManager::instance().icon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy selection"));
-    connect(copy, &QAction::triggered, &menu, [this] {
+    OwnedModal<CommandMenu> menu(m_valueLabel);
+    auto* copy = menu->addAction(QIcon(QStringLiteral(":/icons/copy.svg")), I18n::tr("Copy selection"));
+    connect(copy, &QAction::triggered, menu.get(), [this] {
       const auto value = currentValueName();
       static_cast<void>(writeClipboardText(currentKeyPath() + (value ? u'\n' + (value->isEmpty() ? I18n::tr("(Default)") : *value) : QString{})));
     });
-    menu.exec(m_valueLabel->mapToGlobal(point));
+    menu->exec(m_valueLabel->mapToGlobal(point));
   });
   scope->addWidget(m_valueLabel);
-  m_wholeKey = new QPushButton(I18n::tr("Use the whole key, including all subkeys"), selection);
-  m_wholeKey->setProperty("designRole", "link");
-  m_wholeKey->setProperty("designPaddingX", 0);
-  auto scopeFont = m_wholeKey->font();
-  scopeFont.setPixelSize(12);
-  m_wholeKey->setFont(scopeFont);
-  m_wholeKey->setFixedHeight(30);
+  m_wholeKey = createLinkButton(I18n::tr("Use the whole key, including all subkeys"), {}, selection, {.iconSize = 0, .fixedHeight = 30});
   connect(m_wholeKey, &QPushButton::clicked, m_valueTable, &QTableView::clearSelection);
   scope->addWidget(m_wholeKey);
   description->addWidget(scopeHost);
@@ -304,7 +340,13 @@ void RegistryPickerDialog::buildUi() {
   });
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
   frame->setActions(buttons);
-  refreshSelectionLabels();
+}
+
+void RegistryPickerDialog::expandMachineRoot() {
+  for (int row = 0; row < m_viewModel->rowCount(); ++row) {
+    const auto index = m_viewModel->index(row, 0);
+    if (index.data().toString() == QLatin1String("HKEY_LOCAL_MACHINE")) m_tree->expand(index);
+  }
 }
 
 void RegistryPickerDialog::populateRootHives() {
@@ -313,35 +355,99 @@ void RegistryPickerDialog::populateRootHives() {
 }
 
 void RegistryPickerDialog::onRefresh() {
-  // Restores the current path or its deepest accessible ancestor after rebuilding.
   const QString currentPath = currentKeyPath();
+  auto currentValue = currentValueName();
+  if (!currentValue && m_pendingRefreshRestore && m_pendingRefreshRestore->valueName && app::equalObjectNames(currentPath, m_pendingRefreshRestore->key))
+    currentValue = m_pendingRefreshRestore->valueName;
+  m_exactAddressLookup.clear();
+  m_navigationNotice.clear();
+  m_pendingRefreshRestore.reset();
   populateRootHives();
-  if (!currentPath.isEmpty()) navigateTo(currentPath);
+  if (!currentPath.isEmpty()) {
+    m_pendingRefreshRestore = RefreshRestore{currentPath, currentValue};
+    // Deletion mode and explicit value selections require exact restoration so
+    // refresh never silently broadens a target to a parent key or whole subtree.
+    const auto mode = (m_viewModel->mode() == Mode::DeleteValue || currentValue.has_value())
+                          ? presentation::RegistryPickerViewModel::NavigationMode::Exact
+                          : presentation::RegistryPickerViewModel::NavigationMode::FallbackToAncestor;
+    navigateTo(currentPath, mode);
+    updateOkButton();
+  }
+}
+
+void RegistryPickerDialog::syncAddressBar() {
+  const QString key = currentKeyPath();
+  // Programmatic address updates do not trigger keyboard navigation.
+  if (!key.isEmpty() && m_addressBar->text() != key) {
+    const QSignalBlocker block(m_addressBar);
+    m_addressBar->setText(key);
+  }
 }
 
 void RegistryPickerDialog::onTreeSelectionChanged() {
-  const QString key = currentKeyPath();
-  // Programmatic address updates do not trigger keyboard navigation.
-  if (!key.isEmpty()) m_addressBar->setText(key);
-  refreshValueTable(key);
+  if (!m_applyingNavigation) {
+    m_pendingRefreshRestore.reset();
+    m_exactAddressLookup.clear();
+    m_navigationNotice.clear();
+    m_viewModel->cancelNavigation();
+  }
+  syncAddressBar();
+  refreshValueTable(currentKeyPath());
   refreshSelectionLabels();
   updateOkButton();
 }
 
 void RegistryPickerDialog::onValueSelectionChanged() {
+  if (!m_applyingNavigation) m_pendingRefreshRestore.reset();
   refreshSelectionLabels();
   updateOkButton();
 }
 
-bool RegistryPickerDialog::eventFilter(QObject* obj, QEvent* ev) {
-  if (supportsValueSelection() && m_valueTable && obj == m_valueTable->viewport() && ev->type() == QEvent::MouseButtonPress) {
-    const auto* me = static_cast<QMouseEvent*>(ev);
-    if (!m_valueTable->indexAt(me->pos()).isValid()) {
-      // Clearing the value selection restores whole-key selection.
-      m_valueTable->clearSelection();
+void RegistryPickerDialog::clearNavigationNotice() {
+  if (m_navigationNotice.isEmpty()) return;
+  m_navigationNotice.clear();
+  refreshSelectionLabels();
+}
+
+void RegistryPickerDialog::tryRestoreRefreshedValue() {
+  if (!m_pendingRefreshRestore || !m_pendingRefreshRestore->valueName || m_viewModel->navigating() || m_viewModel->valuesLoading()) return;
+  if (!app::equalObjectNames(currentKeyPath(), m_pendingRefreshRestore->key)) {
+    m_pendingRefreshRestore.reset();
+    updateOkButton();
+    return;
+  }
+  if (const auto& error = m_viewModel->accessError()) {
+    // Keep the tree selection, error details, and Retry action intact while
+    // retaining m_pendingRefreshRestore so OK stays disabled (never broadening
+    // to whole-key selection) and Retry can re-attempt restoring the exact value.
+    const QString target = error->key.isEmpty() ? m_pendingRefreshRestore->key : error->key;
+    const QString detail = error->message.isEmpty() ? I18n::tr("Unable to access this registry key") : error->message;
+    m_navigationNotice = I18n::tr("Unable to access registry key %1: %2").arg(target, detail);
+    refreshSelectionLabels();
+    updateOkButton();
+    return;
+  }
+  const auto restore = std::exchange(m_pendingRefreshRestore, std::nullopt);
+  const auto& values = m_viewModel->valueModel();
+  for (int row = 0; row < values.rowCount(); ++row) {
+    const auto index = values.index(row, 0);
+    if (!index.flags().testFlag(Qt::ItemIsSelectable)) continue;
+    if (app::equalObjectNames(index.data(presentation::RegistryValueModel::NameRole).toString(), *restore->valueName)) {
+      m_navigationNotice.clear();
+      const QScopedValueRollback applying(m_applyingNavigation, true);
+      m_valueTable->selectRow(row);
+      m_valueTable->scrollTo(index);
+      return;
     }
   }
-  return PanelDialog::eventFilter(obj, ev);
+  {
+    const QScopedValueRollback applying(m_applyingNavigation, true);
+    m_tree->selectionModel()->clear();
+    if (m_valueTable) m_valueTable->selectionModel()->clear();
+  }
+  m_navigationNotice = I18n::tr("The previously selected registry value is no longer available.");
+  refreshSelectionLabels();
+  updateOkButton();
 }
 
 void RegistryPickerDialog::refreshValueTable(const QString& keyPath) {
@@ -355,23 +461,31 @@ void RegistryPickerDialog::renderAccessState() {
     m_errorPath->clear();
     m_errorDetail->clear();
     m_details->setCurrentWidget(m_valueTable);
-    return;
+  } else {
+    if (m_errorPath->toPlainText() != error->key) m_errorPath->setPlainText(error->key);
+    const QString detail =
+        (error->operation == presentation::RegistryPickerViewModel::AccessError::Operation::Keys ? I18n::tr("Failed to enumerate registry keys: %1")
+                                                                                                 : I18n::tr("Failed to read registry values: %1"))
+            .arg(error->message);
+    if (m_errorDetail->toPlainText() != detail) m_errorDetail->setPlainText(detail);
+    m_details->setCurrentWidget(m_accessError);
   }
-  m_errorPath->setPlainText(error->key);
-  m_errorDetail->setPlainText((error->operation == presentation::RegistryPickerViewModel::AccessError::Operation::Keys
-                                   ? I18n::tr("Failed to enumerate registry keys: %1")
-                                   : I18n::tr("Failed to read registry values: %1"))
-                                  .arg(error->message));
-  m_details->setCurrentWidget(m_accessError);
+  tryRestoreRefreshedValue();
+  updateOkButton();
 }
 
 void RegistryPickerDialog::onAddressBarReturnPressed() {
   const QString raw = m_addressBar->text();
   if (raw.isEmpty()) return;
-  navigateTo(raw);
+  m_pendingRefreshRestore.reset();
+  m_navigationNotice.clear();
+  m_exactAddressLookup = raw;
+  navigateTo(raw, presentation::RegistryPickerViewModel::NavigationMode::Exact);
 }
 
-void RegistryPickerDialog::navigateTo(const QString& keyPath) { m_viewModel->navigateTo(keyPath); }
+void RegistryPickerDialog::navigateTo(const QString& keyPath, const presentation::RegistryPickerViewModel::NavigationMode mode) {
+  m_viewModel->navigateTo(keyPath, mode);
+}
 
 void RegistryPickerDialog::refreshSelectionLabels() {
   const QString key = currentKeyPath();
@@ -379,18 +493,29 @@ void RegistryPickerDialog::refreshSelectionLabels() {
   m_keyLabel->setToolTip(key);
   const auto value = currentValueName();
   const bool selectedValue = supportsValueSelection() && value.has_value();
-  const QString scope = key.isEmpty()               ? I18n::tr("Select an available subkey")
+  const bool restoreBlockedByError = m_pendingRefreshRestore && m_pendingRefreshRestore->valueName && m_viewModel->accessError();
+  const bool showNotice = (key.isEmpty() || restoreBlockedByError) && !m_navigationNotice.isEmpty();
+  const QString scope = showNotice                  ? m_navigationNotice
+                        : key.isEmpty()             ? I18n::tr("Select an available subkey")
                         : !supportsValueSelection() ? I18n::tr("Global registry exclusion · includes subkeys")
                         : selectedValue
                             ? value->isEmpty() ? I18n::tr("Default value · this value only") : I18n::tr("Named value: %1 · this value only").arg(*value)
                             : I18n::tr("Whole key and all subkeys · recursive");
+  m_valueLabel->setColorRole(showNotice ? design::Color::Warning : design::Color::Faint);
   m_valueLabel->setText(scope);
   m_valueLabel->setToolTip(scope);
   m_wholeKey->setVisible(selectedValue);
   if (supportsValueSelection()) m_okBtn->setText(selectedValue ? I18n::tr("Select this registry value") : I18n::tr("Select this registry key"));
 }
 
-void RegistryPickerDialog::updateOkButton() { m_okBtn->setEnabled(m_viewModel->canAccept(currentKeyPath(), currentValueName())); }
+void RegistryPickerDialog::updateOkButton() {
+  if (!m_okBtn) return;
+  if (m_pendingRefreshRestore && m_pendingRefreshRestore->valueName) {
+    m_okBtn->setEnabled(false);
+    return;
+  }
+  m_okBtn->setEnabled(m_viewModel->canAccept(currentKeyPath(), currentValueName()));
+}
 
 QString RegistryPickerDialog::currentKeyPath() const {
   const auto indexes = m_tree->selectionModel()->selectedRows();
@@ -412,17 +537,20 @@ void RegistryPickerDialog::setAvailabilityChecker(AvailabilityChecker checker) {
 
 void RegistryPickerDialog::preselectKey(const QString& key) {
   if (key.isEmpty()) return;
+  m_pendingRefreshRestore.reset();
+  m_exactAddressLookup.clear();
+  m_navigationNotice.clear();
   m_addressBar->setText(key);
   navigateTo(key);
 }
 
 std::optional<RegistryPickerDialog::Result> RegistryPickerDialog::pick(std::shared_ptr<presentation::RegistryPickerViewModel> model, const QString& title,
                                                                        QWidget* parent, AvailabilityChecker checker, const QString& preselectKey) {
-  RegistryPickerDialog dlg(std::move(model), title, parent);
-  if (checker) dlg.setAvailabilityChecker(std::move(checker));
-  if (!preselectKey.isEmpty()) dlg.preselectKey(preselectKey);
-  if (dlg.exec() != QDialog::Accepted) return std::nullopt;
-  return dlg.selection();
+  OwnedModal<RegistryPickerDialog> dlg(std::move(model), title, parent);
+  if (checker) dlg->setAvailabilityChecker(std::move(checker));
+  if (!preselectKey.isEmpty()) dlg->preselectKey(preselectKey);
+  if (dlg->exec() != QDialog::Accepted || !dlg) return std::nullopt;
+  return dlg->selection();
 }
 
 }  // namespace uwf::ui

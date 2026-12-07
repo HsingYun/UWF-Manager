@@ -3,6 +3,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 namespace uwf::drive {
 
@@ -10,6 +11,9 @@ struct PathSplit {
   std::string letter;  // Uppercase letter plus colon, or empty when no literal drive prefix exists.
   std::string rest;    // Remaining path after stripping any device prefix and drive letter.
 };
+
+// Match exactly one ASCII letter followed by a colon.
+[[nodiscard]] bool isDriveLetter(std::string_view value);
 
 // Trim ASCII whitespace and extract an uppercase drive letter from a bare letter
 // or drive-prefixed path, optionally prefixed by \\?\ or \\.\. Other inputs return empty.

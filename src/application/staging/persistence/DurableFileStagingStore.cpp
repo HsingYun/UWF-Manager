@@ -7,13 +7,37 @@
 #include <system_error>
 #include <utility>
 
-#include "application/configuration/contracts/ConfigurationPlan.h"
-#include "application/localization/ApplicationText.h"
+#include "application/identity/contracts/ObjectIdentity.h"
 #include "application/operations/contracts/OperationError.h"
+#include "application/overlay/contracts/OverlayPolicy.h"
 #include "application/paths/ExclusionCoverage.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
+#include "domain/uwf/policies/CommitPolicy.h"
+#include "domain/uwf/policies/ConfigurationModePolicy.h"
+#include "foundation/paths/RegistryPath.h"
 
 namespace uwf::app {
+
+bool isFileStagingRegistryRoot(const QString& key) {
+  const auto root = QString::fromLatin1(kFileStagingRegistryRoot.data(), static_cast<qsizetype>(kFileStagingRegistryRoot.size()));
+  return equalObjectNames(QString::fromStdString(regkey::expandHive(key.toStdString())), root);
+}
+
+bool isOwnedFileStagingRegistryRoot(const QString& key) {
+  auto path = regkey::expandHive(key.toStdString());
+  while (!path.empty() && path.back() == '\\') path.pop_back();
+  return isFileStagingRegistryRoot(QString::fromStdString(path));
+}
+
+bool hasStagingRegistryExclusionConflict(const core::UwfSnapshot& snapshot, const OverlayPolicySnapshot& policy) {
+  const auto mode = policy.configurationModeState(snapshot);
+  if (core::registryWriteDisposition(mode) != core::RegistryWriteDisposition::RequiresCommit) return false;
+  const auto key = QString::fromLatin1(kFileStagingRegistryKey.data(), static_cast<qsizetype>(kFileStagingRegistryKey.size()));
+  const auto action = registryExclusionCoverage(snapshot.current.registryExclusions, key)
+                          .commitAction(core::exclusionsBypassWrites(core::evaluateCommitRuntimeMode(mode.runtime)));
+  return action == ExclusionCommitAction::UnconfirmedBypass || action == ExclusionCommitAction::UnreliableCommit;
+}
+
 namespace {
 
 template <class Work>
@@ -27,84 +51,106 @@ void executeDurabilityWrite(Work&& work) {
   } catch (const std::exception& error) {
     throw OperationError(std::make_error_code(std::errc::io_error), error.what(), attempted ? WriteEffect::Uncertain : WriteEffect::None);
   } catch (...) {
-    throw OperationError(std::make_error_code(std::errc::io_error), ApplicationText::tr("File staging could not be saved").toStdString(),
-                         attempted ? WriteEffect::Uncertain : WriteEffect::None);
+    throw OperationError(std::make_error_code(std::errc::io_error), "File staging could not be saved", attempted ? WriteEffect::Uncertain : WriteEffect::None);
   }
 }
 
+struct CurrentRegistryCommit {
+  std::shared_ptr<UwfRegistryMaintenanceTarget> target;
+  std::vector<std::string> exclusions;
+
+  void ensurePrepared(UwfMaintenanceRepository& repository, const CommitRequirement requirement) {
+    if (!requirement.requiresCommit) {
+      target.reset();
+      exclusions.clear();
+      return;
+    }
+    if (target) return;
+    auto prepared = repository.prepareRegistryMaintenance();
+    if (!prepared) throw std::runtime_error("file staging durability requires a current UWF registry filter record");
+    exclusions = prepared->exclusions();
+    target = std::move(prepared);
+  }
+
+  [[nodiscard]] UwfRegistryMaintenanceTarget* forKey(const std::string_view key, const CommitRequirement requirement) const {
+    if (!requirement.requiresCommit || !target) return nullptr;
+    const auto coverage = registryExclusionCoverage(exclusions, QString::fromUtf8(key), [&] { return target->currentControlSet(); });
+    switch (coverage.commitAction(requirement.exclusionsBypassWrites)) {
+      case ExclusionCommitAction::SkipBypassed:
+        return nullptr;
+      case ExclusionCommitAction::UnconfirmedBypass:
+        throw OperationError(std::make_error_code(std::errc::state_not_recoverable), ExclusionCoverage::unconfirmedBypassReason().toStdString());
+      case ExclusionCommitAction::UnreliableCommit:
+        throw OperationError(std::make_error_code(std::errc::permission_denied), kStagingExclusionConflictError);
+      case ExclusionCommitAction::Commit:
+        return target.get();
+    }
+    return target.get();
+  }
+};
+
 }  // namespace
 
-DurableFileStagingStore::DurableFileStagingStore(std::shared_ptr<FileStagingStorage> storage, std::shared_ptr<UwfMaintenanceRepository> repository,
-                                                 UwfCapability capability)
-    : m_storage(std::move(storage)), m_repository(std::move(repository)), m_capability(capability) {
+DurableFileStagingStore::DurableFileStagingStore(std::shared_ptr<FileStagingStorage> storage, std::shared_ptr<UwfMaintenanceRepository> repository)
+    : m_storage(std::move(storage)), m_repository(std::move(repository)) {
   if (!m_storage || !m_repository) throw std::invalid_argument("durable staging requires storage and a repository");
 }
 QList<FileStagingEntry> DurableFileStagingStore::load() const { return m_storage->load(); }
 void DurableFileStagingStore::replace(const QList<FileStagingEntry>& entries) {
   executeDurabilityWrite([&](bool& attempted) {
-    const auto requirement = m_capability == UwfCapability::Available ? m_repository->registryWriteRequirement() : CommitRequirement::AlreadyPersistent;
-    auto current = prepareCurrentCommit(requirement);
+    const auto capability = m_repository->uwfCapability();
+    auto requirement = capability == UwfCapability::Available ? m_repository->registryWriteRequirement() : CommitRequirement::alreadyPersistent();
+    CurrentRegistryCommit current;
+    current.ensurePrepared(*m_repository, requirement);
     // Revalidate after exclusion discovery before choosing the host mutation.
-    if (m_capability == UwfCapability::Available && m_repository->registryWriteRequirement() == CommitRequirement::AlreadyPersistent) current.reset();
-    const auto mutateStorage = [&](auto&& mutation) {
+    if (capability == UwfCapability::Available) {
+      requirement = m_repository->registryWriteRequirement();
+      current.ensurePrepared(*m_repository, requirement);
+    }
+    if (entries.isEmpty() && !current.forKey(kFileStagingRegistryRoot, requirement)) {
       attempted = true;
-      std::forward<decltype(mutation)>(mutation)();
-    };
-    if (!entries.isEmpty()) {
-      mutateStorage([&] { m_storage->write(entries); });
-      if (current) current->commit(std::string(kFileStagingRegistryKey), std::string(kFileStagingEntriesValue));
+      m_storage->eraseTree(kFileStagingRegistryRoot);
       return;
     }
-    if (!current) {
-      mutateStorage([&] { m_storage->erase(); });
-      return;
+    // Persist the replacement, including an empty list, before touching protected
+    // metadata. A later deletion failure must not revive the previous entries.
+    const auto* entriesTarget = current.forKey(kFileStagingRegistryKey, requirement);
+    attempted = true;
+    m_storage->write(entries);
+    if (entriesTarget) entriesTarget->commit(std::string(kFileStagingRegistryKey), std::string(kFileStagingEntriesValue));
+    if (entries.isEmpty()) {
+      for (const auto& key : m_storage->deletionKeys()) {
+        const auto deletionRequirement =
+            m_repository->uwfCapability() == UwfCapability::Available ? m_repository->registryWriteRequirement() : CommitRequirement::alreadyPersistent();
+        current.ensurePrepared(*m_repository, deletionRequirement);
+        if (const auto* target = current.forKey(key, deletionRequirement))
+          target->commitDeletion(key, std::nullopt);
+        else
+          m_storage->eraseTree(key);
+      }
     }
-    // Persist an empty payload before deleting metadata so a later failure cannot
-    // revive the old list. Visible key absence alone does not prove the base hive is empty.
-    mutateStorage([&] { m_storage->write({}); });
-    current->commit(std::string(kFileStagingRegistryKey), std::string(kFileStagingEntriesValue));
-    const auto deletions = m_storage->deletionPlan();
-    for (const auto& target : deletions) (void)target.deletionValueName();
-    for (const auto& target : deletions) current->commitDeletion(target.key, target.deletionValueName());
   });
 }
 void DurableFileStagingStore::reconcileDurability() {
   executeDurabilityWrite([&](bool& attempted) {
     const auto entries = load();
-    if (entries.isEmpty() || m_capability != UwfCapability::Available) return;
-    const auto current = prepareCurrentCommit(m_repository->registryCommitRequirement());
-    if (current) {
+    if (entries.isEmpty() || m_repository->uwfCapability() != UwfCapability::Available) return;
+    const auto requirement = m_repository->registryCommitRequirement();
+    CurrentRegistryCommit current;
+    current.ensurePrepared(*m_repository, requirement);
+    if (const auto* target = current.forKey(kFileStagingRegistryKey, requirement)) {
       attempted = true;
-      current->commit(std::string(kFileStagingRegistryKey), std::string(kFileStagingEntriesValue));
+      target->commit(std::string(kFileStagingRegistryKey), std::string(kFileStagingEntriesValue));
     }
-    const auto next = m_repository->prepareRegistryExclusions();
-    if (!next) throw std::runtime_error("next UWF registry session is unavailable");
-    core::UwfSnapshot snapshot;
-    snapshot.next.registryExclusions = next->exclusions();
-    const auto plan = planConfiguration({}, std::move(snapshot), FileStagingChanges{{}, entries, true});
-    for (const auto& key : plan.changes.addRegistryExclusions) {
+    // Only auto-exclude kFileStagingRegistryRoot in Next when exclusions can be
+    // confirmed to bypass writes; on OverlayFlags-unsupported hosts (e.g. WMI-only),
+    // excluding it would deadlock subsequent staging edits after reboot.
+    if (!requirement.exclusionsBypassWrites || !m_repository->supportsNextExclusionDurability()) return;
+    const auto root = QString::fromLatin1(kFileStagingRegistryRoot.data(), static_cast<qsizetype>(kFileStagingRegistryRoot.size()));
+    if (!registryExclusionCoverage(m_repository->nextRegistryExclusions(), root).writesBypass()) {
       attempted = true;
-      next->addExclusion(key);
+      m_repository->addNextRegistryExclusion(std::string(kFileStagingRegistryRoot));
     }
   });
 }
-std::shared_ptr<UwfRegistryMaintenanceTarget> DurableFileStagingStore::prepareCurrentCommit(const CommitRequirement requirement) const {
-  if (requirement == CommitRequirement::AlreadyPersistent) return {};
-  const auto current = m_repository->prepareRegistryMaintenance();
-  if (!current) throw std::runtime_error("file staging durability requires a current UWF registry filter record");
-  // Complete admission and exclusion reads before creating a potentially volatile list.
-  const auto exclusions = current->exclusions();
-  // Direct erase also removes the parent metadata key, so list-key coverage
-  // alone cannot establish durability for every mutation in this store.
-  const auto currentControlSet = [&] { return current->currentControlSet(); };
-  if (registryExclusionCoverage(exclusions, QString::fromStdString(std::string(kFileStagingRegistryRoot)), currentControlSet).writesBypass()) return nullptr;
-  const auto listCoverage = registryExclusionCoverage(exclusions, QString::fromStdString(std::string(kFileStagingRegistryKey)), currentControlSet);
-  if (listCoverage.commitSkipped() && !listCoverage.writesBypass())
-    throw OperationError(std::make_error_code(std::errc::permission_denied),
-                         ApplicationText::tr("UWF exclusion settings prevent a reliable commit of the file staging list. Remove the conflicting exclusion and "
-                                             "restart before applying this change.")
-                             .toStdString());
-  return current;
-}
-
 }  // namespace uwf::app

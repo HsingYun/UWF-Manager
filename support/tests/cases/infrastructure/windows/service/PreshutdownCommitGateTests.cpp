@@ -21,15 +21,15 @@ class PreshutdownCommitGateTests final : public QObject {
     QVERIFY(!gate.consumeHandled(now));
   }
 
-  void receiptExpiresAfterFiveMinutes_data() {
+  void receiptExpiresAfterLifetime_data() {
     QTest::addColumn<qint64>("elapsedMilliseconds");
     QTest::addColumn<bool>("canSkip");
-    const qint64 lifetime = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::minutes{5}).count();
+    const qint64 lifetime = std::chrono::duration_cast<std::chrono::milliseconds>(PreshutdownCommitGate::kReceiptLifetime).count();
     QTest::newRow("before-deadline") << lifetime - 1 << true;
     QTest::newRow("at-deadline") << lifetime << true;
     QTest::newRow("after-deadline") << lifetime + 1 << false;
   }
-  void receiptExpiresAfterFiveMinutes() {
+  void receiptExpiresAfterLifetime() {
     QFETCH(qint64, elapsedMilliseconds);
     QFETCH(bool, canSkip);
     PreshutdownCommitGate gate;
@@ -43,10 +43,11 @@ class PreshutdownCommitGateTests final : public QObject {
   void aNewCompletedPrecommitRenewsTheWindow() {
     PreshutdownCommitGate gate;
     const auto started = Clock::time_point{};
+    const auto step = PreshutdownCommitGate::kReceiptLifetime - std::chrono::seconds{10};
     gate.markHandled(started);
-    gate.markHandled(started + std::chrono::minutes{4});
-    QVERIFY(gate.consumeHandled(started + std::chrono::minutes{8}));
-    QVERIFY(!gate.consumeHandled(started + std::chrono::minutes{8}));
+    gate.markHandled(started + step);
+    QVERIFY(gate.consumeHandled(started + step + step));
+    QVERIFY(!gate.consumeHandled(started + step + step));
   }
 
   void requiringCommitRevokesTheRecentReceipt() {
@@ -54,9 +55,9 @@ class PreshutdownCommitGateTests final : public QObject {
     const auto started = Clock::time_point{};
     gate.markHandled(started);
     gate.requireCommit();
-    QVERIFY(!gate.consumeHandled(started + std::chrono::minutes{1}));
-    gate.markHandled(started + std::chrono::minutes{2});
-    QVERIFY(gate.consumeHandled(started + std::chrono::minutes{3}));
+    QVERIFY(!gate.consumeHandled(started + std::chrono::seconds{10}));
+    gate.markHandled(started + std::chrono::seconds{20});
+    QVERIFY(gate.consumeHandled(started + std::chrono::seconds{30}));
   }
 };
 }  // namespace

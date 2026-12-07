@@ -48,6 +48,61 @@
         </message>
     </context>
     <context>
+        <name>QScrollBar</name>
+        <message>
+            <source>Scroll here</source>
+            <translation>Desplazar hasta aquí</translation>
+        </message>
+        <message>
+            <source>Left edge</source>
+            <translation>Borde izquierdo</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>Parte superior</translation>
+        </message>
+        <message>
+            <source>Right edge</source>
+            <translation>Borde derecho</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>Parte inferior</translation>
+        </message>
+        <message>
+            <source>Page left</source>
+            <translation>Una página a la izquierda</translation>
+        </message>
+        <message>
+            <source>Page up</source>
+            <translation>Una página hacia arriba</translation>
+        </message>
+        <message>
+            <source>Page right</source>
+            <translation>Una página a la derecha</translation>
+        </message>
+        <message>
+            <source>Page down</source>
+            <translation>Una página hacia abajo</translation>
+        </message>
+        <message>
+            <source>Scroll left</source>
+            <translation>Desplazar hacia la izquierda</translation>
+        </message>
+        <message>
+            <source>Scroll up</source>
+            <translation>Desplazar hacia arriba</translation>
+        </message>
+        <message>
+            <source>Scroll right</source>
+            <translation>Desplazar hacia la derecha</translation>
+        </message>
+        <message>
+            <source>Scroll down</source>
+            <translation>Desplazar hacia abajo</translation>
+        </message>
+    </context>
+    <context>
         <name>QUnicodeControlCharacterMenu</name>
         <message>
             <source>LRM Left-to-right mark</source>

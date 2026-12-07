@@ -20,11 +20,12 @@
 #include "application/staging/editing/FileStagingDraft.h"
 #include "application/staging/execution/FileStagingTask.h"
 #include "application/staging/persistence/DurableFileStagingStore.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "application/uwf/UwfRequestPrecheck.h"
 #include "application/uwf/adapters/UwfConfigurationRepository.h"
 #include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
 #include "application/uwf/adapters/UwfReadState.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/FileTargetFixture.h"
 #include "support/app/UwfMaintenanceFixture.h"
@@ -53,14 +54,15 @@ class SimulatedRegistryStorage final : public app::FileStagingStorage {
     m_backend->createRegistryKey(std::string(app::kFileStagingRegistryRoot));
     m_backend->writeRegistryValue(std::string(app::kFileStagingRegistryKey), std::string(app::kFileStagingEntriesValue), encode(entries));
   }
-  void erase() override {
+  void eraseTree(const std::string_view key) override {
     ++erasures;
-    for (const auto& target : deletionPlan()) m_backend->deleteRegistryKey(target.key);
+    for (const auto& path : deletionKeys())
+      if (key == app::kFileStagingRegistryRoot || path == key) m_backend->deleteRegistryKey(path);
   }
-  std::vector<app::RegistryCommitTarget> deletionPlan() const override {
-    std::vector<app::RegistryCommitTarget> targets;
+  std::vector<std::string> deletionKeys() const override {
+    std::vector<std::string> targets;
     for (const auto key : {app::kFileStagingRegistryKey, app::kFileStagingRegistryRoot})
-      if (m_backend->visibleRegistryKey(std::string(key))) targets.push_back(app::RegistryCommitTarget::wholeKey(std::string(key)));
+      if (m_backend->visibleRegistryKey(std::string(key))) targets.emplace_back(key);
     return targets;
   }
   int writes = 0;
@@ -113,8 +115,8 @@ uwf::simulation::FakeUwfBackend::State protectedStagingState() {
   uwf::simulation::FakeUwfBackend::VolumeConfiguration volume;
   volume.volume = {systemVolume, "C:", true, false, false};
   state.current.volumes.emplace(systemVolume, std::move(volume));
-  state.runtime.systemVolumeId = systemVolume;
-  state.runtime.fileMaintenancePrefixes[systemVolume] = "C:";
+  state.runtime.host.systemVolumeId = systemVolume;
+  state.runtime.host.fileMaintenancePrefixes[systemVolume] = "C:";
   state.next = state.current;
   state.next.registryExclusions = {std::string(app::kFileStagingRegistryRoot)};
   return state;
@@ -155,8 +157,8 @@ void applyStagingWrite(app::DurableFileStagingStore& store, const StagingWrite o
 std::shared_ptr<uwf::simulation::FakeUwfBackend> stagingBackend(const MaintenanceMode mode, const bool excluded, const bool systemProtected = true) {
   auto state = protectedStagingState();
   if (mode != MaintenanceMode::Ordinary) state.current.overlayFlags = compat::flags::readOnlyMedia;
-  state.runtime.hormEnabled = mode == MaintenanceMode::Horm;
-  state.runtime.romDisposition = mode == MaintenanceMode::FullCommit ? compat::disposition::fullCommit : 0;
+  state.runtime.horm.enabled = mode == MaintenanceMode::Horm;
+  state.runtime.horm.romDisposition = mode == MaintenanceMode::FullCommit ? compat::disposition::fullCommit : 0;
   auto& volume = state.current.volumes.at(test::application::UwfMaintenanceFixture::volumeId);
   volume.volume.protectedVolume = systemProtected;
   if (excluded) {
@@ -201,13 +203,14 @@ class FileStagingDurabilityTests final : public QObject {
     QFETCH(bool, failBarrier);
     QFETCH(bool, removeThroughPlan);
     const auto backend = protectedStagingBackend();
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}};
     storage->seed(original);
     const auto originalData = backend->readRegistryValue(std::string(app::kFileStagingRegistryKey), std::string(app::kFileStagingEntriesValue));
     QVERIFY(originalData && !originalData->empty());
-    const auto repository = app::uwfMaintenanceRepository(backend);
-    auto store = std::make_shared<app::DurableFileStagingStore>(storage, repository, app::UwfCapability::Available);
+    const auto repository = app::uwfMaintenanceRepository(system);
+    auto store = std::make_shared<app::DurableFileStagingStore>(storage, repository);
     app::CommitRequest request;
     std::shared_ptr<app::CommitBackend> maintenance;
     const auto source = std::make_shared<StagingRegistrySource>(backend);
@@ -238,17 +241,17 @@ class FileStagingDurabilityTests final : public QObject {
     QVERIFY(!backend->visibleRegistryKey(std::string(app::kFileStagingRegistryRoot)));
     QCOMPARE(backend->readRegistryValue(std::string(app::kFileStagingRegistryKey), std::string(app::kFileStagingEntriesValue)), originalData);
     QVERIFY(storage->load().isEmpty());
-    if (recreateStore) store = std::make_shared<app::DurableFileStagingStore>(storage, repository, app::UwfCapability::Available);
+    if (recreateStore) store = std::make_shared<app::DurableFileStagingStore>(storage, repository);
     const auto draft = std::make_shared<app::FileStagingDraft>(store);
     draft->reload();
     QVERIFY(draft->load().isEmpty());
     QVERIFY(!draft->changes());
-    app::ConfigurationExecutor executor(app::uwfConfigurationRepository(backend, draft));
+    app::ConfigurationExecutor executor(app::uwfConfigurationRepository(system, draft));
     const auto removeExclusion = [&] {
       core::PendingChanges changes;
       changes.removeRegistryExclusions = {std::string(app::kFileStagingRegistryRoot)};
       const auto reviewed =
-          app::planConfiguration(changes, app::publishedUwfSnapshot(backend->state(), app::UwfCapability::Available, true, {}), draft->changes());
+          app::planConfiguration(changes, app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {}), draft->changes());
       if (!reviewed.staging || !reviewed.staging->after.isEmpty() || !reviewed.staging->persistencePending)
         throw std::logic_error("Removing the staging exclusion must first confirm its persistent list is empty");
       return executor.apply(reviewed);
@@ -312,11 +315,13 @@ class FileStagingDurabilityTests final : public QObject {
     if (reverse) std::ranges::reverse(initial.current.registryExclusions);
     initial.next = initial.current;
     const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}};
     const QList<app::FileStagingEntry> replacement{{app::FileStagingKind::File, QStringLiteral("C:\\new.txt")}};
     storage->seed(original);
-    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(system));
     if (reconcile)
       store.reconcileDurability();
     else
@@ -327,26 +332,45 @@ class FileStagingDurabilityTests final : public QObject {
     backend->simulateRestart();
     QCOMPARE(store.load(), reconcile ? original : replacement);
   }
-  void listKeyCoverageDoesNotProveParentMetadataDurability() {
+  void clearDeletesExcludedListDirectlyAndCommitsProtectedParent_data() {
+    QTest::addColumn<bool>("parentFails");
+    QTest::newRow("both-removed") << false;
+    QTest::newRow("parent-fails-list-stays-empty") << true;
+  }
+  void clearDeletesExcludedListDirectlyAndCommitsProtectedParent() {
+    QFETCH(bool, parentFails);
     auto initial = protectedStagingState();
     initial.current.registryExclusions = {std::string(app::kFileStagingRegistryKey)};
     initial.next = initial.current;
     const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     storage->seed({{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}});
-    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
-    try {
+    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(system));
+    if (parentFails) {
+      backend->inject({compat::CommitRegistryDeletion{std::string(app::kFileStagingRegistryRoot), std::nullopt},
+                       {},
+                       uwf::simulation::FakeUwfBackend::FaultTiming::Before,
+                       compat::ErrorKind::AccessDenied,
+                       "Parent deletion failed"});
+      QVERIFY_THROWS_EXCEPTION(app::OperationError, store.replace({}));
+    } else {
       store.replace({});
-      QFAIL("List-key coverage cannot acknowledge deletion of its protected parent metadata");
-    } catch (const app::OperationError& error) {
-      QCOMPARE(error.writeEffect(), app::WriteEffect::Uncertain);
     }
     QCOMPARE(storage->writes, 1);
-    QCOMPARE(storage->erasures, 0);
+    QCOMPARE(storage->erasures, 1);
+    std::vector<std::string> deleted;
+    for (const auto& entry : backend->trace()) {
+      QVERIFY(!std::holds_alternative<compat::CommitRegistry>(entry.request));
+      if (const auto* removal = std::get_if<compat::CommitRegistryDeletion>(&entry.request)) deleted.push_back(removal->key);
+    }
+    QCOMPARE(deleted, std::vector<std::string>{std::string(app::kFileStagingRegistryRoot)});
     QVERIFY(store.load().isEmpty());
     backend->simulateRestart();
     QVERIFY(store.load().isEmpty());
-    QVERIFY(backend->visibleRegistryKey(std::string(app::kFileStagingRegistryRoot)));
+    QCOMPARE(backend->visibleRegistryKey(std::string(app::kFileStagingRegistryRoot)), parentFails);
+    QVERIFY(!backend->visibleRegistryKey(std::string(app::kFileStagingRegistryKey)));
   }
   void exclusionPrechecksCannotSubstituteForListDurability_data() {
     QTest::addColumn<int>("tails");
@@ -362,11 +386,13 @@ class FileStagingDurabilityTests final : public QObject {
     initial.current.registryExclusions = {std::string(app::kFileStagingRegistryRoot) + std::string(static_cast<std::size_t>(tails), '\\')};
     initial.next = initial.current;
     const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}};
     const QList<app::FileStagingEntry> replacement{{app::FileStagingKind::File, QStringLiteral("C:\\new.txt")}};
     storage->seed(original);
-    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(system));
     const auto write = [&] { applyStagingWrite(store, static_cast<StagingWrite>(operation), replacement); };
     if (tails == 1) {
       try {
@@ -410,12 +436,14 @@ class FileStagingDurabilityTests final : public QObject {
     QFETCH(int, operation);
     QFETCH(bool, systemProtected);
     const auto backend = stagingBackend(static_cast<MaintenanceMode>(mode), excluded, systemProtected);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}};
     const QList<app::FileStagingEntry> replacement{{app::FileStagingKind::File, QStringLiteral("C:\\new.txt")}};
     storage->seed(original);
     const auto before = backend->snapshot();
-    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system));
     const auto write = [&] { applyStagingWrite(durable, static_cast<StagingWrite>(operation), replacement); };
     const bool fullCommit = static_cast<MaintenanceMode>(mode) == MaintenanceMode::FullCommit;
     const bool historical = static_cast<StagingWrite>(operation) == StagingWrite::Reconcile;
@@ -467,14 +495,17 @@ class FileStagingDurabilityTests final : public QObject {
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}};
     const QList<app::FileStagingEntry> replacement{{app::FileStagingKind::File, QStringLiteral("C:\\new.txt")}};
     storage->seed(original);
+    fixture.backend->clearTrace();
     fixture.state->beforeRegistryTarget = [&] {
+      QVERIFY(fixture.backend->trace().empty());
       auto state = fixture.backend->snapshot();
       state.current.overlayFlags = compat::flags::readOnlyMedia;
-      state.runtime.hormEnabled = horm;
-      state.runtime.romDisposition = horm ? compat::disposition::horm : compat::disposition::fullCommit;
-      fixture.backend->seed(std::move(state));
+      state.runtime.horm.enabled = horm;
+      state.runtime.horm.romDisposition = horm ? compat::disposition::horm : compat::disposition::fullCommit;
+      fixture.seed(std::move(state));
+      fixture.backend->clearTrace();
     };
-    app::DurableFileStagingStore durable(storage, repository, app::UwfCapability::Available);
+    app::DurableFileStagingStore durable(storage, repository);
     const auto write = [&] { durable.replace(clear ? QList<app::FileStagingEntry>{} : replacement); };
     if (horm) {
       QVERIFY_THROWS_EXCEPTION(app::OperationError, write());
@@ -502,10 +533,12 @@ class FileStagingDurabilityTests final : public QObject {
     storage->writes = 0;
     auto state = backend->snapshot();
     state.current.overlayFlags = compat::flags::readOnlyMedia;
-    state.runtime.romDisposition = compat::disposition::fullCommit;
+    state.runtime.horm.romDisposition = compat::disposition::fullCommit;
     state.next.registryExclusions.clear();
     backend->seed(state);
-    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
+    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system));
     QVERIFY_THROWS_EXCEPTION(app::OperationError, durable.reconcileDurability());
     QCOMPARE(storage->writes, 0);
     QCOMPARE(storage->erasures, 0);
@@ -534,6 +567,8 @@ class FileStagingDurabilityTests final : public QObject {
     QFETCH(int, observation);
     QFETCH(int, operation);
     const auto backend = stagingBackend(MaintenanceMode::Ordinary, true);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}};
     storage->seed(original);
@@ -544,7 +579,7 @@ class FileStagingDurabilityTests final : public QObject {
         : selected == MaintenanceObservation::HormEnabled       ? compat::Request{compat::GetBoolean{compat::BooleanProperty::HormEnabled}}
                                                           : compat::Request{compat::GetNumber{compat::NumberProperty::OverlayFlags, compat::Session::Current}};
     backend->inject({read, {}, uwf::simulation::FakeUwfBackend::FaultTiming::Before, compat::ErrorKind::Unavailable, "Maintenance state is unavailable"});
-    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system));
     const QList<app::FileStagingEntry> replacement{{app::FileStagingKind::File, QStringLiteral("C:\\new.txt")}};
     const auto selectedWrite = static_cast<StagingWrite>(operation);
     applyStagingWrite(durable, selectedWrite, replacement);
@@ -560,11 +595,12 @@ class FileStagingDurabilityTests final : public QObject {
     QFETCH(int, observation);
     QFETCH(int, operation);
     const auto backend = stagingBackend(MaintenanceMode::Ordinary, true);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}};
     storage->seed(original);
     const auto before = backend->snapshot();
-    const auto system = std::make_shared<app::PrecheckedUwf>(backend);
     auto published = system->state();
     switch (static_cast<MaintenanceObservation>(observation)) {
       case MaintenanceObservation::RegistryPersistence:
@@ -581,7 +617,7 @@ class FileStagingDurabilityTests final : public QObject {
         break;
     }
     system->updateState(std::move(published));
-    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system), app::UwfCapability::Available);
+    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system));
     bool caught = false;
     try {
       applyStagingWrite(durable, static_cast<StagingWrite>(operation), {{app::FileStagingKind::File, QStringLiteral("C:\\new.txt")}});
@@ -600,17 +636,19 @@ class FileStagingDurabilityTests final : public QObject {
   void unavailableMaintenanceKeepsTheConfiguredStagingExclusion() {
     QFETCH(int, mode);
     const auto backend = stagingBackend(static_cast<MaintenanceMode>(mode), true);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\data.txt")}};
     storage->seed(original);
-    const auto durable = std::make_shared<app::DurableFileStagingStore>(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+    const auto durable = std::make_shared<app::DurableFileStagingStore>(storage, app::uwfMaintenanceRepository(system));
     const auto draft = std::make_shared<app::FileStagingDraft>(durable);
     QCOMPARE(draft->load(), original);
     draft->replace({});
-    const auto snapshot = app::publishedUwfSnapshot(backend->state(), app::UwfCapability::Available, true, {});
+    const auto snapshot = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
     bool rejected = false;
     try {
-      const auto repository = app::uwfConfigurationRepository(backend, draft);
+      const auto repository = app::uwfConfigurationRepository(system, draft);
       const auto result = app::ConfigurationExecutor(repository).apply(app::planConfiguration({}, snapshot, draft->changes()));
       QVERIFY(result.failed());
       QVERIFY(result.staging() && result.staging()->failure);
@@ -645,18 +683,20 @@ class FileStagingDurabilityTests final : public QObject {
     QFETCH(bool, excluded);
     QFETCH(bool, headless);
     const auto backend = stagingBackend(static_cast<MaintenanceMode>(mode), excluded);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     constexpr auto volume = test::application::UwfMaintenanceFixture::volumeId;
     constexpr auto path = "\\data\\value.txt";
     backend->seedFile(volume, path, "base");
     backend->writeFile(volume, path, "changed");
     const auto before = backend->snapshot();
-    const auto repository = app::uwfMaintenanceRepository(backend);
+    const auto repository = app::uwfMaintenanceRepository(system);
     const auto source = std::make_shared<StagedFileSource>();
     const QList<app::FileStagingEntry> entries{{app::FileStagingKind::File, QStringLiteral("C:\\data\\value.txt")}};
     app::FileStagingCommitResult result;
     const bool paused = static_cast<MaintenanceMode>(mode) != MaintenanceMode::Ordinary;
     if (headless) {
-      app::FileStagingTask task(repository, entries, app::UwfCapability::Available, source);
+      app::FileStagingTask task(repository, entries, source);
       QVERIFY(!task.pollPreparation());
       task.waitForWorker();
       QVERIFY(task.pollPreparation());
@@ -667,7 +707,8 @@ class FileStagingDurabilityTests final : public QObject {
       result = task.result();
     } else {
       app::FileStagingCommitter committer(repository, source);
-      auto operation = committer.beginCommit(committer.prepare(app::FileStagingCommitter::scan(committer.prepareScan(entries))));
+      auto stagingPlan = committer.plan(entries);
+      auto operation = committer.revalidate(stagingPlan);
       while (!operation.finished()) (void)operation.advance();
       result = operation.result();
     }
@@ -703,6 +744,8 @@ class FileStagingDurabilityTests final : public QObject {
     QFETCH(int, timing);
     const auto faultTiming = static_cast<uwf::simulation::FakeUwfBackend::FaultTiming>(timing);
     const auto backend = protectedStagingBackend();
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> entries{{app::FileStagingKind::File, QStringLiteral("C:\\data.txt")}};
     storage->seed(entries);
@@ -712,12 +755,12 @@ class FileStagingDurabilityTests final : public QObject {
 
     for (int attempt = 0; attempt < 2; ++attempt) {
       // Reopening must recover from persisted state without an in-memory cleanup journal.
-      const auto durable = std::make_shared<app::DurableFileStagingStore>(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+      const auto durable = std::make_shared<app::DurableFileStagingStore>(storage, app::uwfMaintenanceRepository(system));
       const auto draft = std::make_shared<app::FileStagingDraft>(durable);
       const auto before = draft->load();
       draft->replace({});
-      const auto repository = app::uwfConfigurationRepository(backend, draft);
-      const auto snapshot = app::publishedUwfSnapshot(backend->state(), app::UwfCapability::Available, true, {});
+      const auto repository = app::uwfConfigurationRepository(system, draft);
+      const auto snapshot = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
 
       const app::FileStagingChanges changes{before, {}, true};
       const auto result = app::ConfigurationExecutor(repository).apply(app::planConfiguration({}, snapshot, changes));
@@ -747,22 +790,24 @@ class FileStagingDurabilityTests final : public QObject {
   void emptyListCommitFailureStopsMetadataDeletionAndRetainsNextExclusion() {
     QFETCH(bool, afterEffect);
     const auto backend = protectedStagingBackend();
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    backend->clearTrace();
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> entries{{app::FileStagingKind::File, QStringLiteral("C:\\data.txt")}};
     storage->seed(entries);
     {
-      const auto durable = std::make_shared<app::DurableFileStagingStore>(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+      const auto durable = std::make_shared<app::DurableFileStagingStore>(storage, app::uwfMaintenanceRepository(system));
       const auto draft = std::make_shared<app::FileStagingDraft>(durable);
       QCOMPARE(draft->load(), entries);
       draft->replace({});
-      const auto repository = app::uwfConfigurationRepository(backend, draft);
+      const auto repository = app::uwfConfigurationRepository(system, draft);
       const compat::Request commit = compat::CommitRegistry{std::string(app::kFileStagingRegistryKey), std::string(app::kFileStagingEntriesValue)};
       backend->inject({commit,
                        {},
                        afterEffect ? uwf::simulation::FakeUwfBackend::FaultTiming::AfterEffect : uwf::simulation::FakeUwfBackend::FaultTiming::Before,
                        compat::ErrorKind::AccessDenied,
                        "Empty list could not be confirmed durable"});
-      const auto snapshot = app::publishedUwfSnapshot(backend->state(), app::UwfCapability::Available, true, {});
+      const auto snapshot = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
 
       const auto result = app::ConfigurationExecutor(repository).apply(app::planConfiguration({}, snapshot, draft->changes()));
       QVERIFY(result.failed());
@@ -775,16 +820,17 @@ class FileStagingDurabilityTests final : public QObject {
     }
     // Reopening may retry the clear, but may not infer persistence from the
     // already-empty visible value left by the failed attempt.
-    app::DurableFileStagingStore reopened(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+    app::DurableFileStagingStore reopened(storage, app::uwfMaintenanceRepository(system));
     reopened.replace({});
     backend->simulateRestart();
     QVERIFY(reopened.load().isEmpty());
   }
   void metadataFailureCanBeSupersededByDurableReplacement() {
     const auto backend = protectedStagingBackend();
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     storage->seed({{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}});
-    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(backend), app::UwfCapability::Available);
+    app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system));
     const compat::Request deletion = compat::CommitRegistryDeletion{std::string(app::kFileStagingRegistryKey), std::nullopt};
     backend->inject(
         {deletion, {}, uwf::simulation::FakeUwfBackend::FaultTiming::AfterVisibleDeletion, compat::ErrorKind::AccessDenied, "Persistent deletion failed"});
@@ -814,7 +860,7 @@ class FileStagingDurabilityTests final : public QObject {
     storage->seed(original);
     const DetailedPersistenceFailure originalFailure(static_cast<app::WriteEffect>(effect));
     fixture.state->registryCommitFailure = std::make_exception_ptr(originalFailure);
-    app::DurableFileStagingStore store(storage, fixture.repository(), app::UwfCapability::Available);
+    app::DurableFileStagingStore store(storage, fixture.repository());
     bool caught = false;
     try {
       if (clear)
@@ -853,11 +899,11 @@ class FileStagingDurabilityTests final : public QObject {
     auto state = backend->snapshot();
     state.next.registryExclusions.clear();
     backend->seed(std::move(state));
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
     const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
     const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\data.txt")}};
     storage->seed(original);
     constexpr std::int64_t diagnosticCode = 0x80070005;
-    const auto system = std::make_shared<app::PrecheckedUwf>(backend);
     if (stage == ReconciliationFailure::NextRead) {
       auto published = system->state();
       published.next.registryExclusions = {};
@@ -871,7 +917,7 @@ class FileStagingDurabilityTests final : public QObject {
                        "Next-session staging persistence failed",
                        diagnosticCode});
     }
-    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(system), app::UwfCapability::Available);
+    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(system));
     bool caught = false;
     try {
       store.reconcileDurability();
@@ -907,15 +953,15 @@ class FileStagingDurabilityTests final : public QObject {
     const auto maintenance = fixture.repository();
     auto state = fixture.backend->snapshot();
     state.next.registryExclusions = {std::string(app::kFileStagingRegistryRoot)};
-    fixture.backend->seed(std::move(state));
+    fixture.seed(std::move(state));
     fixture.state->registryCommitFailure = std::make_exception_ptr(app::OperationError(
         std::make_error_code(std::errc::no_such_file_or_directory), "Persistence target was not found", static_cast<app::WriteEffect>(effect)));
-    const auto durable = std::make_shared<app::DurableFileStagingStore>(storage, maintenance, app::UwfCapability::Available);
+    const auto durable = std::make_shared<app::DurableFileStagingStore>(storage, maintenance);
     const auto draft = std::make_shared<app::FileStagingDraft>(durable);
     static_cast<void>(draft->load());
     draft->replace({});
-    const auto repository = app::uwfConfigurationRepository(fixture.backend, draft);
-    const auto snapshot = app::publishedUwfSnapshot(fixture.backend->state(), app::UwfCapability::Available, true, {});
+    const auto repository = app::uwfConfigurationRepository(fixture.system, draft);
+    const auto snapshot = app::publishedUwfSnapshot(fixture.system->state(), app::UwfCapability::Available, true, {});
 
     const auto plan = app::planConfiguration({}, snapshot, draft->changes());
     QVERIFY(std::ranges::find(plan.changes.removeRegistryExclusions, std::string(app::kFileStagingRegistryRoot)) !=
@@ -949,23 +995,267 @@ class FileStagingDurabilityTests final : public QObject {
     auto configuration = fixture.backend->snapshot();
     if (covered) configuration.current.registryExclusions = {"HKEY_LOCAL_MACHINE\\SOFTWARE\\HsingYun"};
     const auto next = configuration.next;
-    fixture.backend->seed(std::move(configuration));
-    app::DurableFileStagingStore store(storage, repository, app::UwfCapability::Available);
+    fixture.seed(std::move(configuration));
+    app::DurableFileStagingStore store(storage, repository);
     const auto target = clear ? QList<app::FileStagingEntry>{} : storage->load();
-    const auto deletionPlan = storage->deletionPlan();
+    const auto deletionKeys = storage->deletionKeys();
     store.replace(target);
     QCOMPARE(store.load(), target);
     const bool needsCommit = filterEnabled && !covered;
     QCOMPARE(fixture.state->registryCommits.size(), needsCommit ? std::size_t{1} : std::size_t{0});
-    QCOMPARE(fixture.state->registryDeletions.size(), needsCommit && clear ? deletionPlan.size() : std::size_t{0});
+    QCOMPARE(fixture.state->registryDeletions.size(), needsCommit && clear ? deletionKeys.size() : std::size_t{0});
     if (needsCommit && clear) {
-      for (std::size_t index = 0; index < deletionPlan.size(); ++index) {
-        QCOMPARE(fixture.state->registryDeletions[index].key, deletionPlan[index].key);
-        QCOMPARE(fixture.state->registryDeletions[index].valueName, deletionPlan[index].deletionValueName());
+      for (std::size_t index = 0; index < deletionKeys.size(); ++index) {
+        QCOMPARE(fixture.state->registryDeletions[index].key, deletionKeys[index]);
+        QVERIFY(!fixture.state->registryDeletions[index].valueName);
       }
     }
     QCOMPARE(fixture.backend->snapshot().next, next);
     for (const auto& call : fixture.backend->trace()) QVERIFY(!std::holds_alternative<compat::EditRegistryExclusion>(call.request));
+  }
+  void reconcileDurabilityAddsMissingNextExclusionDirectly() {
+    // B6 regression: DurableFileStagingStore::reconcileDurability adds
+    // kFileStagingRegistryRoot when uncovered in Next, and skips when an ancestor
+    // already covers it, without synthesizing a UwfSnapshot.
+    auto initial = protectedStagingState();
+    initial.current.registryExclusions.clear();
+    initial.next.registryExclusions.clear();
+    const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
+    storage->seed({{app::FileStagingKind::File, QStringLiteral("C:\\item.bin")}});
+    app::DurableFileStagingStore store(storage, app::uwfMaintenanceRepository(system));
+    store.reconcileDurability();
+    QCOMPARE(backend->snapshot().next.registryExclusions, std::vector<std::string>{std::string(app::kFileStagingRegistryRoot)});
+
+    // Ancestor exclusion already covers kFileStagingRegistryRoot -> no redundant add.
+    auto covered = initial;
+    covered.next.registryExclusions = {"HKEY_LOCAL_MACHINE\\SOFTWARE\\HsingYun"};
+    backend->seed(covered);
+    backend->clearTrace();
+    store.reconcileDurability();
+    QCOMPARE(backend->snapshot().next.registryExclusions, std::vector<std::string>{"HKEY_LOCAL_MACHINE\\SOFTWARE\\HsingYun"});
+    QVERIFY(std::ranges::none_of(backend->trace(), [](const auto& call) { return std::holds_alternative<compat::EditRegistryExclusion>(call.request); }));
+  }
+  void unsupportedOverlayFlagsDoesNotTrustExcludedStagingRegistry() {
+    const QList<app::FileStagingEntry> original{{app::FileStagingKind::File, QStringLiteral("C:\\old.txt")}};
+    const QList<app::FileStagingEntry> replacement{{app::FileStagingKind::File, QStringLiteral("C:\\new.txt")}};
+
+    // 1. When kFileStagingRegistryRoot is in Current registry exclusions and OverlayFlags
+    //    is Unsupported (e.g. WMI-only with ROM active under the hood), exclusions cannot
+    //    certify direct writes: Replace, Clear, and Reconcile must all fail BEFORE mutating
+    //    registry storage instead of skipping CommitRegistry and losing edits on restart.
+    for (const auto op : {StagingWrite::Replace, StagingWrite::Clear, StagingWrite::Reconcile}) {
+      auto initial = protectedStagingState();
+      initial.current.overlayFlags = compat::flags::readOnlyMedia;
+      initial.current.registryExclusions = {std::string(app::kFileStagingRegistryRoot)};
+      initial.next = initial.current;
+      const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+      const auto system = uwf::simulation::makeSimulatedUwf(backend);
+      auto published = system->state();
+      published.current.overlayFlags = compat::ObservedBitFacts::unsupported();
+      published.runtime.horm = false;
+      published.runtime.romDisposition = compat::BitFacts::known(0);
+      published.runtime.fullCommit.reset();
+      system->updateState(std::move(published));
+
+      const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
+      storage->seed(original);
+      backend->clearTrace();
+      app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system));
+      bool caught = false;
+      try {
+        applyStagingWrite(durable, op, replacement);
+      } catch (const app::OperationError& error) {
+        caught = true;
+        QCOMPARE(error.code(), std::make_error_code(std::errc::state_not_recoverable));
+        QCOMPARE(error.writeEffect(), app::WriteEffect::None);
+      }
+      QVERIFY(caught);
+      QCOMPARE(storage->writes, 0);
+      QCOMPARE(storage->erasures, 0);
+      QCOMPARE(durable.load(), original);
+      QVERIFY(backend->trace().empty());
+      backend->simulateRestart();
+      QCOMPARE(durable.load(), original);
+    }
+
+    // 2. When kFileStagingRegistryRoot is NOT excluded under Unsupported OverlayFlags:
+    //    - If ROM is inactive under the hood, explicit CommitRegistry persists across restart.
+    //    - If ROM IS active under the hood, explicit CommitRegistry fails in the driver and
+    //      never falsely claims durability.
+    for (const bool actualRom : {false, true}) {
+      auto initial = protectedStagingState();
+      initial.current.overlayFlags = actualRom ? compat::flags::readOnlyMedia : 0u;
+      initial.current.registryExclusions.clear();
+      initial.next = initial.current;
+      const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+      const auto system = uwf::simulation::makeSimulatedUwf(backend);
+      auto published = system->state();
+      published.current.overlayFlags = compat::ObservedBitFacts::unsupported();
+      published.runtime.horm = false;
+      published.runtime.romDisposition = compat::BitFacts::known(0);
+      published.runtime.fullCommit.reset();
+      system->updateState(std::move(published));
+
+      const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
+      storage->seed(original);
+      backend->clearTrace();
+      app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system));
+      if (actualRom) {
+        QVERIFY_THROWS_EXCEPTION(app::OperationError, durable.replace(replacement));
+        backend->simulateRestart();
+        QCOMPARE(durable.load(), original);
+      } else {
+        durable.replace(replacement);
+        QVERIFY(std::ranges::any_of(backend->trace(), [](const auto& call) { return std::holds_alternative<compat::CommitRegistry>(call.request); }));
+        backend->simulateRestart();
+        QCOMPARE(durable.load(), replacement);
+      }
+    }
+
+    // 3. Under Unsupported OverlayFlags (e.g. WMI-only), neither planConfiguration() nor
+    //    reconcileDurability() auto-adds kFileStagingRegistryRoot (whether Current filter
+    //    is off or on), so staging survives multiple reboots without deadlocking and removing
+    //    any manual Next exclusion is allowed.
+    for (const bool filterEnabled : {false, true}) {
+      auto initial = protectedStagingState();
+      initial.current.filterEnabled = filterEnabled;
+      initial.current.overlayFlags = 0u;
+      initial.current.registryExclusions.clear();
+      initial.next = initial.current;
+      initial.next.filterEnabled = true;
+      const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+      const auto system = uwf::simulation::makeSimulatedUwf(backend);
+      auto published = system->state();
+      published.current.overlayFlags = compat::ObservedBitFacts::unsupported();
+      published.next.overlayFlags = compat::ObservedBitFacts::unsupported();
+      published.runtime.horm = false;
+      published.runtime.romDisposition = compat::BitFacts::known(0);
+      system->updateState(std::move(published));
+
+      const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
+      app::DurableFileStagingStore durable(storage, app::uwfMaintenanceRepository(system));
+      durable.replace(original);
+      durable.reconcileDurability();
+      QVERIFY(backend->snapshot().next.registryExclusions.empty());
+
+      // Reboot into active protected WMI-only session: editing and clearing still succeed.
+      backend->simulateRestart();
+      auto rebooted = system->state();
+      rebooted.current.filterEnabled = true;
+      rebooted.current.overlayFlags = compat::ObservedBitFacts::unsupported();
+      rebooted.next.overlayFlags = compat::ObservedBitFacts::unsupported();
+      rebooted.runtime.horm = false;
+      rebooted.runtime.romDisposition = compat::BitFacts::known(0);
+      system->updateState(std::move(rebooted));
+      QCOMPARE(durable.load(), original);
+      durable.replace(replacement);
+      backend->simulateRestart();
+      QCOMPARE(durable.load(), replacement);
+      durable.replace({});
+      backend->simulateRestart();
+      QVERIFY(durable.load().isEmpty());
+    }
+
+    // planConfiguration() on an OverlayFlags-unsupported snapshot never auto-adds
+    // kFileStagingRegistryRoot and preserves an explicit user removal of it.
+    {
+      core::UwfSnapshot snap;
+      snap.uwfAvailable = true;
+      snap.current.filter.enabled = true;
+      snap.next.filter.enabled = true;
+      snap.runtime.currentOverlayFlags = core::ObservedOverlayFlags::unsupported();
+      snap.next.registryExclusions = {std::string(app::kFileStagingRegistryRoot)};
+      core::PendingChanges pending;
+      pending.removeRegistryExclusions = {std::string(app::kFileStagingRegistryRoot)};
+      const auto plan = app::planConfiguration(pending, snap, app::FileStagingChanges{original, replacement});
+      QVERIFY(plan.autoAddedRegistryExclusions.empty());
+      QCOMPARE(plan.changes.removeRegistryExclusions, std::vector<std::string>{std::string(app::kFileStagingRegistryRoot)});
+      QVERIFY(plan.changes.addRegistryExclusions.empty());
+    }
+  }
+  void replaceCommitsWhenRequirementTightensBetweenInitialCheckAndRevalidation() {
+    class TighteningRepository final : public app::UwfMaintenanceRepository {
+     public:
+      struct Target final : app::UwfRegistryMaintenanceTarget {
+        mutable int commits = 0;
+        std::vector<std::string> exclusions() const override { return {}; }
+        std::uint32_t currentControlSet() const override { return 1; }
+        app::WriteEffect commit(const std::string&, const std::string&) const override {
+          ++commits;
+          return app::WriteEffect::Confirmed;
+        }
+        app::WriteEffect commitDeletion(const std::string&, const std::optional<std::string>&) const override {
+          return app::WriteEffect::Confirmed;
+        }
+      };
+      std::shared_ptr<Target> target = std::make_shared<Target>();
+      mutable int checks = 0;
+      app::CommitRequirement fileCommitRequirement(const std::string&) const override { return app::CommitRequirement::alreadyPersistent(); }
+      app::CommitRequirement registryCommitRequirement() const override { return app::CommitRequirement::requiresUwfCommit(); }
+      app::AutomaticCommitDisposition automaticFileCommitDisposition(const std::string&) const override {
+        return app::AutomaticCommitDisposition::CheckDurability;
+      }
+      app::CommitRequirement registryWriteRequirement() const override {
+        return ++checks == 1 ? app::CommitRequirement::alreadyPersistent() : app::CommitRequirement::requiresUwfCommit();
+      }
+      std::vector<std::shared_ptr<app::UwfVolumeTarget>> prepareVolumeTargets() const override { return {}; }
+      std::shared_ptr<app::UwfRegistryMaintenanceTarget> prepareRegistryMaintenance() const override { return target; }
+      std::vector<std::string> nextRegistryExclusions() const override { return {}; }
+      void addNextRegistryExclusion(const std::string&) const override {}
+      std::function<void()> preparePowerAction(app::PowerAction) const override { return {}; }
+    };
+    const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(protectedStagingState());
+    const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
+    const auto repo = std::make_shared<TighteningRepository>();
+    app::DurableFileStagingStore durable(storage, repo);
+    durable.replace({{app::FileStagingKind::File, QStringLiteral("C:\\tightened.txt")}});
+    QCOMPARE(repo->target->commits, 1);
+  }
+  void removingTrailingSeparatorConflictExclusionSucceedsWithoutDeadlockingStaging_data() {
+    QTest::addColumn<bool>("nonempty");
+    QTest::newRow("empty-staging") << false;
+    QTest::newRow("nonempty-unchanged-staging") << true;
+  }
+  void removingTrailingSeparatorConflictExclusionSucceedsWithoutDeadlockingStaging() {
+    QFETCH(bool, nonempty);
+    const std::string conflicting = std::string(app::kFileStagingRegistryRoot) + '\\';
+    auto initial = protectedStagingState();
+    initial.current.registryExclusions = {conflicting};
+    initial.next.registryExclusions = {conflicting};
+    const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial));
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
+    const auto storage = std::make_shared<SimulatedRegistryStorage>(backend);
+    if (nonempty) storage->seed({{app::FileStagingKind::File, QStringLiteral("C:\\saved.bin")}});
+    const auto repository = app::uwfMaintenanceRepository(system);
+    const auto store = std::make_shared<app::DurableFileStagingStore>(storage, repository);
+    const auto draft = std::make_shared<app::FileStagingDraft>(store);
+    draft->reload();
+    const auto snapshot = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
+    const auto policy = app::publishedOverlayPolicy(system->state());
+    QVERIFY(app::hasStagingRegistryExclusionConflict(snapshot, policy));
+
+    core::PendingChanges changes;
+    changes.removeRegistryExclusions = {conflicting};
+    const auto reviewed = app::planConfiguration(changes, snapshot, draft->editSnapshot(), &policy);
+    QVERIFY(!reviewed.hasStagingChanges());
+    QCOMPARE(reviewed.changes.removeRegistryExclusions, std::vector{conflicting});
+
+    app::ConfigurationExecutor executor(app::uwfConfigurationRepository(system, draft));
+    const auto result = executor.apply(reviewed);
+    QCOMPARE(result.failedOperations(), 0);
+    QCOMPARE(storage->writes, 0);
+    QVERIFY(backend->snapshot().next.registryExclusions.empty());
+
+    // After restart, the conflict is gone and staging writes work normally.
+    backend->simulateRestart();
+    QVERIFY(system->refreshState().succeeded());
+    const auto afterRestart = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
+    const auto afterPolicy = app::publishedOverlayPolicy(system->state());
+    QVERIFY(!app::hasStagingRegistryExclusionConflict(afterRestart, afterPolicy));
+    store->replace({{app::FileStagingKind::File, QStringLiteral("C:\\after-restart.bin")}});
+    QCOMPARE(storage->writes, 1);
   }
 };
 QTEST_APPLESS_MAIN(FileStagingDurabilityTests)

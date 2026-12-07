@@ -7,57 +7,68 @@
 #include <memory>
 #include <optional>
 
-#include "application/configuration/contracts/ConfigurationEditing.h"
 #include "application/configuration/editing/EditorUpdate.h"
 #include "application/configuration/exclusions/ExclusionEditor.h"
 #include "application/configuration/volumes/VolumeStatusEditor.h"
+#include "domain/uwf/policies/CommitPolicy.h"
 #include "domain/uwf/policies/ConfigurationModePolicy.h"
 
 namespace uwf::app {
-class ConfigurationEditSession;
 
-class VolumeConfigurationEditor final : public QObject, public app::VolumeConfigurationEditing {
+class VolumeConfigurationEditor final : public QObject {
   Q_OBJECT
  public:
+  struct Dependencies {
+    std::shared_ptr<app::VolumeConfigurationState> state;
+    std::shared_ptr<ExclusionEditor> registry;
+    std::shared_ptr<const FileBrowser> files;
+  };
   struct SnapshotState {
     bool available = false;
     QString unavailableReason;
     bool editable = false;
     bool elevated = false;
-    std::optional<bool> hormEnabled;
-    std::optional<std::uint32_t> currentOverlayFlags;
-    std::optional<std::uint32_t> romDisposition;
-    std::optional<bool> fullCommit;
-    bool filterEnabled = false;
-    bool currentProtected = false;
-    core::ConfigurationWriteRestriction configurationRestriction = core::ConfigurationWriteRestriction::None;
+    core::ConfigurationModeState mode{false, {}, {}};
     std::optional<core::VolumeRecord> current, next;
+    std::optional<bool> currentProtection;
+    [[nodiscard]] bool currentProtected() const { return currentProtection == true; }
   };
 
-  VolumeConfigurationEditor(core::VolumeInfo volume, bool hostsRegistry, app::ConfigurationEditSession* session = nullptr,
-                            std::shared_ptr<const FileBrowser> files = {});
+  VolumeConfigurationEditor(core::VolumeInfo volume, bool hostsRegistry, Dependencies dependencies = {});
   [[nodiscard]] const core::VolumeInfo& volume() const { return m_volume; }
   [[nodiscard]] static QString volumeIdentity(const core::VolumeInfo& volume);
-  [[nodiscard]] QString volumeIdentity() const override { return volumeIdentity(m_volume); }
-  [[nodiscard]] QString configurationVolumeId() const override;
-  [[nodiscard]] QString driveLetter() const override { return QString::fromStdString(m_volume.driveLetter); }
-  [[nodiscard]] bool editingAllowed() const override { return m_status->editingAllowed(); }
+  [[nodiscard]] QString volumeIdentity() const { return volumeIdentity(m_volume); }
+  [[nodiscard]] QString configurationVolumeId() const;
+  [[nodiscard]] QString driveLetter() const { return QString::fromStdString(m_volume.driveLetter); }
+  [[nodiscard]] bool editingAllowed() const { return m_status->editingAllowed(); }
   // Manual data maintenance has a target-specific capability check. A locked
   // ordinary configuration hive must not act as a second, broader commit gate.
   [[nodiscard]] bool maintenanceEditingAllowed() const { return m_editingAllowed && m_snapshot.editable; }
-  [[nodiscard]] bool protectionEditingAllowed() const override { return m_status->controlsEnabled(); }
+  [[nodiscard]] bool protectionEditingAllowed() const { return m_status->controlsEnabled(); }
+  struct CommitEligibility {
+    bool globalFilterOn = false;
+    std::optional<bool> volumeProtection;
+    bool hasRegistry = false;
+    bool supportsFileOperations = false;
+    bool isNtfs = false;
+    core::CommitRuntimeMode runtimeMode = core::CommitRuntimeMode::Unknown;
+    bool files = false;
+    bool registry = false;
+    bool registryDeletion = false;
+    bool overlay = false;
+  };
   [[nodiscard]] bool supportsProtection() const { return m_state->supported; }
+  [[nodiscard]] bool supportsFileOperations() const { return !m_volume.driveLetter.empty() && core::supportsFileOverlayOperations(m_volume.support); }
+  [[nodiscard]] CommitEligibility commitEligibility(bool hostAllowed) const;
   [[nodiscard]] const std::shared_ptr<VolumeStatusEditor>& status() const { return m_status; }
   [[nodiscard]] const std::shared_ptr<ExclusionEditor>& files() const { return m_files; }
   [[nodiscard]] const std::shared_ptr<ExclusionEditor>& registry() const { return m_registry; }
   [[nodiscard]] app::FileStagingConflictPolicy& fileConflicts() const { return m_state->conflicts; }
   [[nodiscard]] const SnapshotState& snapshotState() const { return m_snapshot; }
-  class Update : public EditorUpdate<VolumeConfigurationEditor> {
+  class Update final : public EditorSignalScope<VolumeConfigurationEditor> {
    public:
     explicit Update(VolumeConfigurationEditor& editor);
-    Update(Update&& other) noexcept = default;
-    Update(const Update&) = delete;
-    Update& operator=(const Update&) = delete;
+    [[nodiscard]] bool publishDraft(bool statusChanged, bool filesChanged, const std::function<bool()>& guard);
     [[nodiscard]] bool publishSnapshot(const std::function<bool()>& continuePublishing = {});
     [[nodiscard]] bool publishAvailability(const std::function<bool()>& continuePublishing = {});
 
@@ -67,23 +78,27 @@ class VolumeConfigurationEditor final : public QObject, public app::VolumeConfig
     std::shared_ptr<ExclusionEditor> m_registry;
     bool m_supported;
     bool m_publishStatus;
-    bool m_statusControlsBefore;
-    bool m_statusEditingBefore;
-    bool m_filesReadOnlyBefore;
-    bool m_filesCanAddBefore;
-    bool m_registryReadOnlyBefore;
-    bool m_editingAllowedBefore;
+    EditorAvailability<VolumeStatusEditor, &VolumeStatusEditor::controlsEnabled, &VolumeStatusEditor::editingAllowed> m_statusAvailability;
+    ExclusionEditor::Update::Availability m_fileAvailability;
+    bool m_registryReadOnly;
+    bool m_editingAllowed;
   };
   // Resume all participants before publishing any part of a shared update.
   [[nodiscard]] Update beginUpdate() { return Update(*this); }
   void setEditingAllowed(bool allowed);
-  void applySnapshot(const core::UwfSnapshot& snapshot, std::optional<bool> hormEnabled = {}, std::optional<std::uint32_t> currentOverlayFlags = {});
-  void setBulkProtection(std::optional<bool> value, bool resetOverrides = false);
-  void restoreChanges(std::optional<bool> protection, std::optional<core::VolumeBinding> binding, const std::vector<std::string>& added,
-                      const std::vector<std::string>& removed);
-  bool importProtect(bool value, const QString& target = {}) override;
-  app::ExclusionImportOutcome importAddFileExclusion(const QString& path) override;
-  app::ExclusionImportOutcome importRemoveFileExclusion(const QString& path) override;
+  void applySnapshot(const core::UwfSnapshot& snapshot);
+  void setBulkProtection(const VolumeBulkProtection& value, bool resetOverrides = false);
+  struct PendingChanges {
+    std::optional<bool> protection{};
+    std::optional<core::VolumeBinding> binding{};
+    std::vector<std::string> added{};
+    std::vector<std::string> removed{};
+    bool keepDriveLetterTarget = false;
+  };
+  void restoreChanges(const PendingChanges& changes);
+  bool importProtect(bool value, const QString& target = {});
+  app::ExclusionImportOutcome importAddFileExclusion(const QString& path);
+  app::ExclusionImportOutcome importRemoveFileExclusion(const QString& path);
 
  signals:
   void stateChanged();

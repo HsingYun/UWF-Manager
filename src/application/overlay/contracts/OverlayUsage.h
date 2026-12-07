@@ -35,6 +35,23 @@ using OverlayUsageState = std::variant<OverlayUsageUnavailable, OverlayUsageDisa
 [[nodiscard]] inline const OverlayUsageObservation& overlayUsageObservation(const OverlayUsageState& state) {
   return std::visit([](const auto& value) -> const OverlayUsageObservation& { return value; }, state);
 }
+[[nodiscard]] inline OverlayUsageState projectOverlayUsage(const core::UwfSnapshot& snapshot, const OverlayUsageState& previous, const bool usageSampled,
+                                                           const std::optional<std::string>& usageError = std::nullopt) {
+  OverlayUsageState projected{OverlayUsageUnavailable{}};
+  if (snapshot.uwfAvailable) {
+    if (!snapshot.current.filter.enabled)
+      projected = OverlayUsageDisabled{};
+    else if (usageSampled)
+      projected = OverlayUsageEnabled{snapshot.runtime, snapshot.current.overlay};
+    else if (const auto* sample = std::get_if<OverlayUsageEnabled>(&previous))
+      projected = OverlayUsageEnabled{sample->runtime, snapshot.current.overlay};
+  }
+  if (!usageSampled) {
+    std::visit([&](auto& value) { static_cast<OverlayUsageObservation&>(value) = overlayUsageObservation(previous); }, projected);
+    if (usageError && snapshot.uwfAvailable && snapshot.current.filter.enabled) std::visit([&](auto& value) { value.error = *usageError; }, projected);
+  }
+  return projected;
+}
 inline void observeOverlayUsageSuccess(OverlayUsageState& state, const std::chrono::system_clock::time_point time) {
   std::visit(
       [time](auto& value) {
@@ -46,5 +63,11 @@ inline void observeOverlayUsageSuccess(OverlayUsageState& state, const std::chro
 inline void observeOverlayUsageFailure(OverlayUsageState& state, std::string error) {
   std::visit([&error](auto& value) { value.error = std::move(error); }, state);
 }
+
+class OverlayUsageReader {
+ public:
+  virtual ~OverlayUsageReader() = default;
+  [[nodiscard]] virtual OverlayUsageState read() const = 0;
+};
 
 }  // namespace uwf::app

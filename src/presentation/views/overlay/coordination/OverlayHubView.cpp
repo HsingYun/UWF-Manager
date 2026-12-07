@@ -5,8 +5,8 @@
 #include <QTimer>
 #include <array>
 
-#include "presentation/views/overlay/coordination/OverlayContextMenu.h"
 #include "foundation/logging/Log.h"
+#include "presentation/views/overlay/coordination/OverlayContextMenu.h"
 
 namespace uwf::ui {
 
@@ -459,8 +459,14 @@ void OverlayHubView::enterState(const DisplayState state) {
   UWF_LOG_D("hub") << "display state: view=" << metaObject()->className() << " from=" << displayStateName(previous) << " to=" << displayStateName(state)
                    << " requested=" << presentationRequested();
   if (state == DisplayState::Confirmed) {
-    UWF_LOG_I("hub") << "presentation confirmed: view=" << metaObject()->className();
-  } else if (previous == DisplayState::Confirmed) {
+    if (!m_presentationLoggedConfirmed) {
+      m_presentationLoggedConfirmed = true;
+      UWF_LOG_I("hub") << "presentation confirmed: view=" << metaObject()->className();
+    }
+  } else if (state == DisplayState::Refreshing) {
+    if (m_presentationLoggedConfirmed) UWF_LOG_D("hub") << "presentation refreshing: view=" << metaObject()->className();
+  } else if (m_presentationLoggedConfirmed) {
+    m_presentationLoggedConfirmed = false;
     UWF_LOG_I("hub") << "presentation released: view=" << metaObject()->className() << " nextState=" << displayStateName(state)
                      << " requested=" << presentationRequested();
   }

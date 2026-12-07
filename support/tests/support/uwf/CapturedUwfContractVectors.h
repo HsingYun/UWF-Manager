@@ -12,7 +12,7 @@
 #include "domain/uwf/contracts/Types.h"
 
 namespace uwf::test::captured {
-// Captured observations with literal expectations; each adapter supplies independent wire fixtures.
+// Reference contract vectors with literal expectations; each adapter supplies independent wire fixtures.
 struct ExpectedReceipt {
   std::optional<compat::ErrorKind> failure;
   compat::Effect effect = compat::Effect::None;
@@ -69,13 +69,15 @@ struct HormTransitionVector {
 };
 inline std::vector<HormTransitionVector> hormTransitions() {
   using namespace compat;
-  // uwfvol.sys:0x1b60 and uwfrtl.sys:0xd830: disable ORs mask 1 without clearing mask 2.
+  // Disabling HORM sets the filter-change disposition bit (0x1) without clearing the HORM bit (0x2).
+  // HORM changes require an available control device before same-value checks (failing otherwise
+  // can roll back to an inverted state), so admission and UwfOperations block a missing control device.
   return {{"enable", false, true, true, 0, true, 2, {{}, Effect::Confirmed, {}}},
           {"disable-or-one", true, false, true, 2, false, 3, {{}, Effect::Confirmed, {}}},
-          {"enable-no-device", false, true, false, 0, false, 0, {ErrorKind::Conflict, Effect::Uncertain, {}}},
-          {"disable-no-device", true, false, false, 2, true, 2, {ErrorKind::Conflict, Effect::Uncertain, {}}},
-          {"already-disabled-no-device", false, false, false, 0, false, 0, {{}, Effect::None, {}}},
-          {"already-enabled-no-device", true, true, false, 2, true, 2, {{}, Effect::None, {}}}};
+          {"enable-no-device", false, true, false, 0, false, 0, {ErrorKind::Unavailable, Effect::None, {}}},
+          {"disable-no-device", true, false, false, 2, true, 2, {ErrorKind::Unavailable, Effect::None, {}}},
+          {"already-disabled-no-device", false, false, false, 0, false, 0, {ErrorKind::Unavailable, Effect::None, {}}},
+          {"already-enabled-no-device", true, true, false, 2, true, 2, {ErrorKind::Unavailable, Effect::None, {}}}};
 }
 
 enum class CopyCheckpoint { Eof, FirstDataChunk, Data, Ea, Ads, Time, Security };
@@ -87,8 +89,8 @@ struct CopyFailureVector {
   std::size_t completedMetadataHelpers;
 };
 inline std::vector<CopyFailureVector> copyFailures() {
-  // Fixture input has 65,537 bytes. uwfs.sys:0xb054 sets EOF then copies
-  // 65,536-byte chunks; 0xba88 metadata order is EA, ADS, time, security.
+  // Fixture input has 65,537 bytes. File commit sets destination EOF, then copies
+  // 65,536-byte chunks and commits metadata in order: EA, ADS, time, security.
   return {{"eof", CopyCheckpoint::Eof, false, 0, 0},
           {"first-data-chunk", CopyCheckpoint::FirstDataChunk, false, 65536, 0},
           {"data", CopyCheckpoint::Data, true, 65537, 0},

@@ -12,17 +12,14 @@
 #include "application/identity/contracts/ObjectIdentity.h"
 #include "application/registry/contracts/RegistryBrowser.h"
 #include "presentation/viewmodels/common/AsyncTask.h"
+#include "presentation/viewmodels/registry/RegistryPickerMode.h"
 #include "presentation/viewmodels/registry/RegistryValueModel.h"
 
 namespace uwf::presentation {
 class RegistryPickerViewModel final : public QAbstractItemModel {
   Q_OBJECT
  public:
-  enum class Mode {
-    CommitValue,  // Exact values, including the default value, or a whole key.
-    DeleteValue,  // Named values or a whole key; excludes default-value deletion.
-    Exclusion,    // Key exclusions only.
-  };
+  using Mode = RegistryPickerMode;
 
   struct Result {
     QString key;                       // Expands the hive name without rewriting key components.
@@ -38,7 +35,6 @@ class RegistryPickerViewModel final : public QAbstractItemModel {
   // The checker receives the normalized full key path.
   using AvailabilityChecker = std::function<KeyAvailability(const QString& normalizedKey)>;
 
-  enum class SubkeyState { Absent, Present, Unknown };
   struct AccessError {
     enum class Operation { Keys, Values };
     Operation operation;
@@ -57,9 +53,23 @@ class RegistryPickerViewModel final : public QAbstractItemModel {
   bool canFetchMore(const QModelIndex& parent) const override;
   void fetchMore(const QModelIndex& parent) override;
   void loadChildren(const QModelIndex& parent);
-  // Navigation is asynchronous and selects the deepest accessible ancestor.
-  // Only published model indexes are delivered, on this model's thread.
-  void navigateTo(const QString& path);
+  enum class NavigationMode {
+    FallbackToAncestor,  // Restores the requested key or its deepest accessible ancestor.
+    Exact,               // Requires every path segment to resolve; misses clear selection.
+  };
+
+  struct NavigationResult {
+    enum class Status { Resolved, NotFound, AccessFailed };
+    Status status = Status::NotFound;
+    QModelIndex index{};
+    QString failedKey{};
+    QString errorMessage{};
+  };
+
+  // Navigation is asynchronous. Only published model indexes are delivered,
+  // on this model's thread.
+  void navigateTo(const QString& path, NavigationMode mode = NavigationMode::FallbackToAncestor);
+  void cancelNavigation();
   void resetTree();
   void loadValues(const QString& key);
   [[nodiscard]] RegistryValueModel& valueModel() { return m_values; }
@@ -68,6 +78,8 @@ class RegistryPickerViewModel final : public QAbstractItemModel {
   [[nodiscard]] bool supportsValueSelection() const { return m_mode != Mode::Exclusion; }
   [[nodiscard]] std::vector<std::string> rootHives() const;
   [[nodiscard]] bool rootsReady() const { return m_rootsReady; }
+  [[nodiscard]] bool navigating() const { return m_navigating; }
+  [[nodiscard]] bool exactNavigationPending() const { return m_navigating && m_navigationMode == NavigationMode::Exact; }
   [[nodiscard]] bool valuesLoading() const { return m_valuesTask.isRunning(); }
   [[nodiscard]] bool childrenLoading(const QModelIndex& parent) const;
   [[nodiscard]] KeyAvailability availabilityOf(const QString& key) const;
@@ -82,7 +94,8 @@ class RegistryPickerViewModel final : public QAbstractItemModel {
  signals:
   void rootsLoaded();
   void childrenLoaded(const QModelIndex& parent);
-  void navigationFinished(const QModelIndex& index);
+  void navigationStateChanged();
+  void navigationFinished(const uwf::presentation::RegistryPickerViewModel::NavigationResult& result);
   void childrenLoadFailed(const QModelIndex& parent, const QString& message);
   void accessStateChanged();
 
@@ -93,7 +106,6 @@ class RegistryPickerViewModel final : public QAbstractItemModel {
     Node* parent = nullptr;
     int row = 0;
     KeyAvailability availability = KeyAvailability::Pruned;
-    SubkeyState subkeys = SubkeyState::Absent;
     bool loaded = false;
     // Keep the expansion affordance after failure; retry explicitly instead of on each layout.
     bool failed = false;
@@ -126,6 +138,7 @@ class RegistryPickerViewModel final : public QAbstractItemModel {
   bool m_navigating = false;
   bool m_advancingNavigation = false;
   QString m_navigationPath;
+  NavigationMode m_navigationMode = NavigationMode::FallbackToAncestor;
   AvailabilityChecker m_availability;
   QString m_detailKey;
   QString m_valuesKey;
@@ -135,3 +148,4 @@ class RegistryPickerViewModel final : public QAbstractItemModel {
 };
 }  // namespace uwf::presentation
 Q_DECLARE_METATYPE(std::optional<QString>)
+Q_DECLARE_METATYPE(uwf::presentation::RegistryPickerViewModel::NavigationResult)

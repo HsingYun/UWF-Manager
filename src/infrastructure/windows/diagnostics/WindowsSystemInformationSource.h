@@ -10,7 +10,7 @@ class WindowsSystemInformationSource final : public app::SystemInformationSource
   [[nodiscard]] uint32_t totalRamMb() const override;
   [[nodiscard]] QString systemDriveLetter() const override;
   [[nodiscard]] const app::WindowsVersionInfo& windowsVersion() const override;
-  [[nodiscard]] const app::SystemHardwareInfo& hardware() const override;
+  [[nodiscard]] app::SystemHardwareInfo hardware(std::stop_token stop = {}) const override;
   [[nodiscard]] app::SystemDiagnosticFacts diagnostics() const override;
 };
 }  // namespace uwf::windows

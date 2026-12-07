@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include <QCoreApplication>
+#include <QLocale>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
@@ -17,7 +18,9 @@
 #include <vector>
 
 #include "cases/presentation/viewmodels/common/ViewModelStateFixture.h"
+#include "presentation/viewmodels/configuration/ConfigurationViewModel.h"
 #include "presentation/viewmodels/configuration/GlobalConfigurationViewModel.h"
+#include "presentation/viewmodels/overlay/OverlayUsagePresentation.h"
 #include "presentation/viewmodels/overlay/OverlayViewModel.h"
 #include "support/app/WorkerGate.h"
 
@@ -63,16 +66,16 @@ class OverlayViewModelTests final : public QObject {
  private slots:
   void currentUsageIsIndependentOfPendingConfiguration();
   void currentUsageUsesObservedCapacity();
+  void configurationEditorPublishesFilterAndUsageTogetherWithoutAMonitor();
   void configurationProjectionPreservesTheLatestSampleAndItsObservation();
   void configurationProjectionKeepsAnInFlightPollAndItsLatestConfig();
   void aProjectionWithoutASampleStillHonorsAvailabilityTransitions();
   void overlayPublishesOnlyCompleteSuccessfulReads_data();
   void overlayPublishesOnlyCompleteSuccessfulReads();
-  void observationPauseSuppressesAutomaticAndManualReadsUntilTheFinalLease();
-  void observationPauseDiscardsOldResultsWithoutJoiningOtherWork();
-  void observationPauseLeaseCanOutliveItsOwner();
-  void releasingAnObservationPauseRespectsTheLatestSnapshot_data();
-  void releasingAnObservationPauseRespectsTheLatestSnapshot();
+  void disabledFilterStopsAutomaticPollingAndRefreshNotifiesAvailability();
+  void requestFreshUsageQueuesOneFollowUpReadWhenPollIsInFlight();
+  void overlayUsageTimestampUsesFixedSlashFormatAcrossLocales();
+  void zeroCapacityAndDisabledOverlayUseCleanPresentation();
 };
 
 void OverlayViewModelTests::configurationProjectionPreservesTheLatestSampleAndItsObservation() {
@@ -152,17 +155,20 @@ void OverlayViewModelTests::aProjectionWithoutASampleStillHonorsAvailabilityTran
 }
 
 void OverlayViewModelTests::currentUsageIsIndependentOfPendingConfiguration() {
-  presentation::GlobalConfigurationViewModel model(16384);
+  const QLocale previous;
+  const auto restoreLocale = qScopeGuard([previous] { QLocale::setDefault(previous); });
+  QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(16384));
   auto current = snapshot().current;
   current.overlay = {core::OverlayType::RAM, 8192, 100, 200};
-  model.setCurrentSession(current, {8000, 192});
+  model.setCurrentSession({.current = current, .next = {}, .runtime = {8000, 192}, .uwfAvailable = true, .unavailableReason = {}});
   model.reset(current);
   QSignalSpy changes(&model, &presentation::GlobalConfigurationViewModel::usageChanged);
   QCOMPARE(model.usage().severity, core::OverlayUsageSeverity::Warning);
   const auto original = model.usage();
-  model.importOverlayWarnMb(400);
-  model.importOverlayCritMb(600);
-  model.finishImport();
+  model.editor()->importOverlayWarnMb(400);
+  model.editor()->importOverlayCritMb(600);
+  model.editor()->finishImport();
   QCOMPARE(model.usage().warningLegend, original.warningLegend);
   QCOMPARE(model.usage().criticalLegend, original.criticalLegend);
   QCOMPARE(model.usage().severity, original.severity);
@@ -175,7 +181,7 @@ void OverlayViewModelTests::currentUsageIsIndependentOfPendingConfiguration() {
   QCOMPARE(model.pendingOverlay().criticalThresholdMb, pending.criticalThresholdMb);
   const auto maximum = std::numeric_limits<uint32_t>::max();
   model.applyUsageState(app::OverlayUsageEnabled{{maximum, maximum}, current.overlay});
-  QCOMPARE(model.usage().valueText, QStringLiteral("4,294,967,295 / 8,589,934,590 MB"));
+  QCOMPARE(model.usage().valueText, QStringLiteral("4.294.967.295 / 8.589.934.590 MB"));
   QCOMPARE(model.usage().percentageText, QStringLiteral("50%"));
   QCOMPARE(model.usage().totalMb, uint64_t{8589934590});
   auto liveConfig = current.overlay;
@@ -189,7 +195,7 @@ void OverlayViewModelTests::currentUsageIsIndependentOfPendingConfiguration() {
   QVERIFY(!model.usage().enabled && model.usage().warningText.isEmpty());
   QCOMPARE(model.pendingOverlay().criticalThresholdMb, pending.criticalThresholdMb);
   current.filter.enabled = false;
-  model.setCurrentSession(current, {});
+  model.setCurrentSession({.current = current, .next = {}, .runtime = {}, .uwfAvailable = true, .unavailableReason = {}});
   QVERIFY(!model.usage().enabled && model.usage().warningText.isEmpty());
   QCOMPARE(model.usage().percentageText, QStringLiteral("—"));
   const auto beforeUnavailable = changes.count();
@@ -199,16 +205,60 @@ void OverlayViewModelTests::currentUsageIsIndependentOfPendingConfiguration() {
   QCOMPARE(model.usage().valueText, QStringLiteral("Usage unavailable"));
 }
 
+void OverlayViewModelTests::configurationEditorPublishesFilterAndUsageTogetherWithoutAMonitor() {
+  presentation::ConfigurationViewModel configuration(4096);
+  const auto global = configuration.global();
+  auto state = snapshot();
+  state.uwfAvailable = true;
+  state.current.filter.enabled = true;
+  configuration.resetSnapshot(state);
+  auto sample = usageWithConsumption(91);
+  app::observeOverlayUsageFailure(sample, "stale poll");
+  global->applyUsageState(sample);
+  state.runtime.currentConsumptionMb = 1;
+  state.current.overlay.warningThresholdMb = 512;
+  bool expectUsage = true;
+  int checks = 0;
+  const auto check = [&] {
+    if (global->draft().baselineOverlay.maximumSizeMb != state.next.overlay.maximumSizeMb) return;
+    ++checks;
+    QCOMPARE(global->currentFilterEnabled(), state.current.filter.enabled);
+    const auto usage = global->usage();
+    QCOMPARE(usage.enabled, expectUsage);
+    QVERIFY(usage.stale);
+    if (expectUsage) {
+      QCOMPARE(usage.currentMb, uint32_t{91});
+      QCOMPARE(usage.warningMb, uint32_t{512});
+    }
+  };
+  QObject observer;
+  connect(global.get(), &presentation::GlobalConfigurationViewModel::stateChanged, &observer, check);
+  connect(global.get(), &presentation::GlobalConfigurationViewModel::usageChanged, &observer, check);
+  const auto rebase = [&] {
+    ++state.next.overlay.maximumSizeMb;
+    const auto before = checks;
+    configuration.resetSnapshot(state, {}, app::ConfigurationEditSession::SnapshotMode::Rebase, {.sampled = false});
+    QVERIFY(checks > before);
+    check();
+  };
+  rebase();
+  state.current.filter.enabled = false;
+  expectUsage = false;
+  rebase();
+  state.current.filter.enabled = true;
+  rebase();
+}
+
 void OverlayViewModelTests::currentUsageUsesObservedCapacity() {
-  presentation::GlobalConfigurationViewModel model(4096);
+  presentation::GlobalConfigurationViewModel model(std::make_shared<app::GlobalConfigurationEditor>(4096));
   auto current = snapshot().current;
   current.overlay = {core::OverlayType::RAM, 8192, 3000, 3500};
   model.reset(current);
-  model.setCurrentSession(current, {2048, 2048});
+  model.setCurrentSession({.current = current, .next = {}, .runtime = {2048, 2048}, .uwfAvailable = true, .unavailableReason = {}});
   const auto usage = model.usage();
   QCOMPARE(usage.currentMb, uint32_t{2048});
   QCOMPARE(usage.totalMb, uint64_t{4096});
-  QCOMPARE(usage.valueText, QStringLiteral("2,048 / 4,096 MB"));
+  QCOMPARE(usage.valueText, QStringLiteral("%L1 / %L2 MB").arg(2048).arg(4096));
   QCOMPARE(usage.percentageText, QStringLiteral("50%"));
   QCOMPARE(usage.warningMb, uint32_t{3000});
   QCOMPARE(usage.criticalMb, uint32_t{3500});
@@ -264,150 +314,92 @@ void OverlayViewModelTests::overlayPublishesOnlyCompleteSuccessfulReads() {
   QVERIFY(!presentation::overlayUsageToolTip(model.usage()).contains(QStringLiteral("incomplete read")));
 }
 
-void OverlayViewModelTests::observationPauseSuppressesAutomaticAndManualReadsUntilTheFinalLease() {
-  auto gate = std::make_shared<test::WorkerGate>();
-  const auto unblock = qScopeGuard([gate] { gate->release(); });
-  auto reader = std::make_shared<ControlledUsageReader>();
-  reader->reads = {{gate, usageWithConsumption(123)}};
-  // Use a short interval to exercise automatic polling and observation leases.
-  constexpr auto period = std::chrono::milliseconds{50};
+void OverlayViewModelTests::disabledFilterStopsAutomaticPollingAndRefreshNotifiesAvailability() {
+  constexpr auto period = std::chrono::milliseconds{40};
+  auto reader = std::make_shared<FakeUsageReader>();
   presentation::OverlayViewModel model(reader, period);
-  model.applySnapshot(snapshot());
-  QSignalSpy changed(&model, &presentation::OverlayViewModel::usageChanged);
-  // Pause on delivery so another timer tick cannot race the QTRY assertion.
-  presentation::ObservationPause afterDelivery;
-  connect(&model, &presentation::OverlayViewModel::usageChanged, &model, [&] { afterDelivery = model.pauseObservation(); });
-  auto first = model.pauseObservation();
-  auto second = model.pauseObservation();
-  auto moved = std::move(second);
-  second = {};
-  QVERIFY(model.observationPaused());
-  model.refreshUsage();
-  QCOMPARE(reader->calls.load(), 0);
-
-  // Cross two polling periods to detect reads while observation is paused.
+  auto disabled = snapshot();
+  disabled.current.filter.enabled = false;
+  model.applySnapshot(disabled);
   QTimer barrier;
   barrier.setSingleShot(true);
   barrier.setTimerType(Qt::PreciseTimer);
-  bool crossedPollingPeriod = false;
-  connect(&barrier, &QTimer::timeout, &barrier, [&] { crossedPollingPeriod = true; });
-  barrier.start(2 * period + std::chrono::milliseconds{1});
-  const auto timeout = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(period).count()) + 2000;
-  QTRY_VERIFY_WITH_TIMEOUT(crossedPollingPeriod, timeout);
-  QCOMPARE(reader->calls.load(), 0);
-  QVERIFY(changed.isEmpty());
+  bool elapsed = false;
+  connect(&barrier, &QTimer::timeout, &barrier, [&] { elapsed = true; });
+  barrier.start(3 * period);
+  QTRY_VERIFY_WITH_TIMEOUT(elapsed, 2000);
+  QCOMPARE(reader->calls, 0);
 
-  first = {};
-  QVERIFY(model.observationPaused());
+  QSignalSpy availability(&model, &presentation::OverlayViewModel::availabilityChanged);
   model.refreshUsage();
-  QCOMPARE(reader->calls.load(), 0);
-  moved = {};
-  QVERIFY(!model.observationPaused());
-  // No explicit refresh: the last lease must restore automatic observation.
-  QTRY_COMPARE_WITH_TIMEOUT(reader->calls.load(), 1, timeout);
-  QTRY_COMPARE(gate->started.load(), 1);
-  model.refreshUsage();
-  QCOMPARE(reader->calls.load(), 1);
-  gate->release();
+  QVERIFY(model.refreshing());
+  QVERIFY(availability.count() >= 1);
   QTRY_VERIFY(!model.refreshing());
-  QCOMPARE(changed.count(), 1);
-  QCOMPARE(std::get<app::OverlayUsageEnabled>(model.usage()).runtime.currentConsumptionMb, std::uint64_t{123});
+  QCOMPARE(reader->calls, 1);
+  QVERIFY(availability.count() >= 2);
 }
 
-void OverlayViewModelTests::observationPauseDiscardsOldResultsWithoutJoiningOtherWork() {
-  auto* pool = QThreadPool::globalInstance();
-  const auto previousMaximum = pool->maxThreadCount();
-  pool->setMaxThreadCount(std::max(2, previousMaximum));
-  const auto restorePool = qScopeGuard([pool, previousMaximum] { pool->setMaxThreadCount(previousMaximum); });
+void OverlayViewModelTests::requestFreshUsageQueuesOneFollowUpReadWhenPollIsInFlight() {
   auto gate = std::make_shared<test::WorkerGate>();
-  const auto unblock = qScopeGuard([gate] { gate->release(); });
+  const auto release = qScopeGuard([gate] { gate->release(); });
   auto reader = std::make_shared<ControlledUsageReader>();
-  reader->reads = {{gate, usageWithConsumption(999)}, {{}, usageWithConsumption(456)}};
+  reader->reads = {{gate, usageWithConsumption(512)}, {{}, usageWithConsumption(64)}};
   presentation::OverlayViewModel model(reader);
   model.applySnapshot(snapshot());
   QSignalSpy changed(&model, &presentation::OverlayViewModel::usageChanged);
+
   model.refreshUsage();
   QTRY_COMPARE(gate->started.load(), 1);
-  auto pause = model.pauseObservation();
-  QVERIFY(model.observationPaused());
-  QVERIFY(!model.refreshing());
-  QCOMPARE(gate->finished.load(), 0);  // pause returned while the provider is blocked.
+  QVERIFY(model.refreshing());
 
-  auto independentReader = std::make_shared<ControlledUsageReader>();
-  independentReader->reads = {{{}, usageWithConsumption(77)}};
-  presentation::OverlayViewModel independent(independentReader);
-  independent.applySnapshot(snapshot());
-  QSignalSpy independentChanged(&independent, &presentation::OverlayViewModel::usageChanged);
-  independent.refreshUsage();
-  QTRY_COMPARE(independentChanged.count(), 1);
-  QCOMPARE(gate->finished.load(), 0);
-
-  auto fresh = snapshot();
-  fresh.runtime.currentConsumptionMb = 222;
-  model.applySnapshot(fresh);
-  QCOMPARE(changed.count(), 1);
-  gate->release();
-  QTRY_COMPARE(gate->finished.load(), 1);
-  // Wait for promise publication, then deliver watcher events before checking that the stale result was discarded.
-  QTRY_VERIFY(pool->waitForDone(0));
-  QCoreApplication::sendPostedEvents();
-  QCoreApplication::processEvents();
-  QCOMPARE(changed.count(), 1);
-  QCOMPARE(std::get<app::OverlayUsageEnabled>(model.usage()).runtime.currentConsumptionMb, std::uint64_t{222});
-  model.refreshUsage();
+  // Requesting a fresh reading while a poll is already in flight queues one follow-up read.
+  model.requestFreshUsage();
+  model.requestFreshUsage();
   QCOMPARE(reader->calls.load(), 1);
-  pause = {};
-  model.refreshUsage();
-  QTRY_COMPARE(changed.count(), 2);
-  QCOMPARE(reader->calls.load(), 2);
-  QCOMPARE(std::get<app::OverlayUsageEnabled>(model.usage()).runtime.currentConsumptionMb, std::uint64_t{456});
-}
 
-void OverlayViewModelTests::observationPauseLeaseCanOutliveItsOwner() {
-  auto gate = std::make_shared<test::WorkerGate>();
-  const auto unblock = qScopeGuard([gate] { gate->release(); });
-  auto reader = std::make_shared<ControlledUsageReader>();
-  reader->reads = {{gate, usageWithConsumption(999)}};
-  auto model = std::make_unique<presentation::OverlayViewModel>(reader);
-  model->applySnapshot(snapshot());
-  QSignalSpy changed(model.get(), &presentation::OverlayViewModel::usageChanged);
-  model->refreshUsage();
-  QTRY_COMPARE(gate->started.load(), 1);
-  auto pause = model->pauseObservation();
-  model.reset();
-  QCOMPARE(gate->finished.load(), 0);  // Destruction did not join the provider.
-  pause = {};                          // Its QPointer release target is already gone.
-  QCOMPARE(gate->finished.load(), 0);
   gate->release();
-  QTRY_VERIFY(QThreadPool::globalInstance()->waitForDone(0));
-  QCoreApplication::sendPostedEvents();
-  QCoreApplication::processEvents();
-  QVERIFY(changed.isEmpty());
-}
-
-void OverlayViewModelTests::releasingAnObservationPauseRespectsTheLatestSnapshot_data() {
-  QTest::addColumn<bool>("available");
-  QTest::newRow("snapshot-remains-available") << true;
-  QTest::newRow("snapshot-became-unavailable") << false;
-}
-
-void OverlayViewModelTests::releasingAnObservationPauseRespectsTheLatestSnapshot() {
-  QFETCH(bool, available);
-  auto reader = std::make_shared<ControlledUsageReader>();
-  reader->reads = {{{}, usageWithConsumption(123)}};
-  presentation::OverlayViewModel model(reader);
-  auto pause = model.pauseObservation();
-  auto state = snapshot();
-  state.uwfAvailable = available;
-  model.applySnapshot(state);
-  QVERIFY(model.observationPaused());
-  model.refreshUsage();
-  QCOMPARE(reader->calls.load(), 0);
-  pause = {};
-  QVERIFY(!model.observationPaused());
-  model.refreshUsage();
+  QTRY_COMPARE(changed.count(), 2);
   QTRY_VERIFY(!model.refreshing());
-  QCOMPARE(reader->calls.load(), available ? 1 : 0);
+  QCOMPARE(reader->calls.load(), 2);
+  QCOMPARE(std::get<app::OverlayUsageEnabled>(model.usage()).runtime.currentConsumptionMb, std::uint32_t{64});
+}
+
+void OverlayViewModelTests::overlayUsageTimestampUsesFixedSlashFormatAcrossLocales() {
+  const QLocale previous;
+  const auto restore = qScopeGuard([previous] { QLocale::setDefault(previous); });
+  const auto sampleTime = std::chrono::system_clock::time_point{std::chrono::milliseconds{1700000000000LL}};
+  const QString expected = QLocale::c().toString(QDateTime::fromMSecsSinceEpoch(1700000000000LL).toLocalTime(), QStringLiteral("yyyy/MM/dd HH:mm"));
+  for (const auto& locale : {QLocale(QLocale::English, QLocale::UnitedStates), QLocale(QLocale::German, QLocale::Germany), QLocale(QLocale::Arabic, QLocale::Egypt)}) {
+    QLocale::setDefault(locale);
+    auto state = usageWithConsumption(128);
+    app::observeOverlayUsageSuccess(state, sampleTime);
+    const QString text = presentation::overlayUsageFreshnessText(state);
+    QVERIFY2(text.contains(expected), qPrintable(text));
+    QVERIFY2(!text.contains(u'T'), qPrintable(text));
+  }
+}
+
+void OverlayViewModelTests::zeroCapacityAndDisabledOverlayUseCleanPresentation() {
+  QCOMPARE(presentation::formatOverlayUsagePercent(0, 0), QStringLiteral("—"));
+  QCOMPARE(presentation::formatOverlayUsageValue(0, 0), QStringLiteral("—"));
+  const app::OverlayUsageState zeroEnabled{app::OverlayUsageEnabled{core::OverlayRuntime{.availableSpaceMb = 0, .currentConsumptionMb = 0}, {}}};
+  QCOMPARE(presentation::overlayUsageToolTip(zeroEnabled), QStringLiteral("UWF Manager\n—"));
+
+  app::OverlayUsageState disabled{app::OverlayUsageDisabled{}};
+  app::observeOverlayUsageSuccess(disabled, std::chrono::system_clock::now());
+  QVERIFY(presentation::overlayUsageFreshnessText(disabled).isEmpty());
+  QCOMPARE(presentation::overlayUsageToolTip(disabled), QStringLiteral("UWF Manager\nUWF: Disabled"));
+
+  presentation::GlobalConfigurationViewModel global(std::make_shared<app::GlobalConfigurationEditor>(8192));
+  auto current = snapshot().current;
+  current.overlay = {core::OverlayType::RAM, 2048, 0, 0};
+  global.reset(current);
+  global.setCurrentSession({.current = current, .next = current, .runtime = {0, 0}, .uwfAvailable = true, .unavailableReason = {}});
+  const auto usage = global.usage();
+  QCOMPARE(usage.valueText, QStringLiteral("—"));
+  QCOMPARE(usage.percentageText, QStringLiteral("—"));
+  QCOMPARE(usage.warningLegend, QStringLiteral("Warning Off"));
+  QCOMPARE(usage.criticalLegend, QStringLiteral("Critical Off"));
 }
 
 }  // namespace

@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <stop_token>
+#include <string>
 #include <system_error>
 
 namespace uwf::winfs {
@@ -17,16 +18,19 @@ namespace uwf::winfs {
 
 struct EntryMetadata {
   bool directory = false;
-  bool reparsePoint = false;
+  bool nameSurrogate = false;
   std::uint64_t size = 0;
   std::chrono::milliseconds modifiedSinceUnixEpoch{};
 };
+
+enum class SymbolicLinkPolicy { Reject, Follow };
 
 // Every operation addresses the literal Windows object, including components
 // ending in a space or dot. Missing identity is distinct from a failed read.
 [[nodiscard]] std::optional<EntryMetadata> metadata(const std::filesystem::path& path);
 using EntryVisitor = std::function<void(const std::filesystem::path&, const EntryMetadata&)>;
-void enumerate(const std::filesystem::path& directory, std::stop_token stop, const EntryVisitor& visit);
+void enumerate(const std::filesystem::path& directory, std::stop_token stop, const EntryVisitor& visit,
+               SymbolicLinkPolicy symlinks = SymbolicLinkPolicy::Reject);
 void createDirectory(const std::filesystem::path& path);
 void rename(const std::filesystem::path& source, const std::filesystem::path& destination);
 
@@ -35,27 +39,30 @@ struct FileIoResult {
   FileIoFailure failure = FileIoFailure::None;
   std::error_code error;
 };
-using ChunkVisitor = std::function<bool(std::span<const std::byte>)>;
-// The visitor borrows a chunk only during its callback. Returning false stops
-// after that chunk; collecting a bounded observation is not an I/O error.
-[[nodiscard]] FileIoResult readChunks(const std::filesystem::path& path, const ChunkVisitor& visit);
+// Opens the target according to the symbolic link policy, verifies on the
+// opened handle that it is a regular disk file within maxBytes, and reads its
+// contents. Missing files leave outBytes empty with FileIoFailure::None.
+[[nodiscard]] FileIoResult readRegularFileBounded(const std::filesystem::path& path, std::uint64_t maxBytes, std::optional<std::string>& outBytes,
+                                                  SymbolicLinkPolicy symlinks = SymbolicLinkPolicy::Reject);
+// Resolves the actual backing volume GUID path (\\?\Volume{guid}\...) of an
+// existing file or directory by opening it and querying GetFinalPathNameByHandleW,
+// following mount points and junctions along the path.
+[[nodiscard]] std::optional<std::wstring> finalVolumePath(const std::filesystem::path& path);
 enum class FilePublication { Replace, CreateNew };
 // Stage in the target's directory, flush, and publish atomically. CreateNew
 // never replaces an existing target; Replace preserves its security metadata.
 [[nodiscard]] FileIoResult writeFile(const std::filesystem::path& path, std::span<const std::byte> bytes, FilePublication publication);
 
-// Reparse points take precedence over file/directory classification so callers
-// can establish traversal boundaries before following them.
+// Name surrogates redirect traversal. Other tags, including WOF compression,
+// retain the identity of the file or directory.
 enum class EntryType {
   Missing,
   File,
   Directory,
-  ReparsePoint,
+  NameSurrogate,
 };
 
 // Only explicit path absence returns Missing; invalid paths and query failures throw.
 [[nodiscard]] EntryType inspect(const std::filesystem::path& path);
-
-[[nodiscard]] bool existsForVerification(const std::filesystem::path& path);
 
 }  // namespace uwf::winfs

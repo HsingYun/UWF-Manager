@@ -3,7 +3,7 @@
 
 # Mixed suites retain their complete Windows acceptance entry. These explicit
 # selections exercise Qt rendering and behavior without native input, taskbar
-# attachment, compositor receipts or Windows clipboard ownership confirmation.
+# attachment or compositor receipts.
 
 # Match the QtTest data tags: translated catalogs plus the English source text.
 set(uwf_locale_theme_rows)
@@ -61,6 +61,7 @@ uwf_register_test(UwfWidgetAppearanceOffscreenTests
         appearanceChangesRespectOwnerLifetimes
         themeIconsReuseParsedAssets
         themeRoundTripRefreshesLiveSurfacesEditorsAndLinks
+        dialogsRefreshDynamicAssetsOnLiveThemeChange
         productionStylesKeepFullDialogScrollbarsAndTheirCorners
 )
 
@@ -76,6 +77,7 @@ uwf_register_test(UwfWidgetControlsOffscreenTests
         scrollableMenusCancelStaleSelections
         codeEditorLinePitchSurvivesEmptyAndTypedParagraphs
         codeEditorGutterStaysOnTheTextBaselineAfterChineseInputAndScrolling
+        codeEditorNormalizesOncePerEditAndAlignsGutterWithViewport
         groupedLayoutReflowsWithoutClippingOrRecreatingControls
         tableCopyReflectsTheActualSelectionAndMissingCells
 )
@@ -112,6 +114,7 @@ uwf_register_test(UwfDialogLayoutOffscreenTests
         contentDialogsMeasureVisibleTextWithoutReservingBlankSpace
         powerFailureDetailsExpandUntilTheScreenLimit
         readOnlyReportsUseTheScreenBeforeScrolling
+        dialogLayoutSelectsOwnerScreenAndSetActionsIsIdempotent
 )
 
 uwf_register_test(UwfDesignControlOffscreenTests
@@ -121,7 +124,7 @@ uwf_register_test(UwfDesignControlOffscreenTests
         disabledSwitchesPreserveKnownStateAndSeparateUnknown
         scrollBarRolesPreserveGeometryAndPaintingAcrossRenaming
         contextMenusFollowWidgetCapabilitiesAndQtTranslations
-        qtClipboardSubmissionReportsItsSingleReceipt
+        qtClipboardReportsSubmission
         clipboardRequestsOutsideTheGuiThreadAreRejected
         contextMenuRejectsAnEmptyClipboardWriter
         contextMenusHaveOneOwnerWhenTheirTargetRetires
@@ -157,6 +160,16 @@ uwf_register_test(UwfDesignControlOffscreenTests
         disclosureContentAdoptionKeepsTheNewestReentrantBody
         vectorIconsKeepVisibleCenterAtFractionalScale
         roundedSurfacesClipChildPaintWithoutAFringe
+        scrollableCommandMenuPaintsDestructiveItemsCleanly
+        flowLayoutTakeAtHandlesWidgetDestructionSafely
+        contextMenusHandleModellessViewsRtlSubmenusAndKeyboardRouting
+        disclosureRtlChevronPointsDownwardAndRespectsReducedMotion
+        selectBoxClickToCloseDisabledHoverGuardAndRtlSync
+        switchButtonRightClickDragAndUnknownA11yMixedState
+        designStylePreservesWidgetFontsAndPopupTracksRtlChanges
+        buttonPressAnimationSyncsInitialAndReducedMotionStates
+        lineEditClearButtonRendersCrispCrossAcrossThemes
+        popupTriggersLockHoverWhileOpenAndResetOnClose
 )
 
 uwf_register_test(UwfApplicationAppearanceOffscreenTests
@@ -183,7 +196,7 @@ uwf_register_test(UwfApplicationCommitPowerOffscreenTests
         TARGET UwfApplicationCommitPowerTests LAYER views FEATURE commit-power RUNTIME offscreen
         FUNCTIONS
         diskCommitActionsRouteSelectedTargetsAndHonorCancellation
-        commitDispatcherRejectsUnaddressablePathsAndReleasesObservationPause
+        commitDispatcherRejectsUnaddressablePaths
         commitDispatcherConfirmsAndReportsARealFileThroughTheRepository
         commitDispatcherRoutesAnExistingRegistryValueThroughTheRepository
         safePowerActionsRequireConfirmationAndUseTheInjectedRepository
@@ -206,7 +219,9 @@ uwf_register_test(UwfApplicationDiagnosticsOffscreenTests
 uwf_register_test(UwfApplicationShellOffscreenTests
         TARGET UwfApplicationShellTests LAYER views FEATURE shell RUNTIME offscreen VISUAL_MATRIX
         FUNCTIONS
+        shellThemeFollowsHostChangesIndependentlyOfTheApplicationTheme
         volumeTabIconsKeepTheirAdmissionStateAcrossAppearanceChanges
+        overlayDiagnosticFollowsItsVolumeBinding
         everyLanguageSwitchUpdatesTheExistingShell
         protectedUnletteredTabsKeepIdentityAndShowReadOnlySessionStates
         commitMenuKeepsGroupsAndSeparatesFullCommitDraftRemoval
@@ -289,6 +304,8 @@ uwf_register_test(UwfHubLifecycleOffscreenTests
         healthDueInvalidYieldsToFallback
         confirmationTimeoutExhaustionYieldsFallback
         externalRefreshDuringAttachingRepairsWithoutFallback
+        inPlaceRefreshDoesNotEmitInfoPresentationReleased
+        overlayHudEnvelopeWidthStaysInvariantWithinCapacity
 )
 
 uwf_register_test(UwfSurfaceShadowOffscreenTests
@@ -296,4 +313,5 @@ uwf_register_test(UwfSurfaceShadowOffscreenTests
         FUNCTIONS
         transparentInteriorAndSmoothColoredFalloff
         companionFollowsOwnerAndCannotTakeFocus
+        shadowWindowReactsToSystemBackdropDynamicProperty
 )

@@ -209,6 +209,7 @@ class OverlayHubView : public QWidget {
   std::deque<Event> m_events;
   bool m_processingEvents = false;
   bool m_requested = false;
+  bool m_presentationLoggedConfirmed = false;
   int m_consecutiveFailures = 0;
   DisplayState m_displayState = DisplayState::Disabled;
 };

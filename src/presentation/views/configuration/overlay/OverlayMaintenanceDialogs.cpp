@@ -5,9 +5,11 @@
 #include <QComboBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QPointer>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
@@ -18,9 +20,10 @@
 #include <utility>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/BusyIndicator.h"
 #include "presentation/controls/feedback/Notice.h"
+#include "presentation/controls/inputs/LinkButton.h"
+#include "presentation/controls/inputs/SelectBox.h"
 #include "presentation/controls/layout/AlignedGraphic.h"
 #include "presentation/controls/layout/FlowLayout.h"
 #include "presentation/controls/layout/Surface.h"
@@ -28,6 +31,7 @@
 #include "presentation/controls/text/TextLabel.h"
 #include "presentation/dialogs/DialogAppearance.h"
 #include "presentation/dialogs/DialogLayout.h"
+#include "presentation/dialogs/ModalExecution.h"
 #include "presentation/views/configuration/overlay/HormUsageDialog.h"
 
 namespace uwf::ui {
@@ -52,16 +56,15 @@ TextLabel* translated(QWidget* owner, const char* source, int pixels = 13, Color
   I18n::text(result, [source] { return localized(source); });
   return result;
 }
-void hero(QVBoxLayout* body, QWidget* owner, const char* technical, const char* description, const QString& resource) {
-  const bool horm = resource == QStringLiteral(":/icons/restart.svg");
-  const auto header = createDialogHero(owner, ThemeManager::instance().icon(resource));
+void hero(QVBoxLayout* body, QWidget* owner, const char* technical, const char* description, const QString& resource, const int bottomSpacing = 18) {
+  const auto header = createDialogHero(owner, QIcon(resource));
   header.icon->setObjectName(QStringLiteral("maintenanceHeaderIcon"));
   header.heading->parentWidget()->setObjectName(QStringLiteral("maintenanceHeroCopy"));
   header.heading->setObjectName(QStringLiteral("maintenanceHeroHeading"));
   header.technical->setObjectName(QStringLiteral("maintenanceHeroTechnical"));
   I18n::bind(header.widget, [header, technical, description] { updateDialogHeroText(header, localized(description), QString::fromLatin1(technical)); });
   body->addWidget(header.widget);
-  body->addSpacing(horm ? 21 : 18);
+  body->addSpacing(bottomSpacing);
 }
 struct RuledText {
   QWidget* host;
@@ -107,15 +110,17 @@ QWidget* summaryRow(QWidget* owner, const char* source, TextLabel*& value) {
 }  // namespace
 
 OverlayMaintenanceDialog::OverlayMaintenanceDialog(std::shared_ptr<Model> model, QWidget* parent)
-    : PanelDialog(parent), m_model(Model::editDraft(std::move(model))) {
+    : OverlayMaintenanceDialog(std::move(model), parent, ChromeMetrics{}) {}
+
+OverlayMaintenanceDialog::OverlayMaintenanceDialog(std::shared_ptr<Model> model, QWidget* parent, const ChromeMetrics chrome)
+    : PanelDialog(parent), m_model(Model::editDraft(std::move(model))), m_chrome(chrome) {
   setHeaderStyle(HeaderStyle::Message);
-  setHeaderMetrics({QMargins(28, 26, 28, 22), 21, 1.5});
+  setHeaderMetrics({QMargins(m_chrome.widePadding, m_chrome.wideTopMargin, m_chrome.widePadding, 22), 21, 1.5});
   setWindowModality(Qt::WindowModal);
   m_frame = new DialogLayout(this, DialogContent::Scrollable, QSize(548, 0), QSize(320, 220));
-  setMaximumHeight(std::max(220, std::min(720, screen()->availableGeometry().height() - 48)));
-  m_frame->setAutoSizeToContent(true);
-  m_frame->setActionMetrics(28, 16, 72);
-  m_frame->body()->setContentsMargins(28, 0, 28, 24);
+  if (const auto* display = screen()) setMaximumHeight(std::max(220, std::min(720, display->availableGeometry().height() - 48)));
+  m_frame->setActionMetrics(28, 16, m_chrome.actionHeight);
+  m_frame->body()->setContentsMargins(m_chrome.widePadding, 0, m_chrome.widePadding, 24);
   m_frame->body()->setSpacing(0);
   m_feedback = new Notice(this);
   m_feedback->setObjectName(QStringLiteral("maintenanceFeedback"));
@@ -167,8 +172,9 @@ void OverlayMaintenanceDialog::finishBody() {
 }
 void OverlayMaintenanceDialog::renderDialogState(const Model::DialogState& state) {
   setWindowTitle(state.title);
-  setRejectionEnabled(!state.busy);
-  m_activity->setVisible(state.busy);
+  // Read-only state observation must never trap the user inside a modal dialog.
+  setRejectionEnabled(true);
+  m_activity->setVisible(state.activityVisible);
   m_activityText->setText(localized(QT_TRANSLATE_NOOP("uwf", "Reading state…")));
   switch (state.feedbackTone) {
     case Model::DialogFeedbackTone::Neutral:
@@ -186,7 +192,7 @@ void OverlayMaintenanceDialog::renderDialogState(const Model::DialogState& state
   }
   m_feedback->setHeading(state.feedbackHeading);
   m_feedback->setText(state.feedback);
-  m_feedback->setVisible(!state.busy && !state.feedback.isEmpty());
+  m_feedback->setVisible(state.feedbackVisible);
   m_cancel->setText(state.cancelLabel);
   m_submit->setVisible(state.submitVisible);
   m_submit->setEnabled(state.submitEnabled);
@@ -195,10 +201,14 @@ void OverlayMaintenanceDialog::renderDialogState(const Model::DialogState& state
 }
 void OverlayMaintenanceDialog::resizeEvent(QResizeEvent* event) {
   PanelDialog::resizeEvent(event);
-  const int padding = width() < 500 ? 20 : m_hormChrome ? 30 : 28;
-  setHeaderMetrics({QMargins(padding, 26, padding, 22), 21, 1.5});
+  const int profile = width() < 500 ? 1 : 0;
+  if (m_layoutProfile == profile) return;
+  m_layoutProfile = profile;
+  const bool compact = profile != 0;
+  const int padding = compact ? 20 : m_chrome.widePadding;
+  setHeaderMetrics({QMargins(padding, compact ? 26 : m_chrome.wideTopMargin, padding, 22), 21, 1.5});
   m_frame->body()->setContentsMargins(padding, 0, padding, 24);
-  m_frame->setActionMetrics(padding, 16, 72);
+  m_frame->setActionMetrics(compact ? padding : 28, 16, m_chrome.actionHeight);
 }
 
 FullCommitDialog::FullCommitDialog(std::shared_ptr<Model> model, QWidget* parent) : OverlayMaintenanceDialog(std::move(model), parent) {
@@ -271,7 +281,7 @@ SwapDialog::SwapDialog(std::shared_ptr<Model> model, QWidget* parent) : OverlayM
   volumeLabel->setObjectName(QStringLiteral("swapVolumeLabel"));
   body->addWidget(volumeLabel);
   body->addSpacing(7);
-  m_volumes = new QComboBox(this);
+  m_volumes = new SelectBox(this);
   m_volumes->setObjectName(QStringLiteral("swapVolume"));
   m_volumes->setMinimumWidth(0);
   m_volumes->setMinimumContentsLength(10);
@@ -307,25 +317,46 @@ SwapDialog::SwapDialog(std::shared_ptr<Model> model, QWidget* parent) : OverlayM
   body->addWidget(translated(
       this, QT_TRANSLATE_NOOP("uwf", "This may also change Freespace Passthrough and Persistent Overlay. Review advanced settings before restarting."), 12,
       Color::Muted));
+  m_removeDraft = new QPushButton(this);
+  m_removeDraft->setObjectName(QStringLiteral("swapRemoveDraft"));
+  m_removeDraft->setFixedHeight(36);
+  setDialogAction(m_removeDraft, DialogAction::Secondary);
+  m_removeDraft->setAutoDefault(false);
+  m_leadingActions->addWidget(m_removeDraft);
+  connect(m_removeDraft, &QPushButton::clicked, this, [this] {
+    const auto model = m_model;
+    const QPointer self(this);
+    if (model->removeStorageDraft() && self) self->accept();
+  });
   finishBody();
   connect(m_model.get(), &Model::stateChanged, this, &SwapDialog::render);
-  connect(m_volumes, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { m_model->selectStorageVolume(m_volumes->currentData().toString()); });
+  connect(m_volumes, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+    const auto volume = m_volumes->currentData().toString();
+    if (m_selectedVolume == volume) return;
+    m_selectedVolume = volume;
+    render();
+  });
   connect(m_submit, &QPushButton::clicked, this, [this] {
     const auto model = m_model;
     const QPointer self(this);
-    if (model->submitStorageDraft() && self) self->accept();
+    if (model->submitStorageDraft(m_selectedVolume) && self) self->accept();
   });
   I18n::bind(this, [this] { render(); });
 }
 void SwapDialog::render() {
-  const auto state = m_model->storageDialogState();
-  {
+  const auto state = m_model->storageDialogState(m_selectedVolume);
+  if (!m_volumesInitialized || m_renderedVolumes != state.volumes) {
     const QSignalBlocker blocker(m_volumes);
     m_volumes->clear();
     for (const auto& volume : state.volumes) {
       m_volumes->addItem(volume.text, volume.id);
       if (auto* items = qobject_cast<QStandardItemModel*>(m_volumes->model())) items->item(m_volumes->count() - 1)->setEnabled(volume.eligible);
     }
+    m_renderedVolumes = state.volumes;
+    m_volumesInitialized = true;
+  }
+  if (m_volumes->currentIndex() != state.selectedIndex) {
+    const QSignalBlocker blocker(m_volumes);
     m_volumes->setCurrentIndex(state.selectedIndex);
   }
   renderDialogState(state.dialog);
@@ -338,19 +369,18 @@ void SwapDialog::render() {
   m_previousHost->setToolTip(state.previousHostHint);
   m_statusGap->setVisible(!m_activity->isHidden() || !m_feedback->isHidden());
   m_volumes->setEnabled(state.selectionEnabled);
+  m_removeDraft->setText(localized(QT_TRANSLATE_NOOP("uwf", "Remove from draft")));
+  m_removeDraft->setVisible(state.removeDraftVisible);
+  m_removeDraft->setEnabled(state.removeDraftEnabled);
 }
 
-HormDialog::HormDialog(std::shared_ptr<Model> model, QWidget* parent) : OverlayMaintenanceDialog(std::move(model), parent) {
+HormDialog::HormDialog(std::shared_ptr<Model> model, QWidget* parent) : OverlayMaintenanceDialog(std::move(model), parent, ChromeMetrics{30, 27, 70}) {
   setObjectName(QStringLiteral("hormDialog"));
-  m_hormChrome = true;
   resize(520, height());
-  setHeaderMetrics({QMargins(30, 27, 30, 22), 21, 1.5});
-  m_frame->body()->setContentsMargins(30, 0, 30, 24);
-  m_frame->setActionMetrics(28, 16, 70);
   m_submit->setObjectName(QStringLiteral("hormConfirm"));
   m_cancel->setObjectName(QStringLiteral("hormCancel"));
   auto* body = m_frame->body();
-  hero(body, this, "HORM", QT_TRANSLATE_NOOP("uwf", "Resume the same hibernation state repeatedly"), QStringLiteral(":/icons/restart.svg"));
+  hero(body, this, "HORM", QT_TRANSLATE_NOOP("uwf", "Resume the same hibernation state repeatedly"), QStringLiteral(":/icons/restart.svg"), 21);
   const auto effects = ruledText(this, 13);
   m_effectHost = effects.host;
   auto* effectBody = effects.content;
@@ -421,22 +451,14 @@ HormDialog::HormDialog(std::shared_ptr<Model> model, QWidget* parent) : OverlayM
   protectionActions->addWidget(m_protectAll, 0, Qt::AlignRight | Qt::AlignVCenter);
   checklist->addLayout(protectionActions);
   body->addWidget(m_checklist);
-  auto* usage = new QPushButton(this);
+  auto* usage = createLinkButton({}, QIcon(QStringLiteral(":/icons/info.svg")), this, {.iconSize = 15, .muted = true});
   usage->setObjectName(QStringLiteral("hormUsage"));
-  usage->setProperty("designRole", "link");
-  usage->setProperty("designTone", "muted");
-  usage->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/info.svg")));
-  usage->setIconSize(QSize(15, 15));
-  auto usageFont = usage->font();
-  usageFont.setPixelSize(12);
-  usage->setFont(usageFont);
-  usage->setAutoDefault(false);
   I18n::text(usage, [] { return localized(QT_TRANSLATE_NOOP("uwf", "Usage guide")); });
   m_leadingActions->addWidget(usage);
   connect(usage, &QPushButton::clicked, this, [this, usage] {
-    HormUsageDialog dialog(this);
-    dialog.exec();
-    usage->setFocus(Qt::OtherFocusReason);
+    OwnedModal<HormUsageDialog> dialog(this);
+    dialog->exec();
+    if (dialog) usage->setFocus(Qt::OtherFocusReason);
   });
   connect(m_protectAll, &QPushButton::clicked, this, [this] { m_model->stageAllVolumesProtection(true); });
   finishBody();
@@ -451,11 +473,9 @@ HormDialog::HormDialog(std::shared_ptr<Model> model, QWidget* parent) : OverlayM
 void HormDialog::render() {
   const auto state = m_model->hormDialogState();
   renderDialogState(state.dialog);
-  m_effectHost->setVisible(state.disabling);
-  m_effect->setText(localized(QT_TRANSLATE_NOOP("uwf",
-                                                "Disabling HORM does not turn off UWF or Read-Only Media mode and does not save changes on "
-                                                "protected disks. Restart before checking the available actions.")));
-  m_checklist->setVisible(!state.disabling);
+  m_effectHost->setVisible(state.disabling || state.pendingRemoval);
+  m_effect->setText(state.effectText);
+  m_checklist->setVisible(!state.disabling && !state.pendingRemoval);
   for (qsizetype index = 0; index < m_requirementStates.size(); ++index) {
     const auto& requirement = state.requirements[static_cast<std::size_t>(index)];
     const auto ready = requirement.met;
@@ -463,53 +483,64 @@ void HormDialog::render() {
     m_requirementStates[index]->setToolTip(requirement.hint);
     m_requirementStates[index]->setColorRole(Color::Muted);
     m_requirementIcons[index]->setColorRole(!ready ? Color::Muted : *ready ? Color::Success : Color::Warning);
-    m_requirementIcons[index]->setIcon(ThemeManager::instance().icon(!ready   ? QStringLiteral(":/icons/info.svg")
-                                                                     : *ready ? QStringLiteral(":/icons/check.svg")
-                                                                              : QStringLiteral(":/icons/status_warning.svg")));
+    m_requirementIcons[index]->setIcon(QIcon(!ready   ? QStringLiteral(":/icons/info.svg")
+                                             : *ready ? QStringLiteral(":/icons/check.svg")
+                                                      : QStringLiteral(":/icons/status_warning.svg")));
   }
   m_requirementLabels.back()->setToolTip(
       localized(QT_TRANSLATE_NOOP("uwf", "Checks UWF-eligible fixed disks that remain mounted. Unmounted partitions may be skipped.")));
-  while (const auto cell = std::unique_ptr<QLayoutItem>(m_blockerRows->takeAt(0))) {
-    const std::unique_ptr<QWidget> widget(cell->widget());
-  }
-  m_blockerRows->addWidget(translated(m_blockers, QT_TRANSLATE_NOOP("uwf", "Partition"), 11, Color::Muted), 0, 0);
-  m_blockerRows->addWidget(translated(m_blockers, QT_TRANSLATE_NOOP("uwf", "Status"), 11, Color::Muted), 0, 1, Qt::AlignRight);
-  int partitionRow = 1;
-  for (const auto& volume : state.blockedVolumes) {
-    const auto& name = volume.displayName;
-    auto* identity = new QWidget(m_blockers);
-    identity->setFixedHeight(28);
-    auto* identityRow = new QHBoxLayout(identity);
-    identityRow->setContentsMargins(0, 0, 0, 0);
-    identityRow->setSpacing(8);
-    auto* icon = new IconView(ThemeManager::instance().icon(QStringLiteral(":/icons/disk.svg")), 15, Color::Muted, identity);
-    icon->setObjectName(QStringLiteral("hormPartitionIcon"));
-    auto* title = label(identity, 12);
-    title->setObjectName(QStringLiteral("hormPartitionName"));
-    title->setText(name);
-    title->setWordWrap(false);
-    title->setElideMode(Qt::ElideRight);
-    title->setMaximumWidth(140);
-    title->setToolTip(name);
-    title->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
-    title->setVerticalReference(TextVerticalReference::GlyphBounds);
-    identityRow->addWidget(new AlignedGraphic(icon, title, identity));
-    identityRow->addWidget(title);
-    auto* guid = label(identity, 11, Color::Muted);
-    guid->setObjectName(QStringLiteral("hormPartitionGuid"));
-    guid->setWordWrap(false);
-    guid->setElideMode(Qt::ElideMiddle);
-    guid->setText(volume.volumeId);
-    guid->setToolTip(volume.volumeId);
-    guid->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
-    guid->setVerticalReference(TextVerticalReference::GlyphBounds);
-    guid->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    identityRow->addWidget(guid, 1);
-    m_blockerRows->addWidget(identity, partitionRow, 0);
-    auto* status = translated(m_blockers, QT_TRANSLATE_NOOP("uwf", "Unprotected"), 11, Color::Warning);
-    status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    status->setVerticalReference(TextVerticalReference::GlyphBounds);
-    m_blockerRows->addWidget(status, partitionRow++, 1);
+  if (!m_blockersInitialized || m_renderedBlockedVolumes != state.blockedVolumes) {
+    m_blockers->setUpdatesEnabled(false);
+    const auto restoreUpdates = qScopeGuard([this] { m_blockers->setUpdatesEnabled(true); });
+    while (const auto cell = std::unique_ptr<QLayoutItem>(m_blockerRows->takeAt(0))) {
+      const std::unique_ptr<QWidget> widget(cell->widget());
+    }
+    m_blockerRows->addWidget(translated(m_blockers, QT_TRANSLATE_NOOP("uwf", "Partition"), 11, Color::Muted), 0, 0);
+    m_blockerRows->addWidget(translated(m_blockers, QT_TRANSLATE_NOOP("uwf", "Status"), 11, Color::Muted), 0, 1, Qt::AlignRight);
+    int partitionRow = 1;
+    for (const auto& volume : state.blockedVolumes) {
+      const auto& name = volume.displayName;
+      auto* identity = new QWidget(m_blockers);
+      identity->setFixedHeight(28);
+      auto* identityRow = new QHBoxLayout(identity);
+      identityRow->setContentsMargins(0, 0, 0, 0);
+      identityRow->setSpacing(8);
+      auto* icon = new IconView(QIcon(QStringLiteral(":/icons/disk.svg")), 15, Color::Muted, identity);
+      icon->setObjectName(QStringLiteral("hormPartitionIcon"));
+      auto* title = label(identity, 12);
+      title->setObjectName(QStringLiteral("hormPartitionName"));
+      title->setText(name);
+      title->setWordWrap(false);
+      title->setElideMode(Qt::ElideRight);
+      title->setToolTip(name);
+      title->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
+      title->setVerticalReference(TextVerticalReference::GlyphBounds);
+      identityRow->addWidget(new AlignedGraphic(icon, title, identity));
+      if (!volume.secondaryId.isEmpty()) {
+        title->setMaximumWidth(140);
+        identityRow->addWidget(title);
+        auto* guid = label(identity, 11, Color::Muted);
+        guid->setObjectName(QStringLiteral("hormPartitionGuid"));
+        guid->setWordWrap(false);
+        guid->setElideMode(Qt::ElideMiddle);
+        guid->setText(volume.secondaryId);
+        guid->setToolTip(volume.secondaryId);
+        guid->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
+        guid->setVerticalReference(TextVerticalReference::GlyphBounds);
+        guid->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        identityRow->addWidget(guid, 1);
+      } else {
+        title->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        identityRow->addWidget(title, 1);
+      }
+      m_blockerRows->addWidget(identity, partitionRow, 0);
+      auto* status = translated(m_blockers, QT_TRANSLATE_NOOP("uwf", "Unprotected"), 11, Color::Warning);
+      status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+      status->setVerticalReference(TextVerticalReference::GlyphBounds);
+      m_blockerRows->addWidget(status, partitionRow++, 1);
+    }
+    m_renderedBlockedVolumes = state.blockedVolumes;
+    m_blockersInitialized = true;
   }
   m_blockers->setVisible(state.blockersVisible);
   m_protectAll->setVisible(state.protectionVisible);

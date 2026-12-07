@@ -6,16 +6,15 @@
 
 namespace uwf::simulation::application {
 inline app::OverlayPolicySnapshot diskPersistentPolicy() {
-  using app::PolicyObservationStatus;
   app::OverlayPolicySnapshot policy;
   policy.transportAvailable = true;
-  policy.current.filterEnabled = {PolicyObservationStatus::Available, true};
+  policy.current.filterEnabled = app::PolicyObservation<bool>::available(true);
   policy.next.filterEnabled = policy.current.filterEnabled;
-  policy.current.overlayType = {PolicyObservationStatus::Available, 1};
+  policy.current.overlayType = app::PolicyObservation<std::int64_t>::available(1);
   policy.next.overlayType = policy.current.overlayType;
-  policy.current.flags = {PolicyObservationStatus::Available, app::OverlayFlags{3}};
+  policy.current.flags = app::PolicyObservation<app::OverlayFlags>::available(app::OverlayFlags{3});
   policy.next.flags = policy.current.flags;
-  policy.resetPersistentState = {PolicyObservationStatus::Available, 0};
+  policy.resetPersistentState = app::PolicyObservation<std::int64_t>::available(0);
   return policy;
 }
 }  // namespace uwf::simulation::application

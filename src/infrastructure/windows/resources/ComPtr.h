@@ -49,8 +49,7 @@ class ComPtr final {
   [[nodiscard]] void** putVoid() noexcept { return reinterpret_cast<void**>(put()); }
 
   void reset() noexcept {
-    if (m_ptr) m_ptr->Release();
-    m_ptr = nullptr;
+    if (T* ptr = std::exchange(m_ptr, nullptr)) ptr->Release();
   }
 
   [[nodiscard]] T* release() noexcept { return std::exchange(m_ptr, nullptr); }

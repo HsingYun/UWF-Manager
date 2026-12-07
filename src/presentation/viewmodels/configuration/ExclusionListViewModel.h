@@ -8,10 +8,12 @@
 #include <QTimer>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 #include "application/configuration/exclusions/ExclusionEditor.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/common/AsyncTask.h"
+#include "presentation/viewmodels/common/ModelPublishGate.h"
 
 namespace uwf::presentation {
 class ExclusionListViewModel final : public QAbstractListModel {
@@ -22,8 +24,26 @@ class ExclusionListViewModel final : public QAbstractListModel {
   using ImportOutcome = app::ExclusionEditor::ImportOutcome;
   using EditResult = app::ExclusionEditor::EditResult;
   using Selection = app::ExclusionEditor::Selection;
-  explicit ExclusionListViewModel(Kind kind, app::FileStagingConflictPolicy* conflicts = nullptr, QObject* parent = nullptr);
-  ExclusionListViewModel(Kind kind, std::shared_ptr<app::ExclusionDraft> state, app::FileStagingConflictPolicy* conflicts = nullptr, QObject* parent = nullptr);
+  struct AddPathsResult {
+    QString warningTitle;
+    QString warningBody;
+    QString duplicateTarget;
+    QString duplicateDetail;
+    bool addedAny = false;
+  };
+  struct ManualPathValidation {
+    enum class State { Empty, Valid, Warning, Invalid };
+    State state = State::Empty;
+    QString normalizedPath;
+    QString message;
+    [[nodiscard]] bool canSubmit() const { return state == State::Valid || state == State::Warning; }
+  };
+  struct RemovalPresentation {
+    bool restore = false;
+    bool enabled = false;
+    QString label;
+    QString toolTip;
+  };
   explicit ExclusionListViewModel(std::shared_ptr<app::ExclusionEditor> editor, QObject* parent = nullptr);
   int rowCount(const QModelIndex& parent = {}) const override;
   QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
@@ -32,6 +52,7 @@ class ExclusionListViewModel final : public QAbstractListModel {
   [[nodiscard]] Kind kind() const { return m_editor->kind(); }
   [[nodiscard]] const app::ExclusionDraft& draft() const { return m_editor->draft(); }
   [[nodiscard]] const QString& driveLetter() const { return m_editor->driveLetter(); }
+  [[nodiscard]] QString volumeDisplayLabel() const;
   [[nodiscard]] bool readOnly() const { return m_editor->readOnly(); }
   [[nodiscard]] bool canAdd() const { return m_editor->canAdd(); }
   [[nodiscard]] bool canBrowseFiles() const { return kind() == Kind::File && !driveLetter().isEmpty(); }
@@ -49,36 +70,19 @@ class ExclusionListViewModel final : public QAbstractListModel {
   };
   [[nodiscard]] FileCommitState fileCommitState(const QString& relativePath) const;
   [[nodiscard]] bool canEnablePersistence(PersistenceItem item) const { return m_editor->canEnablePersistence(item); }
+  enum class RemovalAction { Remove, UndoRemoval, RestoreNextSession };
+  [[nodiscard]] RemovalAction removalAction(const QModelIndexList& indexes, const QVector<Selection>& selection) const;
   [[nodiscard]] QStringList pendingAdded() const { return m_editor->pendingAdded(); }
   [[nodiscard]] QStringList pendingRemoved() const { return m_editor->pendingRemoved(); }
   [[nodiscard]] std::optional<bool> pendingPersistDomainSecretKey() const { return m_editor->pendingPersistDomainSecretKey(); }
   [[nodiscard]] std::optional<bool> pendingPersistTSCAL() const { return m_editor->pendingPersistTSCAL(); }
   [[nodiscard]] QString absoluteFilePath(const QString& path) const { return m_editor->absoluteFilePath(path); }
-  void setDriveLetter(const QString& letter) {
-    const auto editor = m_editor;
-    editor->setDriveLetter(letter);
-  }
-  void setBaseline(const QStringList& current, const QStringList& next) {
-    const auto editor = m_editor;
-    editor->setBaseline(current, next);
-  }
-  void setPersistBaseline(bool dc, bool dn, bool tc, bool tn) {
-    const auto editor = m_editor;
-    editor->setPersistBaseline(dc, dn, tc, tn);
-  }
-  void resetPending() {
-    const auto editor = m_editor;
-    editor->resetPending();
-  }
   void setReadOnly(bool value) {
     const auto editor = m_editor;
     editor->setReadOnly(value);
   }
-  void setFileStagingDataProbe(std::function<bool()> probe) {
-    const auto editor = m_editor;
-    editor->setFileStagingDataProbe(std::move(probe));
-  }
   [[nodiscard]] bool canRemoveSelection(const QStringList& paths) const { return m_editor->canRemoveSelection(paths); }
+  [[nodiscard]] RemovalPresentation removalPresentation(const QModelIndexList& indexes, const QVector<Selection>& selection) const;
   bool removeSelection(const QVector<Selection>& selection) {
     const auto editor = m_editor;
     return editor->removeSelection(selection);
@@ -93,19 +97,14 @@ class ExclusionListViewModel final : public QAbstractListModel {
     const auto editor = m_editor;
     editor->enablePersistence(item);
   }
+  [[nodiscard]] ManualPathValidation validateManualPath(const QString& rawInput) const;
+  [[nodiscard]] AddPathsResult addManualPath(const QString& rawInput);
   [[nodiscard]] EditResult addSelectedPath(const QString& selectedPath) {
     const auto editor = m_editor;
     return editor->addSelectedPath(selectedPath);
   }
+  [[nodiscard]] AddPathsResult addSelectedPaths(const QStringList& paths);
   [[nodiscard]] app::ExclusionEditor::BatchUpdate beginBatch() { return m_editor->beginBatch(); }
-  ImportOutcome importAdd(const QString& raw) {
-    const auto editor = m_editor;
-    return editor->importAdd(raw);
-  }
-  ImportOutcome importRemove(const QString& raw) {
-    const auto editor = m_editor;
-    return editor->importRemove(raw);
-  }
  signals:
   void stateChanged();
   void editingAvailabilityChanged();
@@ -119,23 +118,22 @@ class ExclusionListViewModel final : public QAbstractListModel {
   void readFileMetadata();
   struct Row {
     QString path;
-    QString tooltip;
     QString icon;
     ItemStatus status = ItemStatus::Normal;
     ItemBadge badge = ItemBadge::None;
     std::optional<PersistenceItem> persistence;
-    bool current = false;
-    bool next = false;
+    std::optional<bool> current = false;
+    std::optional<bool> next = false;
+    bool isDirectory = false;
     bool userAdded = false;
     bool userRemoved = false;
   };
-  void translateRow(Row& row) const;
+  [[nodiscard]] QString rowToolTip(const Row& row) const;
   std::shared_ptr<app::ExclusionEditor> m_editor;
   bool m_currentSessionExclusionsEffective = true;
   QString m_commitRestriction;
   QList<Row> m_rows;
-  bool m_rebuildingRows = false;
-  bool m_rebuildPending = false;
+  CoalescedRebuildGate m_rebuildGate;
   using FileKinds = QHash<QString, std::optional<app::ExclusionEditor::FileEntryKind>>;
   FileKinds m_fileKinds;
   QSet<QString> m_pendingMetadata;

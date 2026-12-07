@@ -43,13 +43,13 @@ struct MalformedCollection {
 };
 const auto& malformedCollections() {
   static const std::array cases{
-      MalformedCollection{"inventory-invalid-utf8-id", GetVolumes{}, std::vector<Volume>{{"\xc3", {}, false, false, {}}}},
-      MalformedCollection{"inventory-nul-id", GetVolumes{}, std::vector<Volume>{{std::string(volumeA) + '\0' + "suffix", {}, false, false, {}}}},
+      MalformedCollection{"inventory-invalid-utf8-id", GetVolumes{}, VolumeInventory{{{"\xc3", {}, false, false, {}}}, true}},
+      MalformedCollection{"inventory-nul-id", GetVolumes{}, VolumeInventory{{{std::string(volumeA) + '\0' + "suffix", {}, false, false, {}}}, true}},
       MalformedCollection{"inventory-duplicate-canonical-id", GetVolumes{},
-                          std::vector<Volume>{{volumeA, {}, false, false, {}}, {"Volume{AAAAAAAA-1111-2222-3333-444444444444}", "C:", true, true, false}}},
-      MalformedCollection{"inventory-invalid-utf8-drive", GetVolumes{}, std::vector<Volume>{{volumeA, "\xc3", false, false, {}}}},
-      MalformedCollection{"inventory-nul-drive", GetVolumes{}, std::vector<Volume>{{volumeA, std::string("C:\0tail", 7), false, false, {}}}},
-      MalformedCollection{"inventory-not-a-drive-letter", GetVolumes{}, std::vector<Volume>{{volumeA, "C:\\Data", false, false, {}}}},
+                          VolumeInventory{{{volumeA, {}, false, false, {}}, {"Volume{AAAAAAAA-1111-2222-3333-444444444444}", "C:", true, true, false}}, true}},
+      MalformedCollection{"inventory-invalid-utf8-drive", GetVolumes{}, VolumeInventory{{{volumeA, "\xc3", false, false, {}}}, true}},
+      MalformedCollection{"inventory-nul-drive", GetVolumes{}, VolumeInventory{{{volumeA, std::string("C:\0tail", 7), false, false, {}}}, true}},
+      MalformedCollection{"inventory-not-a-drive-letter", GetVolumes{}, VolumeInventory{{{volumeA, "C:\\Data", false, false, {}}}, true}},
       MalformedCollection{"file-list-invalid-utf8", GetFileExclusions{volumeA}, std::vector<std::string>{"\\ok", "\\bad\xc3"}},
       MalformedCollection{"file-list-nul", GetFileExclusions{volumeA}, std::vector<std::string>{"\\ok", std::string("\\ok\0tail", 8)}},
       MalformedCollection{"registry-list-invalid-utf8", GetRegistryExclusions{}, std::vector<std::string>{"HKLM\\ok", "HKLM\\bad\xc3"}},
@@ -77,19 +77,22 @@ class UwfCollectionContractTests final : public QObject {
     const Request request = GetVolumes{current ? Session::Current : Session::Next};
     const std::vector<Volume> input{{volumeC, "f:", false, true, true},
                                     {"\\\\?\\Volume{BBBBBBBB-1111-2222-3333-444444444444}\\", "", true, false, false},
-                                    {"Volume{AAAAAAAA-1111-2222-3333-444444444444}", "d:", false, false, {}}};
-    const std::vector<Volume> expected{{volumeA, "D:", false, false, {}}, {volumeB, "", true, false, false}, {volumeC, "F:", false, true, true}};
+                                    {"Volume{AAAAAAAA-1111-2222-3333-444444444444}", std::nullopt, false, false, {}}};
+    const std::vector<Volume> expected{{volumeA, std::nullopt, false, false, {}}, {volumeB, "", true, false, false}, {volumeC, "F:", false, true, true}};
     const auto orders = allInputOrders(input);
     QCOMPARE(orders.size(), std::size_t{6});
-    for (const auto& order : orders) {
-      const auto normalized = normalizeResponse(request, Response::success(order));
-      QVERIFY(normalized.succeeded());
-      QCOMPARE(normalized.effect, Effect::None);
-      QVERIFY(std::get<std::vector<Volume>>(normalized.value) == expected);
-      const auto again = normalizeResponse(request, normalized);
-      QVERIFY(again.succeeded());
-      QCOMPARE(again.effect, Effect::None);
-      QVERIFY(std::get<std::vector<Volume>>(again.value) == expected);
+    for (const bool complete : {true, false}) {
+      const VolumeInventory expectedInventory{expected, complete};
+      for (const auto& order : orders) {
+        const auto normalized = normalizeResponse(request, Response::success(VolumeInventory{order, complete}));
+        QVERIFY(normalized.succeeded());
+        QCOMPARE(normalized.effect, Effect::None);
+        QVERIFY(std::get<VolumeInventory>(normalized.value) == expectedInventory);
+        const auto again = normalizeResponse(request, normalized);
+        QVERIFY(again.succeeded());
+        QCOMPARE(again.effect, Effect::None);
+        QVERIFY(std::get<VolumeInventory>(again.value) == expectedInventory);
+      }
     }
   }
 
@@ -171,7 +174,7 @@ class UwfCollectionContractTests final : public QObject {
                               Request{GetRegistryExclusions{Session::Next}},
                               Request{GetOverlayFiles{volumeA}}};
     for (const auto& request : requests) {
-      const Value empty = std::holds_alternative<GetVolumes>(request)        ? Value{std::vector<Volume>{}}
+      const Value empty = std::holds_alternative<GetVolumes>(request)        ? Value{VolumeInventory{}}
                           : std::holds_alternative<GetOverlayFiles>(request) ? Value{std::vector<OverlayFile>{}}
                                                                              : Value{std::vector<std::string>{}};
       const auto normalized = normalizeResponse(request, Response{empty, {}, Effect::None, {}, {}});

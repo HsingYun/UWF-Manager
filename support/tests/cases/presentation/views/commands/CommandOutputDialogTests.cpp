@@ -95,7 +95,9 @@ class CommandOutputDialogTests final : public QObject {
       const auto close = std::find_if(actions.begin(), actions.end(),
                                       [buttons](QAbstractButton* button) { return buttons->buttonRole(button) == QDialogButtonBox::RejectRole; });
       QVERIFY(close != actions.end());
-      (*close)->click();
+      auto* closeButton = qobject_cast<QPushButton*>(*close);
+      QVERIFY(closeButton && closeButton->isDefault());
+      closeButton->click();
     }
     QCOMPARE(finished.size(), 1);
     QCOMPARE(finished.front().front().toInt(), static_cast<int>(QDialog::Rejected));

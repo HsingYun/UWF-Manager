@@ -40,6 +40,7 @@ class EnhancedModeViewModelTests final : public QObject {
   void enhancedModeWorkersRespectReceiverLifetimes();
   void enhancedModePublicationFailureIsReportedWithoutEscapingTheEventLoop();
   void enhancedModeRetainsFeedbackAcrossAgentChanges();
+  void sharedStatusRefreshUpdatesTheOpenDialog();
   void enhancedModePrimaryActionRetriesUnavailableState_data();
   void enhancedModePrimaryActionRetriesUnavailableState();
   void enhancedModeReadOnlyRestrictionAllowsStatusRetryWithoutWrites();
@@ -53,6 +54,11 @@ class EnhancedModeViewModelTests final : public QObject {
   void enhancedModeForcedPausesDoNotClaimRetainedOverlay();
   void fallbackCommitHintRequiresKnownReadyEligibility();
   void automaticCommitSummaryPublishesAllReasonsAndRecovers();
+  void removeFollowedByApplyResetsRemovingFeedback();
+  void reopenedViewModelDuringActiveRemovalReportsDeletionFeedback();
+  void postChangeStatusReadFailureKeepsCompletedChangeFeedback();
+  void deferredRemovalRemnantsReportRequestedNotDeleted();
+  void requestStatusRecoversFromSynchronousThrowAndSkipsActiveOperation();
 };
 
 void EnhancedModeViewModelTests::enhancedModeForcedPausesDoNotClaimRetainedOverlay_data() {
@@ -66,12 +72,13 @@ void EnhancedModeViewModelTests::enhancedModeForcedPausesDoNotClaimRetainedOverl
   QFETCH(int, restriction);
   QFETCH(int, reason);
   using Model = presentation::EnhancedModeViewModel;
-  FakeEnhancedModeActions actions;
-  actions.current.state = app::EnhancedModeState::Enabled;
-  actions.current.serviceExists = actions.current.serviceRegistryPresent = true;
-  actions.current.ownProcess = actions.current.automaticStart = actions.current.localSystemAccount = true;
-  actions.current.executableMatches = actions.current.preshutdownTimeoutConfigured = actions.current.requiredPrivilegesConfigured = true;
-  actions.current.running = actions.current.preshutdownAccepted = true;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->current.state = app::EnhancedModeState::Enabled;
+  auto& svc = actions->current.service.emplace();
+  svc.exists = svc.registryPresent = true;
+  svc.config.ownProcess = svc.config.automaticStart = svc.config.localSystemAccount = true;
+  svc.config.executableMatches = svc.config.preshutdownTimeoutConfigured = svc.config.requiredPrivilegesConfigured = true;
+  svc.runtime.running = svc.runtime.preshutdownAccepted = true;
   Model model(actions);
   model.setAutomaticCommitSummary(commitSummary({static_cast<app::AutomaticCommitDisposition>(reason)}));
   model.setWriteRestriction(static_cast<app::RuntimeWriteRestriction>(restriction));
@@ -91,7 +98,7 @@ void EnhancedModeViewModelTests::enhancedModeForcedPausesDoNotClaimRetainedOverl
 
 void EnhancedModeViewModelTests::fallbackCommitHintRequiresKnownReadyEligibility() {
   using Model = presentation::EnhancedModeViewModel;
-  FakeEnhancedModeActions actions;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
   Model model(actions);
   QVERIFY(!model.statusText().showFallbackCommitHint);
   model.refreshStatus();
@@ -117,22 +124,23 @@ void EnhancedModeViewModelTests::fallbackCommitHintRequiresKnownReadyEligibility
   }
   model.setWriteRestriction(app::RuntimeWriteRestriction::None);
   QVERIFY(model.statusText().showFallbackCommitHint);
-  actions.failRead = true;
+  actions->failRead = true;
   model.refreshStatus();
   QVERIFY(!model.statusText().showFallbackCommitHint);
-  actions.failRead = false;
+  actions->failRead = false;
   model.refreshStatus();
   QVERIFY(model.statusText().showFallbackCommitHint);
 }
 
 void EnhancedModeViewModelTests::automaticCommitSummaryPublishesAllReasonsAndRecovers() {
   using D = app::AutomaticCommitDisposition;
-  FakeEnhancedModeActions actions;
-  actions.current.state = app::EnhancedModeState::Enabled;
-  actions.current.serviceExists = actions.current.serviceRegistryPresent = true;
-  actions.current.ownProcess = actions.current.automaticStart = actions.current.localSystemAccount = true;
-  actions.current.executableMatches = actions.current.preshutdownTimeoutConfigured = actions.current.requiredPrivilegesConfigured = true;
-  actions.current.running = actions.current.preshutdownAccepted = true;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->current.state = app::EnhancedModeState::Enabled;
+  auto& svc = actions->current.service.emplace();
+  svc.exists = svc.registryPresent = true;
+  svc.config.ownProcess = svc.config.automaticStart = svc.config.localSystemAccount = true;
+  svc.config.executableMatches = svc.config.preshutdownTimeoutConfigured = svc.config.requiredPrivilegesConfigured = true;
+  svc.runtime.running = svc.runtime.preshutdownAccepted = true;
   presentation::EnhancedModeViewModel model(actions);
   QCOMPARE(model.statusText().stagingDescription, presentation::automaticCommitDescription(D::Unavailable));
   model.refreshStatus();
@@ -170,11 +178,11 @@ void EnhancedModeViewModelTests::automaticCommitSummaryPublishesAllReasonsAndRec
   model.setAutomaticCommitSummary({});
   QCOMPARE(model.statusText().staging, QStringLiteral("Ready"));
   QVERIFY(model.statusText().showFallbackCommitHint);
-  actions.failRead = true;
+  actions->failRead = true;
   model.refreshStatus();
   QCOMPARE(model.statusText().staging, QStringLiteral("Unavailable"));
   QVERIFY(!model.statusText().showFallbackCommitHint);
-  actions.failRead = false;
+  actions->failRead = false;
   model.refreshStatus();
   QCOMPARE(model.statusText().staging, QStringLiteral("Ready"));
   QVERIFY(model.statusText().showFallbackCommitHint);
@@ -191,40 +199,45 @@ void EnhancedModeViewModelTests::enhancedModeStatusProjection_data() {
   QTest::addColumn<Tone>("issueTone");
   Status enabled;
   enabled.state = State::Enabled;
-  enabled.serviceExists = enabled.ownProcess = enabled.automaticStart = enabled.localSystemAccount = enabled.running = true;
-  enabled.executableMatches = enabled.preshutdownTimeoutConfigured = enabled.requiredPrivilegesConfigured = enabled.preshutdownAccepted = true;
+  auto& enabledSvc = enabled.service.emplace();
+  enabledSvc.exists = enabledSvc.config.ownProcess = enabledSvc.config.automaticStart = enabledSvc.config.localSystemAccount = enabledSvc.runtime.running =
+      true;
+  enabledSvc.config.executableMatches = enabledSvc.config.preshutdownTimeoutConfigured = enabledSvc.config.requiredPrivilegesConfigured =
+      enabledSvc.runtime.preshutdownAccepted = true;
   enabled.agentState = app::EnhancedModeAgentState::Connected;
   QTest::newRow("enabled") << enabled << QStringLiteral("Enabled") << QStringLiteral("Disable enhanced mode") << QString{} << Tone::Neutral;
   QTest::newRow("absent") << Status{} << QStringLiteral("Disabled") << QStringLiteral("Enable enhanced mode") << QString{} << Tone::Neutral;
   auto disabled = enabled;
   disabled.state = State::Disabled;
-  disabled.automaticStart = disabled.running = disabled.preshutdownAccepted = false;
-  disabled.startupDisabled = true;
+  disabled.service->config.automaticStart = disabled.service->runtime.running = disabled.service->runtime.preshutdownAccepted = false;
+  disabled.service->config.startupDisabled = true;
   disabled.agentState = app::EnhancedModeAgentState::Unobserved;
   QTest::newRow("disabled") << disabled << QStringLiteral("Disabled") << QStringLiteral("Enable enhanced mode") << QString{} << Tone::Neutral;
   auto stopped = enabled;
-  stopped.running = false;
+  stopped.service->runtime.running = false;
   stopped.state = State::Stopped;
   QTest::newRow("stopped") << stopped << QStringLiteral("Service stopped") << QStringLiteral("Start service")
                            << QStringLiteral("The service is installed but stopped. Start it to resume automatic file commits.") << Tone::Warning;
   struct Requirement {
-    bool Status::* field;
+    void (*breakField)(app::EnhancedModeServiceObservation&);
     const char* name;
     const char* issue;
   };
   const std::array requirements{
-      Requirement{&Status::ownProcess, "process", "The service is not configured as an independent process."},
-      Requirement{&Status::automaticStart, "startup", "The service is not configured for automatic startup."},
-      Requirement{&Status::localSystemAccount, "account", "The service is not configured to run as LocalSystem."},
-      Requirement{&Status::executableMatches, "executable", "The service executable path or startup arguments do not match this executable."},
-      Requirement{&Status::preshutdownTimeoutConfigured, "timeout", "The service preshutdown timeout is not configured correctly."},
-      Requirement{&Status::requiredPrivilegesConfigured, "privileges", "The service does not declare the privileges required to start the UI agent."},
-      Requirement{&Status::preshutdownAccepted, "notifications", "The service cannot receive Windows preshutdown notifications."},
+      Requirement{[](auto& s) { s.config.ownProcess = false; }, "process", "The service is not configured as an independent process."},
+      Requirement{[](auto& s) { s.config.automaticStart = false; }, "startup", "The service is not configured for automatic startup."},
+      Requirement{[](auto& s) { s.config.localSystemAccount = false; }, "account", "The service is not configured to run as LocalSystem."},
+      Requirement{[](auto& s) { s.config.executableMatches = false; }, "executable",
+                  "The service executable path or startup arguments do not match this executable."},
+      Requirement{[](auto& s) { s.config.preshutdownTimeoutConfigured = false; }, "timeout", "The service preshutdown timeout is not configured correctly."},
+      Requirement{[](auto& s) { s.config.requiredPrivilegesConfigured = false; }, "privileges",
+                  "The service does not declare the privileges required to start the UI agent."},
+      Requirement{[](auto& s) { s.runtime.preshutdownAccepted = false; }, "notifications", "The service cannot receive Windows preshutdown notifications."},
   };
   for (const auto& requirement : requirements) {
     auto broken = enabled;
     broken.state = State::RepairRequired;
-    broken.*(requirement.field) = false;
+    requirement.breakField(*broken.service);
     QTest::newRow(requirement.name) << broken << QStringLiteral("Repair required") << QStringLiteral("Repair enhanced mode")
                                     << QString::fromLatin1(requirement.issue) << Tone::Warning;
   }
@@ -235,9 +248,6 @@ void EnhancedModeViewModelTests::enhancedModeStatusProjection_data() {
   connecting.agentState = app::EnhancedModeAgentState::Disconnected;
   QTest::newRow("agent-disconnected") << connecting << QStringLiteral("Enabled") << QStringLiteral("Disable enhanced mode")
                                       << QStringLiteral("The service is running, but no authenticated UI agent is connected.") << Tone::Error;
-  auto detailed = enabled;
-  detailed.detail = QStringLiteral("controlled native detail");
-  QTest::newRow("native-detail") << detailed << QStringLiteral("Enabled") << QStringLiteral("Disable enhanced mode") << detailed.detail << Tone::Error;
 }
 
 void EnhancedModeViewModelTests::enhancedModeStatusProjection() {
@@ -246,8 +256,8 @@ void EnhancedModeViewModelTests::enhancedModeStatusProjection() {
   QFETCH(QString, action);
   QFETCH(QString, issue);
   QFETCH(presentation::EnhancedModeViewModel::FeedbackTone, issueTone);
-  FakeEnhancedModeActions actions;
-  actions.current = status;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->current = status;
   presentation::EnhancedModeViewModel model(actions);
   model.setAutomaticCommitSummary({});
   model.refreshStatus();
@@ -259,15 +269,15 @@ void EnhancedModeViewModelTests::enhancedModeStatusProjection() {
   QCOMPARE(text.canRemove, status.hasRemnants());
   QCOMPARE(text.staging, status.serviceContractSatisfied() ? QStringLiteral("Ready") : QStringLiteral("Unavailable"));
   QCOMPARE(text.primaryAction, status.state != app::EnhancedModeState::Enabled);
-  QCOMPARE(text.startup, status.automaticStart    ? QStringLiteral("Automatic")
-                         : status.startupDisabled ? QStringLiteral("Disabled")
-                                                  : QStringLiteral("Not configured"));
+  QCOMPARE(text.startup, status.service && status.service->config.automaticStart    ? QStringLiteral("Automatic")
+                         : status.service && status.service->config.startupDisabled ? QStringLiteral("Disabled")
+                                                                                    : QStringLiteral("Not configured"));
 }
 
 void EnhancedModeViewModelTests::enhancedModeAutomaticCommitPauseDoesNotDisableServiceControls() {
   using Model = presentation::EnhancedModeViewModel;
   using D = app::AutomaticCommitDisposition;
-  FakeEnhancedModeActions actions;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
   Model model(actions);
   model.setAutomaticCommitSummary(commitSummary({D::SkipRetainedOverlay}));
   model.refreshStatus();
@@ -275,7 +285,7 @@ void EnhancedModeViewModelTests::enhancedModeAutomaticCommitPauseDoesNotDisableS
   QVERIFY(model.statusText().canApply);
   model.applyRequestedState();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.enables, 1);
+  QCOMPARE(actions->enables, 1);
   const auto paused = model.statusText();
   QCOMPARE(paused.label, QStringLiteral("Enabled"));
   QCOMPARE(paused.service, QStringLiteral("Running"));
@@ -311,30 +321,31 @@ void EnhancedModeViewModelTests::enhancedModeAutomaticCommitPauseDoesNotDisableS
   // Pausing the file commits must leave both service operations executable.
   model.applyRequestedState();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.disables, 1);
+  QCOMPARE(actions->disables, 1);
   QCOMPARE(model.statusText().staging, QStringLiteral("Unavailable"));
   model.applyRequestedState();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.enables, 2);
+  QCOMPARE(actions->enables, 2);
   QCOMPARE(model.statusText().staging, QStringLiteral("Paused"));
   model.removeService();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.removes, 1);
+  QCOMPARE(actions->removes, 1);
   QCOMPARE(model.statusText().staging, QStringLiteral("Unavailable"));
 
-  actions.failRead = true;
+  actions->failRead = true;
   model.refreshStatus();
   QCOMPARE(model.statusText().staging, QStringLiteral("Unavailable"));
 }
 
 void EnhancedModeViewModelTests::enhancedModeReadOnlyMediaPauseRespectsServiceWriteAdmission() {
   using Model = presentation::EnhancedModeViewModel;
-  FakeEnhancedModeActions actions;
-  actions.current.state = app::EnhancedModeState::Enabled;
-  actions.current.serviceExists = actions.current.serviceRegistryPresent = true;
-  actions.current.ownProcess = actions.current.automaticStart = actions.current.localSystemAccount = true;
-  actions.current.executableMatches = actions.current.preshutdownTimeoutConfigured = actions.current.requiredPrivilegesConfigured = true;
-  actions.current.running = actions.current.preshutdownAccepted = true;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->current.state = app::EnhancedModeState::Enabled;
+  auto& svc = actions->current.service.emplace();
+  svc.exists = svc.registryPresent = true;
+  svc.config.ownProcess = svc.config.automaticStart = svc.config.localSystemAccount = true;
+  svc.config.executableMatches = svc.config.preshutdownTimeoutConfigured = svc.config.requiredPrivilegesConfigured = true;
+  svc.runtime.running = svc.runtime.preshutdownAccepted = true;
   Model model(actions);
   using D = app::AutomaticCommitDisposition;
   model.setAutomaticCommitSummary(commitSummary({D::SkipReadOnlyMedia}));
@@ -350,7 +361,7 @@ void EnhancedModeViewModelTests::enhancedModeReadOnlyMediaPauseRespectsServiceWr
   QCOMPARE(paused.issues, QStringLiteral("File and registry commits are unavailable while Read-Only Media mode is active."));
   model.applyRequestedState();
   model.removeService();
-  QCOMPARE(actions.enables + actions.disables + actions.starts + actions.removes, 0);
+  QCOMPARE(actions->enables + actions->disables + actions->starts + actions->removes, 0);
   model.setAutomaticCommitSummary(commitSummary({D::SkipReadOnlyMedia, D::CheckDurability}));
   const auto partial = model.statusText();
   QCOMPARE(partial.staging, QStringLiteral("Partially paused"));
@@ -377,32 +388,34 @@ void EnhancedModeViewModelTests::enhancedModeReadOnlyMediaPauseRespectsServiceWr
 }
 
 void EnhancedModeViewModelTests::enhancedModeDisableAndRemoveRemainSeparate() {
-  FakeEnhancedModeActions actions;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
   presentation::EnhancedModeViewModel model(actions);
   model.refreshStatus();
   model.applyRequestedState();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.enables, 1);
+  QCOMPARE(actions->enables, 1);
 
   model.applyRequestedState();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.disables, 1);
-  QCOMPARE(actions.removes, 0);
-  QVERIFY(model.status()->serviceExists);
-  QVERIFY(model.status()->serviceRegistryPresent);
-  QVERIFY(model.status()->startupDisabled);
-  QVERIFY(!model.status()->automaticStart);
-  QVERIFY(!model.status()->running);
+  QCOMPARE(actions->disables, 1);
+  QCOMPARE(actions->removes, 0);
+  QVERIFY(model.status()->service);
+  QVERIFY(model.status()->service->exists);
+  QVERIFY(model.status()->service->registryPresent);
+  QVERIFY(model.status()->service->config.startupDisabled);
+  QVERIFY(!model.status()->service->config.automaticStart);
+  QVERIFY(!model.status()->service->runtime.running);
   QVERIFY(model.statusText().canRemove);
   QVERIFY(model.statusText().issues.isEmpty());
   QCOMPARE(model.statusText().action, QStringLiteral("Enable enhanced mode"));
 
   model.applyRequestedState();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.enables, 2);
-  QVERIFY(model.status()->serviceExists);
-  QVERIFY(model.status()->automaticStart);
-  QVERIFY(!model.status()->startupDisabled);
+  QCOMPARE(actions->enables, 2);
+  QVERIFY(model.status()->service);
+  QVERIFY(model.status()->service->exists);
+  QVERIFY(model.status()->service->config.automaticStart);
+  QVERIFY(!model.status()->service->config.startupDisabled);
   QCOMPARE(model.statusText().action, QStringLiteral("Disable enhanced mode"));
 
   model.applyRequestedState();
@@ -410,10 +423,10 @@ void EnhancedModeViewModelTests::enhancedModeDisableAndRemoveRemainSeparate() {
   QVERIFY(model.statusText().canRemove);
   model.removeService();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.disables, 2);
-  QCOMPARE(actions.removes, 1);
-  QVERIFY(!model.status()->serviceExists);
-  QVERIFY(!model.status()->serviceRegistryPresent);
+  QCOMPARE(actions->disables, 2);
+  QCOMPARE(actions->removes, 1);
+  QVERIFY(!model.status()->service || !model.status()->service->exists);
+  QVERIFY(!model.status()->service || !model.status()->service->registryPresent);
   QVERIFY(!model.statusText().canRemove);
   QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("deleted")));
 }
@@ -429,13 +442,14 @@ void EnhancedModeViewModelTests::enhancedModeWorkersRespectReceiverLifetimes_dat
 void EnhancedModeViewModelTests::enhancedModeWorkersRespectReceiverLifetimes() {
   QFETCH(int, lifetime);
   auto gate = std::make_shared<test::WorkerGate>();
-  auto actions = std::make_unique<FakeEnhancedModeActions>();
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
   actions->gate = gate;
-  auto model = std::make_unique<presentation::EnhancedModeViewModel>(*actions);
+  const std::weak_ptr<FakeEnhancedModeActions> weakActions = actions;
+  auto model = std::make_unique<presentation::EnhancedModeViewModel>(actions);
   model->refreshStatus();
   int completions = 0;
   const auto owner = std::this_thread::get_id();
-  connect(actions.get(), &app::EnhancedModeActions::operationFinished, this, [&](const auto&, const auto failure) {
+  connect(actions.get(), &app::EnhancedModeActions::operationFinished, this, [&](const auto, const auto&, const auto failure) {
     QCOMPARE(std::this_thread::get_id(), owner);
     QVERIFY(!failure);
     ++completions;
@@ -463,14 +477,14 @@ void EnhancedModeViewModelTests::enhancedModeWorkersRespectReceiverLifetimes() {
     QVERIFY(!actions->operationInProgress());
     QCOMPARE(actions->current.state, app::EnhancedModeState::Enabled);
   } else {
-    QTRY_VERIFY(!actions);
+    QTRY_VERIFY(weakActions.expired());
     QCOMPARE(completions, 0);
   }
 }
 
 void EnhancedModeViewModelTests::enhancedModePublicationFailureIsReportedWithoutEscapingTheEventLoop() {
-  FakeEnhancedModeActions actions;
-  actions.failPublish = true;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->failPublish = true;
   presentation::EnhancedModeViewModel model(actions);
   model.refreshStatus();
   model.applyRequestedState();
@@ -479,28 +493,47 @@ void EnhancedModeViewModelTests::enhancedModePublicationFailureIsReportedWithout
   QCOMPARE(model.operationFeedback()->tone, presentation::EnhancedModeViewModel::FeedbackTone::Error);
   QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("agent startup failed")));
   QCOMPARE(model.status()->state, app::EnhancedModeState::Enabled);
-  QCOMPARE(actions.enables, 1);
+  QCOMPARE(actions->enables, 1);
+}
+
+void EnhancedModeViewModelTests::sharedStatusRefreshUpdatesTheOpenDialog() {
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  presentation::EnhancedModeViewModel model(actions);
+  model.refreshStatus();
+  model.applyRequestedState();
+  QTRY_VERIFY(model.operationFeedback());
+  const auto feedback = model.operationFeedback()->detail;
+  actions->current.state = app::EnhancedModeState::Stopped;
+  actions->requestRefresh();
+  QCOMPARE(model.status()->state, app::EnhancedModeState::Stopped);
+  QCOMPARE(model.operationFeedback()->detail, feedback);
+  actions->failRead = true;
+  actions->requestRefresh();
+  QVERIFY(!model.status());
+  QVERIFY(!model.statusText().canRemove);
+  model.applyRequestedState();
+  QCOMPARE(actions->starts, 0);
 }
 
 void EnhancedModeViewModelTests::enhancedModeRetainsFeedbackAcrossAgentChanges() {
-  FakeEnhancedModeActions actions;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
   presentation::EnhancedModeViewModel model(actions);
   model.refreshStatus();
   QCOMPARE(model.statusText().action, QStringLiteral("Enable enhanced mode"));
-  actions.persistenceWarning = QStringLiteral("registry commit deferred");
+  actions->persistenceWarning = QStringLiteral("registry commit deferred");
   model.applyRequestedState();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.enables, 1);
-  QCOMPARE(actions.lastDescription, QStringLiteral("UWF Manager enhanced mode helper service"));
+  QCOMPARE(actions->enables, 1);
+  QCOMPARE(actions->lastDescription, QStringLiteral("UWF Manager enhanced mode helper service"));
   QCOMPARE(model.operationFeedback()->tone, presentation::EnhancedModeViewModel::FeedbackTone::Warning);
-  emit actions.agentConnectionStateChanged(app::EnhancedModeAgentState::Connected);
+  emit actions->agentConnectionStateChanged(app::EnhancedModeAgentState::Connected);
   QCOMPARE(model.status()->agentState, app::EnhancedModeAgentState::Connected);
-  QVERIFY(model.operationFeedback()->detail.contains(actions.persistenceWarning));
-  actions.failWrite = true;
+  QVERIFY(model.operationFeedback()->detail.contains(actions->persistenceWarning));
+  actions->failWrite = true;
   model.removeService();
   QTRY_VERIFY(!model.busy());
   QCOMPARE(model.operationFeedback()->tone, presentation::EnhancedModeViewModel::FeedbackTone::Error);
-  actions.failRead = true;
+  actions->failRead = true;
   model.refreshStatus();
   QVERIFY(!model.status());
   QVERIFY(!model.operationFeedback());
@@ -516,12 +549,12 @@ void EnhancedModeViewModelTests::enhancedModePrimaryActionRetriesUnavailableStat
 
 void EnhancedModeViewModelTests::enhancedModePrimaryActionRetriesUnavailableState() {
   QFETCH(app::EnhancedModeState, state);
-  FakeEnhancedModeActions actions;
-  actions.current.state = state;
-  actions.current.serviceExists = state != app::EnhancedModeState::Disabled;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->current.state = state;
+  if (state != app::EnhancedModeState::Disabled) actions->current.service.emplace().exists = true;
   presentation::EnhancedModeViewModel model(actions);
   model.refreshStatus();
-  actions.failRead = true;
+  actions->failRead = true;
   model.refreshStatus();
   QVERIFY(!model.status());
   const auto unavailable = model.statusText();
@@ -533,25 +566,28 @@ void EnhancedModeViewModelTests::enhancedModePrimaryActionRetriesUnavailableStat
   model.applyRequestedState();
   model.removeService();
   QVERIFY(!model.status());
-  QCOMPARE(actions.enables + actions.disables + actions.starts + actions.removes, 0);
-  actions.failRead = false;
+  QCOMPARE(actions->enables + actions->disables + actions->starts + actions->removes, 0);
+  actions->failRead = false;
   model.applyRequestedState();
   QVERIFY(model.status());
   QCOMPARE(model.status()->state, state);
-  QCOMPARE(actions.enables + actions.disables + actions.starts + actions.removes, 0);
+  QCOMPARE(actions->enables + actions->disables + actions->starts + actions->removes, 0);
   model.applyRequestedState();
   QTRY_VERIFY(!model.busy());
-  QCOMPARE(actions.enables + actions.disables + actions.starts + actions.removes, 1);
+  QCOMPARE(actions->enables + actions->disables + actions->starts + actions->removes, 1);
 }
 
 void EnhancedModeViewModelTests::enhancedModeReadOnlyRestrictionAllowsStatusRetryWithoutWrites() {
   // Exercise each known-state primary action: enable, disable, start and repair.
   for (const auto state :
        {app::EnhancedModeState::Disabled, app::EnhancedModeState::Enabled, app::EnhancedModeState::Stopped, app::EnhancedModeState::RepairRequired}) {
-    FakeEnhancedModeActions actions;
-    actions.current.state = state;
-    actions.current.serviceExists = actions.current.serviceRegistryPresent = state != app::EnhancedModeState::Disabled;
-    actions.failRead = true;
+    auto actions = std::make_shared<FakeEnhancedModeActions>();
+    actions->current.state = state;
+    if (state != app::EnhancedModeState::Disabled) {
+      auto& svc = actions->current.service.emplace();
+      svc.exists = svc.registryPresent = true;
+    }
+    actions->failRead = true;
     presentation::EnhancedModeViewModel model(actions);
     const auto restriction = app::RuntimeWriteRestriction::ReadOnlyMediaActive;
     model.setWriteRestriction(restriction);
@@ -565,23 +601,23 @@ void EnhancedModeViewModelTests::enhancedModeReadOnlyRestrictionAllowsStatusRetr
     model.applyRequestedState();
     QVERIFY(!model.status());
     QVERIFY(model.statusText().canApply);
-    QCOMPARE(actions.enables + actions.disables + actions.starts + actions.removes, 0);
+    QCOMPARE(actions->enables + actions->disables + actions->starts + actions->removes, 0);
 
-    actions.failRead = false;
+    actions->failRead = false;
     model.applyRequestedState();
     QVERIFY(model.status());
     QCOMPARE(model.status()->state, state);
     QCOMPARE(model.statusText().issues, QStringLiteral("File and registry commits are unavailable while Read-Only Media mode is active."));
     QVERIFY(!model.statusText().canApply);
     QVERIFY(!model.statusText().canRemove);
-    QCOMPARE(actions.enables + actions.disables + actions.starts + actions.removes, 0);
+    QCOMPARE(actions->enables + actions->disables + actions->starts + actions->removes, 0);
 
     // Calling the handlers directly must obey the same restriction as the UI.
     model.applyRequestedState();
     model.removeService();
     QVERIFY(!model.busy());
-    QCOMPARE(actions.enables + actions.disables + actions.starts + actions.removes, 0);
-    QCOMPARE(actions.current.state, state);
+    QCOMPARE(actions->enables + actions->disables + actions->starts + actions->removes, 0);
+    QCOMPARE(actions->current.state, state);
   }
 }
 
@@ -608,15 +644,20 @@ void EnhancedModeViewModelTests::enhancedModePublishesCompleteState() {
   QFETCH(bool, feedbackNotification);
   QFETCH(int, reaction);
   using Model = presentation::EnhancedModeViewModel;
-  FakeEnhancedModeActions actions;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
   auto model = std::make_unique<Model>(actions);
   model->refreshStatus();
-  emit actions.operationFinished({actions.current, QStringLiteral("old feedback")}, {});
-  auto expected = actions.current;
+  emit actions->operationFinished(
+      app::EnhancedModeAction::Enable,
+      {.status = actions->current,
+       .persistenceFailure = app::OperationFailure{app::OperationFailureKind::Failed, app::WriteEffect::Uncertain, {}},
+       .persistenceError = QStringLiteral("old feedback")},
+      {});
+  auto expected = actions->current;
   expected.state = app::EnhancedModeState::Enabled;
-  actions.current = expected;
-  actions.failRead = event == 2 || event == 3;
-  const bool unavailable = actions.failRead;
+  actions->current = expected;
+  actions->failRead = event == 2 || event == 3;
+  const bool unavailable = actions->failRead;
   const bool hasFeedback = !unavailable && event != 4;
   const auto expectedTone = event == 0 ? Model::FeedbackTone::Success : Model::FeedbackTone::Error;
   bool reacted = false;
@@ -634,7 +675,12 @@ void EnhancedModeViewModelTests::enhancedModePublishesCompleteState() {
     else if (reaction == 2) {
       auto newer = expected;
       newer.state = app::EnhancedModeState::RepairRequired;
-      emit actions.operationFinished({newer, QStringLiteral("newer feedback")}, {});
+      emit actions->operationFinished(
+          app::EnhancedModeAction::Enable,
+          {.status = newer,
+           .persistenceFailure = app::OperationFailure{app::OperationFailureKind::Failed, app::WriteEffect::Uncertain, {}},
+           .persistenceError = QStringLiteral("newer feedback")},
+          {});
     }
   };
   if (feedbackNotification)
@@ -648,9 +694,9 @@ void EnhancedModeViewModelTests::enhancedModePublishesCompleteState() {
   if (event == 3)
     model->refreshStatus();
   else if (event == 4)
-    emit actions.operationStarted();
+    emit actions->operationStarted();
   else
-    emit actions.operationFinished({expected, {}}, event == 0 ? std::exception_ptr{} : failure);
+    emit actions->operationFinished(app::EnhancedModeAction::Enable, {.status = expected}, event == 0 ? std::exception_ptr{} : failure);
   QCOMPARE(observations, 1);
   if (reaction == 1)
     QVERIFY(!model);
@@ -678,22 +724,22 @@ void EnhancedModeViewModelTests::enhancedModeReadsDiscardObsoleteObservations() 
   QFETCH(bool, recovering);
   QFETCH(int, outcome);
   QFETCH(bool, release);
-  FakeEnhancedModeActions actions;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
   auto model = std::make_unique<presentation::EnhancedModeViewModel>(actions);
   model->refreshStatus();
-  actions.onRead = [&] {
-    actions.onRead = {};
+  actions->onRead = [&] {
+    actions->onRead = {};
     if (release)
       model.reset();
     else {
-      actions.current.state = app::EnhancedModeState::RepairRequired;
+      actions->current.state = app::EnhancedModeState::RepairRequired;
       model->refreshStatus();
     }
     if (outcome == 1) throw std::runtime_error("old observation failed");
     if (outcome == 2) throw 1;
   };
   if (recovering)
-    emit actions.operationFinished({}, std::make_exception_ptr(std::runtime_error("operation failed")));
+    emit actions->operationFinished(app::EnhancedModeAction::Enable, {}, std::make_exception_ptr(std::runtime_error("operation failed")));
   else
     model->refreshStatus();
   if (release)
@@ -727,7 +773,7 @@ void EnhancedModeViewModelTests::enhancedModeActionsReserveAdmissionAcrossHostCa
   int completions = 0, starts = 0;
   bool callbackRan = false, reserved = false, failed = false;
   connect(actions.get(), &app::EnhancedModeActions::operationStarted, this, [&] { ++starts; });
-  connect(actions.get(), &app::EnhancedModeActions::operationFinished, this, [&](const auto&, const auto failure) {
+  connect(actions.get(), &app::EnhancedModeActions::operationFinished, this, [&](const auto, const auto&, const auto failure) {
     ++completions;
     failed = static_cast<bool>(failure);
   });
@@ -759,6 +805,191 @@ void EnhancedModeViewModelTests::enhancedModeActionsReserveAdmissionAcrossHostCa
     QCOMPARE(failed, outcome != 0);
   }
   QCOMPARE(starts, publishing || (!release && outcome == 0) ? 1 : 0);
+}
+
+void EnhancedModeViewModelTests::removeFollowedByApplyResetsRemovingFeedback() {
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->current.state = app::EnhancedModeState::Enabled;
+  {
+    auto& svc = actions->current.service.emplace();
+    svc.exists = svc.registryPresent = true;
+  }
+  presentation::EnhancedModeViewModel model(actions);
+  model.refreshStatus();
+  QVERIFY(model.status());
+
+  model.removeService();
+  QTRY_VERIFY(!model.busy());
+  QVERIFY(model.operationFeedback().has_value());
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("deleted")));
+
+  model.applyRequestedState();
+  QTRY_VERIFY(!model.busy());
+  QVERIFY(model.operationFeedback().has_value());
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("applied")));
+}
+
+void EnhancedModeViewModelTests::reopenedViewModelDuringActiveRemovalReportsDeletionFeedback() {
+  auto gate = std::make_shared<test::WorkerGate>();
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->current.state = app::EnhancedModeState::Enabled;
+  {
+    auto& svc = actions->current.service.emplace();
+    svc.exists = svc.registryPresent = true;
+  }
+  actions->gate = gate;
+  const auto release = qScopeGuard([gate] { gate->release(); });
+
+  {
+    presentation::EnhancedModeViewModel first(actions);
+    first.refreshStatus();
+    first.removeService();
+    QTRY_COMPARE(gate->started.load(), 1);
+    QVERIFY(first.busy());
+  }
+  // Reopen a fresh ViewModel while the removal is still running in the background.
+  presentation::EnhancedModeViewModel reopened(actions);
+  QVERIFY(reopened.busy());
+  gate->release();
+  QTRY_VERIFY(!reopened.busy());
+  QVERIFY(reopened.operationFeedback().has_value());
+  QVERIFY(reopened.operationFeedback()->detail.contains(QStringLiteral("deleted")));
+  QVERIFY(!reopened.operationFeedback()->detail.contains(QStringLiteral("applied")));
+}
+
+void EnhancedModeViewModelTests::postChangeStatusReadFailureKeepsCompletedChangeFeedback() {
+  using Model = presentation::EnhancedModeViewModel;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->failPostChangeStatus = true;
+  actions->postChangeStatusError = QStringLiteral("SCM query timed out after enable");
+  actions->persistenceWarning = QStringLiteral("registry commit deferred");
+  Model model(actions);
+  model.refreshStatus();
+  QVERIFY(model.status());
+
+  model.applyRequestedState();
+  QTRY_VERIFY(!model.busy());
+  QVERIFY(!model.status());
+  QCOMPARE(model.statusText().action, QStringLiteral("Retry"));
+  QVERIFY(model.statusText().details.contains(QStringLiteral("SCM query timed out after enable")));
+  QVERIFY(model.operationFeedback().has_value());
+  QCOMPARE(model.operationFeedback()->tone, Model::FeedbackTone::Warning);
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("registry commit deferred")));
+  QVERIFY(!model.operationFeedback()->detail.contains(QStringLiteral("configuration failed")));
+
+  // An unsolicited background refresh failure preserves the completed-change receipt.
+  actions->failRead = true;
+  actions->requestRefresh();
+  QVERIFY(!model.status());
+  QVERIFY(model.operationFeedback().has_value());
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("registry commit deferred")));
+
+  // Once SCM recovers, the dialog regains live status while keeping the receipt.
+  actions->failRead = false;
+  actions->current.state = app::EnhancedModeState::Enabled;
+  {
+    auto& svc = actions->current.service.emplace();
+    svc.exists = svc.registryPresent = true;
+  }
+  actions->requestRefresh();
+  QVERIFY(model.status());
+  QCOMPARE(model.status()->state, app::EnhancedModeState::Enabled);
+  QVERIFY(model.operationFeedback().has_value());
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("registry commit deferred")));
+
+  // Removal with post-change query failure reports deletion requested (unverified),
+  // neither "could not be deleted" nor falsely asserting remnants were deleted.
+  actions->persistenceWarning.clear();
+  actions->postChangeStatusError = QStringLiteral("SCM query timed out after remove");
+  model.removeService();
+  QTRY_VERIFY(!model.busy());
+  QVERIFY(!model.status());
+  QVERIFY(model.statusText().details.contains(QStringLiteral("SCM query timed out after remove")));
+  QVERIFY(model.operationFeedback().has_value());
+  QCOMPARE(model.operationFeedback()->tone, Model::FeedbackTone::Warning);
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("deletion was requested")));
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("could not be verified")));
+  QVERIFY(!model.operationFeedback()->detail.contains(QStringLiteral("could not be deleted")));
+  QVERIFY(!model.operationFeedback()->detail.contains(QStringLiteral("were deleted")));
+}
+
+void EnhancedModeViewModelTests::deferredRemovalRemnantsReportRequestedNotDeleted() {
+  using Model = presentation::EnhancedModeViewModel;
+  auto actions = std::make_shared<FakeEnhancedModeActions>();
+  actions->current.state = app::EnhancedModeState::Enabled;
+  {
+    auto& svc = actions->current.service.emplace();
+    svc.exists = svc.registryPresent = true;
+  }
+  actions->removalLeavesRemnants = true;
+  Model model(actions);
+  model.refreshStatus();
+  QVERIFY(model.status() && model.status()->hasRemnants());
+
+  model.removeService();
+  QTRY_VERIFY(!model.busy());
+  QVERIFY(model.status() && model.status()->hasRemnants());
+  QVERIFY(model.operationFeedback().has_value());
+  QCOMPARE(model.operationFeedback()->tone, Model::FeedbackTone::Warning);
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("deletion was requested")));
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("remnants are still present")));
+  QVERIFY(!model.operationFeedback()->detail.contains(QStringLiteral("were deleted")));
+
+  actions->removalLeavesRemnants = false;
+  model.removeService();
+  QTRY_VERIFY(!model.busy());
+  QVERIFY(model.status() && !model.status()->hasRemnants());
+  QVERIFY(model.operationFeedback().has_value());
+  QCOMPARE(model.operationFeedback()->tone, Model::FeedbackTone::Success);
+  QVERIFY(model.operationFeedback()->detail.contains(QStringLiteral("were deleted")));
+}
+
+void EnhancedModeViewModelTests::requestStatusRecoversFromSynchronousThrowAndSkipsActiveOperation() {
+  class ThrowingRefreshActions final : public app::EnhancedModeActions {
+   public:
+    bool throwOnRefresh = true;
+    int refreshCalls = 0;
+    std::shared_ptr<test::WorkerGate> gate;
+    void setAgentState(app::EnhancedModeAgentState) override {}
+    void requestRefresh() override {
+      ++refreshCalls;
+      if (throwOnRefresh) throw std::runtime_error("synchronous refresh fault");
+      emit statusChanged({});
+    }
+    ChangeWork prepareChange(app::EnhancedModeAction, const QString&) override {
+      return [gate = gate] {
+        if (gate) gate->wait();
+        return app::EnhancedModeChangeResult{.status = app::EnhancedModeStatus{}};
+      };
+    }
+    void acceptChangeResult(app::EnhancedModeChangeResult& result) override {
+      if (result.status) emit statusChanged(*result.status);
+    }
+  };
+  auto actions = std::make_shared<ThrowingRefreshActions>();
+  presentation::EnhancedModeViewModel model(actions);
+  QSignalSpy unavailable(&model, &presentation::EnhancedModeViewModel::statusUnavailable);
+  model.refreshStatus();
+  QVERIFY(!model.busy());
+  QVERIFY(!model.status());
+  QCOMPARE(unavailable.count(), 1);
+  QVERIFY(model.statusText().details.contains(QStringLiteral("synchronous refresh fault")));
+
+  actions->throwOnRefresh = false;
+  model.refreshStatus();
+  QVERIFY(!model.busy());
+  QVERIFY(model.status());
+
+  auto gate = actions->gate = std::make_shared<test::WorkerGate>();
+  const auto release = qScopeGuard([gate] { gate->release(); });
+  model.applyRequestedState();
+  QTRY_COMPARE(gate->started.load(), 1);
+  QVERIFY(model.busy());
+  const int callsBefore = actions->refreshCalls;
+  model.refreshStatus();
+  QCOMPARE(actions->refreshCalls, callsBefore);
+  gate->release();
+  QTRY_VERIFY(!model.busy());
 }
 
 }  // namespace

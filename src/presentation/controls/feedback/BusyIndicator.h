@@ -21,8 +21,10 @@ class BusyIndicator final : public QWidget {
   void paintEvent(QPaintEvent* event) override;
   void showEvent(QShowEvent* event) override;
   void hideEvent(QHideEvent* event) override;
+  void changeEvent(QEvent* event) override;
 
  private:
+  void syncAnimation();
   QVariantAnimation m_rotation;
   design::Color m_color = design::Color::Accent;
   qreal m_strokeWidth = 1.65;

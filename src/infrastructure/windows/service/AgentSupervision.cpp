@@ -10,6 +10,8 @@
 namespace uwf::windows {
 namespace {
 constexpr auto kAgentStartupGrace = std::chrono::seconds{30};
+// A logon or console-switch notification can precede WTS publishing the active session.
+constexpr auto kSessionArrivalRecheck = std::chrono::seconds{2};
 constexpr auto kAgentRetryInitial = std::chrono::seconds{5};
 constexpr auto kAgentRetryMaximum = std::chrono::seconds{60};
 
@@ -32,7 +34,7 @@ LaunchResult observeLaunch(const AgentSupervisionEnvironment& environment, const
       case AgentSupervisionEvent::Stopped:
         return {LaunchOutcome::Stopped, launched.processId};
       case AgentSupervisionEvent::Requested:
-        if (environment.activeSession() != launched.sessionId) return {LaunchOutcome::SessionChanged, launched.processId};
+        if (!environment.sessionIsActive(launched.sessionId)) return {LaunchOutcome::SessionChanged, launched.processId};
         break;
       case AgentSupervisionEvent::Connected:
         break;
@@ -46,11 +48,12 @@ LaunchResult observeLaunch(const AgentSupervisionEnvironment& environment, const
 }  // namespace
 
 void runAgentSupervision(const AgentSupervisionEnvironment& environment, const std::stop_token stop) {
-  if (!environment.now || !environment.activeSession || !environment.healthyAgent || !environment.launch || !environment.waitForRequest ||
-      !environment.waitBeforeRetry)
+  if (!environment.now || !environment.sessionIsActive || !environment.healthyAgent || !environment.launch || !environment.waitForRequest ||
+      !environment.waitForLaunchOpportunity)
     throw std::invalid_argument("Agent supervision requires complete observations and waits");
   auto retryDelay = kAgentRetryInitial;
   bool delayBeforeLaunch = false;
+  bool sessionArrival = false;
   while (!stop.stop_requested()) {
     if (environment.healthyAgent()) {
       retryDelay = kAgentRetryInitial;
@@ -58,20 +61,32 @@ void runAgentSupervision(const AgentSupervisionEnvironment& environment, const s
       const auto event = environment.waitForRequest();
       if (event == AgentSupervisionEvent::Stopped) return;
       if (event != AgentSupervisionEvent::Requested) throw std::logic_error("Unexpected agent request wait result");
+      sessionArrival = true;
       continue;
     }
     if (delayBeforeLaunch) {
-      const auto event = environment.waitBeforeRetry(std::chrono::duration_cast<std::chrono::milliseconds>(retryDelay));
+      const auto event = environment.waitForLaunchOpportunity(retryDelay);
       if (event == AgentSupervisionEvent::Stopped) return;
       if (event == AgentSupervisionEvent::Requested || event == AgentSupervisionEvent::Connected) {
         delayBeforeLaunch = false;
+        sessionArrival = event == AgentSupervisionEvent::Requested;
         continue;
       }
       if (event != AgentSupervisionEvent::TimedOut) throw std::logic_error("Unexpected agent retry wait result");
       retryDelay = std::min(retryDelay * 2, kAgentRetryMaximum);
     }
     try {
-      const auto launched = environment.launch();
+      const auto attempt = environment.launch();
+      if (!attempt) {
+        retryDelay = kAgentRetryInitial;
+        delayBeforeLaunch = false;
+        const auto event = environment.waitForLaunchOpportunity(sessionArrival ? std::optional{kSessionArrivalRecheck} : std::nullopt);
+        if (event == AgentSupervisionEvent::Stopped) return;
+        sessionArrival = event == AgentSupervisionEvent::Requested;
+        continue;
+      }
+      sessionArrival = false;
+      const auto& launched = *attempt;
       if (!launched.wait) throw std::invalid_argument("A launched agent requires a process wait");
       UWF_LOG_I("service") << "enhanced mode UI launch started: pid=" << launched.processId << " session=" << launched.sessionId;
       const auto result = observeLaunch(environment, launched);
@@ -84,6 +99,7 @@ void runAgentSupervision(const AgentSupervisionEnvironment& environment, const s
         case LaunchOutcome::Stopped:
           return;
         case LaunchOutcome::SessionChanged:
+          sessionArrival = true;
           UWF_LOG_I("service") << "enhanced mode UI launch superseded by active-session change: pid=" << launched.processId;
           retryDelay = kAgentRetryInitial;
           delayBeforeLaunch = false;

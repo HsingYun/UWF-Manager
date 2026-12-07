@@ -95,13 +95,21 @@ OverlayAdvancedViewModel::FeatureDetails OverlayAdvancedViewModel::featureDetail
   }
   return details;
 }
+bool OverlayAdvancedViewModel::romConflictsWithDisk(const core::OverlayType nextType) const {
+  if (!available()) return false;
+  const auto edit = m_editor->beginEdit();
+  return (nextType == core::OverlayType::Disk || m_editor->targetType(edit) == core::OverlayType::Disk) && edit.values.readOnlyMedia == true;
+}
 bool OverlayAdvancedViewModel::changed(const Edit& edit, const Field field) const { return m_editor->changed(edit, field); }
-OverlayAdvancedViewModel::ValueState OverlayAdvancedViewModel::currentState(const Field field) const { return state(m_editor->current(field)); }
+OverlayAdvancedViewModel::ValueState OverlayAdvancedViewModel::currentState(const Field field) const {
+  if (field == Field::ReadOnlyMedia && m_editor->currentRomSuppressed()) return ValueState::Off;
+  return state(m_editor->current(field));
+}
 OverlayAdvancedViewModel::ValueState OverlayAdvancedViewModel::currentFilterState() const {
-  const auto& observed = m_editor->baseline().current.filterEnabled;
-  return observed.status == app::PolicyObservationStatus::Available ? state(observed.value) : ValueState::Unknown;
+  return state(m_editor->baseline().current.filterEnabled.observedValue());
 }
 QString OverlayAdvancedViewModel::currentText(const Field field) const {
+  if (field == Field::ReadOnlyMedia && m_editor->currentRomSuppressed()) return PresentationText::tr("Suppressed until restart");
   const auto current = currentState(field);
   return current == ValueState::Unknown ? PresentationText::tr("Unknown")
          : current == ValueState::On    ? PresentationText::tr("On")
@@ -114,9 +122,7 @@ QString OverlayAdvancedViewModel::currentFilterText() const {
                                         : PresentationText::tr("Disabled");
 }
 QString OverlayAdvancedViewModel::currentTypeText() const {
-  const auto& observed = m_editor->baseline().current.overlayType;
-  return app::overlayTypeText(observed.status == app::PolicyObservationStatus::Available ? core::overlayTypeFromValue(observed.value)
-                                                                                         : core::OverlayType::Unknown);
+  return app::overlayTypeText(core::overlayTypeFromValue(m_editor->baseline().current.overlayType.observedValue()));
 }
 QString OverlayAdvancedViewModel::targetTypeText() const { return app::overlayTypeText(m_editor->targetType()); }
 QString OverlayAdvancedViewModel::targetTypeText(const Edit& edit) const { return app::overlayTypeText(m_editor->targetType(edit)); }

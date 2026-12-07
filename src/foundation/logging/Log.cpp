@@ -9,6 +9,7 @@
 #include <format>
 #include <iterator>
 #include <mutex>
+#include <shared_mutex>
 
 #include "foundation/logging/LocalTime.h"
 #include "foundation/text/Utf8.h"
@@ -19,26 +20,38 @@ namespace {
 
 constexpr size_t kCapBytes = 10 * 1024 * 1024;
 
+size_t entryBudgetBytes(const std::string& entry) noexcept { return sizeof(std::string) + entry.capacity(); }
+
 struct LogState {
   std::deque<std::string> buffer;
   size_t bufferBytes = 0;
   std::mutex mutex;
+  std::shared_mutex sinkMutex;
+  LogSink sink = nullptr;
 };
 LogState& state() {
-  static LogState s;
-  return s;
+  // Immortal singleton avoids teardown races with late-exiting worker threads.
+  static auto* s = new LogState();
+  return *s;
 }
 
 std::string timestamp() {
   using namespace std::chrono;
   const auto now = system_clock::now();
   const auto t = system_clock::to_time_t(now);
-  const auto ms = duration_cast<milliseconds>(now.time_since_epoch()) % 1000;
+  auto ms = duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
+  if (ms < 0) ms += 1000;
   const auto tm = detail::localTime(t);
-  return std::format("{:02}:{:02}:{:02}.{:03}", tm.tm_hour, tm.tm_min, tm.tm_sec, static_cast<int>(ms.count()));
+  return std::format("{:02}:{:02}:{:02}.{:03}", tm.tm_hour, tm.tm_min, tm.tm_sec, static_cast<int>(ms));
 }
 
 }  // namespace
+
+void setLogSink(const LogSink sink) noexcept {
+  LogState& s = state();
+  std::unique_lock<std::shared_mutex> lk(s.sinkMutex);
+  s.sink = sink;
+}
 
 void logLine(const char level, const std::string_view category, const std::string_view message) {
 #if !defined(UWF_DEBUG_LOGGING)
@@ -49,12 +62,17 @@ void logLine(const char level, const std::string_view category, const std::strin
   std::string line = std::format("[{} {} {}] {}", timestamp(), level, category, message);
 
   LogState& s = state();
+  {
+    std::shared_lock<std::shared_mutex> sinkLock(s.sinkMutex);
+    if (s.sink) s.sink(line);
+  }
+
   std::lock_guard<std::mutex> lk(s.mutex);
   s.buffer.push_back(std::move(line));
-  s.bufferBytes += s.buffer.back().size();
+  s.bufferBytes += entryBudgetBytes(s.buffer.back());
   // Keep the newest line even when it alone exceeds the budget.
   while (s.bufferBytes > kCapBytes && s.buffer.size() > 1) {
-    s.bufferBytes -= s.buffer.front().size();
+    s.bufferBytes -= entryBudgetBytes(s.buffer.front());
     s.buffer.pop_front();
   }
 }

@@ -12,6 +12,7 @@
 #include "presentation/viewmodels/common/AsyncTask.h"
 #include "presentation/viewmodels/common/ContentLoadState.h"
 #include "presentation/viewmodels/common/LoadingGate.h"
+#include "presentation/viewmodels/common/ModelPublishGate.h"
 #include "presentation/viewmodels/diagnostics/LogFilterModel.h"
 
 namespace uwf::presentation {
@@ -33,6 +34,7 @@ class LogViewModel final : public QAbstractTableModel {
   [[nodiscard]] QAbstractItemModel* filteredModel() const { return m_filtered.get(); }
   void setQuery(const QString& query) { m_filtered->setQuery(query); }
   void setLevelFilter(LogLevelFilter level) { m_filtered->setLevel(level); }
+  void clearFilters() { m_filtered->clearFilters(); }
   [[nodiscard]] QString query() const { return m_filtered->query(); }
   [[nodiscard]] LogLevelFilter levelFilter() const { return m_filtered->level(); }
   void reload();
@@ -49,12 +51,15 @@ class LogViewModel final : public QAbstractTableModel {
   using LoadResult = AsyncResult<std::vector<LogRow>>;
   void onLoadFinished(LoadingGate::Ticket generation, LoadResult result);
   void publishLoad(LoadingGate::Ticket generation, LoadResult result);
-  struct PendingLoad {
+  void publishClear(LoadingGate::Ticket generation);
+  enum class UpdateKind { Load, Clear };
+  struct PendingUpdate {
+    UpdateKind kind = UpdateKind::Load;
     LoadingGate::Ticket generation;
-    LoadResult result;
+    LoadResult result{};
   };
-  std::optional<PendingLoad> m_pendingLoad;
-  bool m_publishing = false;
+  void enqueueUpdate(PendingUpdate update);
+  LatestPublishGate<PendingUpdate> m_publishGate;
   std::shared_ptr<app::LogSource> m_source;
   std::vector<LogRow> m_entries;
   std::unique_ptr<LogFilterModel> m_filtered;

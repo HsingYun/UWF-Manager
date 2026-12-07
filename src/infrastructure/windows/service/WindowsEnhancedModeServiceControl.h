@@ -10,7 +10,11 @@ namespace uwf::windows {
 
 // The enhanced service requires exactly one --service argument. Interpret its
 // SCM command line without opening or changing a service.
-[[nodiscard]] bool serviceCommandMatchesExecutable(const wchar_t* commandLine, std::wstring_view executablePath);
+struct EnhancedServiceCommand {
+  QString executablePath;
+  bool matches = false;
+};
+[[nodiscard]] EnhancedServiceCommand inspectEnhancedServiceCommand(const wchar_t* commandLine, std::wstring_view expectedExecutable);
 
 class WindowsEnhancedModeServiceControl final : public app::EnhancedModeServiceControl {
  public:

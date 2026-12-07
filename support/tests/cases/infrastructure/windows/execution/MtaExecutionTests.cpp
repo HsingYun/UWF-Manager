@@ -25,21 +25,22 @@
 #include <utility>
 #include <vector>
 
-#include "infrastructure/uwf/windows/execution/MtaUwf.h"
+#include "infrastructure/windows/management/wmi/MtaWmiOperations.h"
+#include "support/windows/RecordingWmiOperations.h"
 #include "infrastructure/windows/execution/MtaExecutor.h"
 #include "infrastructure/windows/management/csp/DmCspTransport.h"
 
 namespace {
 using namespace uwf;
 using windows::MtaExecutor;
-using windows::backends::MtaUwf;
+using namespace windows::wmi;
 constexpr auto waitLimit = std::chrono::seconds{5};
 enum class CallerApartment { Uninitialized, Sta, Mta };
-enum class Port { Executor, UwfProbe, UwfExecute, CspAvailable, CspProcess };
+enum class Port { Executor, WmiQuery, CspAvailable, CspProcess };
 enum class FailureStage { Factory, Call };
 constexpr std::array callers{std::pair{CallerApartment::Uninitialized, "uninitialized"}, std::pair{CallerApartment::Sta, "sta"},
                              std::pair{CallerApartment::Mta, "mta"}};
-constexpr std::array ports{std::pair{Port::Executor, "executor"}, std::pair{Port::UwfProbe, "uwf-probe"}, std::pair{Port::UwfExecute, "uwf-execute"},
+constexpr std::array ports{std::pair{Port::Executor, "executor"}, std::pair{Port::WmiQuery, "wmi-query"},
                            std::pair{Port::CspAvailable, "csp-available"}, std::pair{Port::CspProcess, "csp-process"}};
 
 struct Apartment {
@@ -118,15 +119,10 @@ struct Event {
 struct Trace {
   std::mutex mutex;
   std::vector<Event> events;
-  std::atomic<const compat::Request*> callerRequest{nullptr};
-  std::atomic<const compat::Context*> callerContext{nullptr};
   std::atomic<const QString*> callerXml{nullptr};
   std::atomic<const QStringList*> callerFilter{nullptr};
-  std::optional<compat::Request> receivedRequest;
   QString receivedXml;
   QStringList receivedFilter;
-  std::stop_token expectedStop;
-  std::atomic_bool tokenPreserved{true}, canceled{false};
   std::shared_ptr<Gate> gate;
 
   void record(std::string name, MtaExecutor* executor, const bool copied = true) {
@@ -140,60 +136,19 @@ struct Trace {
   }
 };
 
-class MemoryUwf final : public compat::Uwf {
- public:
-  MemoryUwf(std::shared_ptr<Trace> trace, MtaExecutor* executor, std::exception_ptr failure = {})
-      : m_trace(std::move(trace)), m_executor(executor), m_failure(std::move(failure)) {
-    m_trace->record("created", m_executor);
-  }
-  ~MemoryUwf() override { m_trace->record("destroyed", m_executor); }
-  compat::UwfStateSnapshot publication = std::make_shared<const compat::UwfStateFacts>();
-  compat::UwfStateSnapshot stateSnapshot() const override { return publication; }
-  compat::Capability probe(const compat::Request& request) const override {
-    record("probe", request);
-    if (m_failure) std::rethrow_exception(m_failure);
-    return {compat::Support::Supported, "memory-capability"};
-  }
-  compat::Response execute(const compat::Request& request, const compat::Context& context) const override {
-    record("execute", request, &context != m_trace->callerContext.load());
-    m_trace->tokenPreserved = context.stop == m_trace->expectedStop;
-    if (m_trace->gate) m_trace->gate->enter();
-    if (m_failure) std::rethrow_exception(m_failure);
-    m_trace->canceled = context.stop.stop_requested();
-    return m_trace->canceled ? compat::Response::fail(compat::ErrorKind::Canceled, "memory-canceled") : compat::Response::success(std::uint32_t{4096});
-  }
-  void synchronize(const std::function<void()>& work) const override {
-    m_trace->record("synchronize", m_executor);
-    work();
-  }
-  compat::Response refreshState(const compat::Context&) const override {
-    m_trace->record("refresh", m_executor);
-    return compat::Response::success();
-  }
-
- private:
-  void record(const char* name, const compat::Request& request, const bool copiedContext = true) const {
-    m_trace->record(name, m_executor, &request != m_trace->callerRequest.load() && copiedContext);
-    const std::scoped_lock lock(m_trace->mutex);
-    m_trace->receivedRequest = request;
-  }
-  std::shared_ptr<Trace> m_trace;
-  MtaExecutor* m_executor;
-  std::exception_ptr m_failure;
-};
-class MemoryTransport final : public windows::DmCspTransport {
+class MemoryTransport final : public windows::csp::DmCspTransport {
  public:
   MemoryTransport(std::shared_ptr<Trace> trace, MtaExecutor* executor, std::exception_ptr failure = {})
       : m_trace(std::move(trace)), m_executor(executor), m_failure(std::move(failure)) {
     m_trace->record("created", m_executor);
   }
   ~MemoryTransport() override { m_trace->record("destroyed", m_executor); }
-  bool available() override {
+  windows::csp::DmCspAvailability availability() const override {
     m_trace->record("available", m_executor);
     if (m_failure) std::rethrow_exception(m_failure);
-    return true;
+    return windows::csp::DmCspAvailability::Available;
   }
-  windows::DmCspReply process(const QString& xml, const QStringList& allowed) override {
+  windows::csp::DmCspReply process(const QString& xml, const QStringList& allowed) override {
     m_trace->record("process", m_executor, &xml != m_trace->callerXml.load() && &allowed != m_trace->callerFilter.load());
     {
       const std::scoped_lock lock(m_trace->mutex);
@@ -214,11 +169,10 @@ class MemoryTransport final : public windows::DmCspTransport {
 struct PortResult {
   int value = 0;
   bool available = false;
-  compat::Response response;
-  windows::DmCspReply reply;
+  windows::csp::DmCspReply reply;
 };
 PortResult usePort(const Port port, const std::shared_ptr<MtaExecutor>& executor, const std::shared_ptr<Trace>& trace,
-                   const std::optional<FailureStage> stage = {}, const std::exception_ptr failure = {}, const compat::Context context = {}) {
+                   const std::optional<FailureStage> stage = {}, const std::exception_ptr failure = {}) {
   PortResult result;
   const auto callFailure = stage == FailureStage::Call ? failure : std::exception_ptr{};
   if (port == Port::Executor) {
@@ -227,27 +181,27 @@ PortResult usePort(const Port port, const std::shared_ptr<MtaExecutor>& executor
       if (callFailure) std::rethrow_exception(callFailure);
       return 42;
     });
-  } else if (port == Port::UwfProbe || port == Port::UwfExecute) {
-    MtaUwf system(
-        [&] {
-          trace->record("factory", executor.get());
-          if (stage == FailureStage::Factory) std::rethrow_exception(failure);
-          return std::make_shared<MemoryUwf>(trace, executor.get(), callFailure);
-        },
-        executor);
-    const compat::Request request = compat::GetNumber{compat::NumberProperty::MaximumOverlaySize, compat::Session::Next};
-    trace->callerRequest = &request;
-    trace->callerContext = &context;
-    if (port == Port::UwfProbe)
-      result.available = system.probe(request).support == compat::Support::Supported;
-    else
-      result.response = system.execute(request, context);
+  } else if (port == Port::WmiQuery) {
+    test::native::RecordingWmiOperations session;
+    session.queryResults.push_back({});
+    session.queryFailure = callFailure;
+    session.workerAccessObserver = [&] {
+      trace->record("session", executor.get());
+      if (stage == FailureStage::Factory) std::rethrow_exception(failure);
+    };
+    const std::stop_source callerStop;
+    session.queryObserver = [&](std::stop_token stop) {
+      if (stop != callerStop.get_token()) throw std::logic_error("MTA query lost its caller's cancellation token");
+      trace->record("query", executor.get());
+    };
+    const auto transport = mtaWmiOperations(session.threadAccessor(), executor);
+    (void)transport->queryInstances("SELECT * FROM UWF_Volume", callerStop.get_token());
   } else {
-    auto transport = windows::createMtaDmCspTransport(
+    auto transport = windows::csp::createMtaDmCspTransport(
         [&] {
           trace->record("factory", executor.get());
           if (stage == FailureStage::Factory) std::rethrow_exception(failure);
-          return std::make_shared<MemoryTransport>(trace, executor.get(), callFailure);
+          return std::make_unique<MemoryTransport>(trace, executor.get(), callFailure);
         },
         executor);
     const QString xml = QStringLiteral("<memory-request value='owned'/>");
@@ -285,54 +239,35 @@ std::size_t countEvents(const std::vector<Event>& events, const std::string& nam
   return static_cast<std::size_t>(std::ranges::count(events, name, &Event::name));
 }
 
+void verifyPreservedException(const std::exception_ptr& observed, const std::exception_ptr& original) {
+  QVERIFY(observed != nullptr);
+#if !defined(_MSC_VER)
+  // Itanium ABI reference-counts exception_ptr across rethrow_exception.
+  QVERIFY(observed == original);
+#endif
+  // Verify exact dynamic type, error_code, and message survive across the MTA
+  // boundary on every ABI (MSVC vcruntime copies the SEH record on rethrow).
+  struct Signature {
+    std::string type;
+    std::optional<std::error_code> code;
+    std::string what;
+    bool operator==(const Signature&) const = default;
+  };
+  const auto describe = [](const std::exception_ptr& error) -> Signature {
+    try {
+      std::rethrow_exception(error);
+    } catch (const std::system_error& e) {
+      return {typeid(e).name(), e.code(), e.what()};
+    } catch (const std::exception& e) {
+      return {typeid(e).name(), std::nullopt, e.what()};
+    }
+  };
+  QVERIFY(describe(observed) == describe(original));
+}
+
 class MtaExecutionTests final : public QObject {
   Q_OBJECT
  private slots:
-  void stateReadersReceiveTheSameImmutablePublicationWithoutMtaQueueing() {
-    const auto executor = std::make_shared<MtaExecutor>();
-    const auto trace = std::make_shared<Trace>();
-    compat::UwfStateFacts facts;
-    facts.current.registryExclusions = compat::Fact<std::vector<std::string>>::known(std::vector<std::string>(2048, "HKLM\\Software\\Entry"));
-    const auto published = std::make_shared<const compat::UwfStateFacts>(std::move(facts));
-    MtaUwf system(
-        [&] {
-          auto port = std::make_shared<MemoryUwf>(trace, executor.get());
-          port->publication = published;
-          return port;
-        },
-        executor);
-    const auto before = trace->snapshot().size();
-    for (int index = 0; index < 100; ++index) QCOMPARE(system.stateSnapshot().get(), published.get());
-    QCOMPARE(trace->snapshot().size(), before);
-    QCOMPARE(published->current.registryExclusions.value->size(), std::size_t{2048});
-  }
-  void completeRefreshSessionAndNestedCallsStayOnTheMtaWorker() {
-    const auto executor = std::make_shared<MtaExecutor>(2);
-    const auto trace = std::make_shared<Trace>();
-    MtaUwf system([&] { return std::make_shared<MemoryUwf>(trace, executor.get()); }, executor);
-    DWORD sessionThread = 0;
-    bool nestedSucceeded = false;
-    const auto caller = callFrom(CallerApartment::Sta, [&] {
-      system.synchronize([&] {
-        sessionThread = GetCurrentThreadId();
-        const auto read = system.execute(compat::GetNumber{compat::NumberProperty::MaximumOverlaySize});
-        nestedSucceeded = read.succeeded() && system.refreshState().succeeded();
-      });
-    });
-    QVERIFY(!caller.failure);
-    QVERIFY(nestedSucceeded);
-    QVERIFY(sessionThread != caller.thread);
-    const auto events = trace->snapshot();
-    QCOMPARE(events.size(), std::size_t{4});
-    QCOMPARE(events[1].name, std::string{"synchronize"});
-    QCOMPARE(events[2].name, std::string{"execute"});
-    QCOMPARE(events[3].name, std::string{"refresh"});
-    for (std::size_t index = 1; index < events.size(); ++index) {
-      QVERIFY(events[index].ownedWorker);
-      QCOMPARE(events[index].com.type, APTTYPE_MTA);
-      QCOMPARE(events[index].thread, sessionThread);
-    }
-  }
   void publicPortsPreserveCallerApartmentsAndOwnTheirResources_data() {
     QTest::addColumn<CallerApartment>("caller");
     QTest::addColumn<Port>("port");
@@ -350,20 +285,13 @@ class MtaExecutionTests final : public QObject {
     QVERIFY(!observed.failure);
     const auto events = trace->snapshot();
     checkWorkers(events, observed.thread);
-    QCOMPARE(events.size(), port == Port::Executor ? std::size_t{1} : std::size_t{4});
-    QCOMPARE(countEvents(events, "created"), port == Port::Executor ? std::size_t{0} : std::size_t{1});
-    QCOMPARE(countEvents(events, "destroyed"), port == Port::Executor ? std::size_t{0} : std::size_t{1});
+    const bool csp = port == Port::CspAvailable || port == Port::CspProcess;
+    QCOMPARE(events.size(), csp ? std::size_t{4} : port == Port::WmiQuery ? std::size_t{2} : std::size_t{1});
+    QCOMPARE(countEvents(events, "created"), std::size_t(csp));
+    QCOMPARE(countEvents(events, "destroyed"), std::size_t(csp));
+    if (port == Port::WmiQuery) QCOMPARE(countEvents(events, "query"), std::size_t{1});
     if (port == Port::Executor) QCOMPARE(result.value, 42);
-    if (port == Port::UwfProbe || port == Port::CspAvailable) QVERIFY(result.available);
-    if (port == Port::UwfProbe || port == Port::UwfExecute) {
-      QVERIFY(trace->receivedRequest);
-      QVERIFY((*trace->receivedRequest == compat::Request{compat::GetNumber{compat::NumberProperty::MaximumOverlaySize, compat::Session::Next}}));
-      QVERIFY(trace->tokenPreserved);
-    }
-    if (port == Port::UwfExecute) {
-      QVERIFY(result.response.succeeded());
-      QCOMPARE(std::get<std::uint32_t>(result.response.value), std::uint32_t{4096});
-    }
+    if (port == Port::CspAvailable) QVERIFY(result.available);
     if (port == Port::CspProcess) {
       QCOMPARE(trace->receivedXml, QStringLiteral("<memory-request value='owned'/>"));
       QCOMPARE(trace->receivedFilter, QStringList({QStringLiteral("UnifiedWriteFilter"), QStringLiteral("memory-filter")}));
@@ -381,7 +309,7 @@ class MtaExecutionTests final : public QObject {
     for (const auto& [caller, callerName] : callers)
       for (const auto& [port, portName] : ports)
         for (const auto stage : {FailureStage::Factory, FailureStage::Call}) {
-          if (stage == FailureStage::Factory && port != Port::UwfExecute && port != Port::CspProcess) continue;
+          if (stage == FailureStage::Factory && port != Port::WmiQuery && port != Port::CspProcess) continue;
           QTest::newRow(qPrintable(QStringLiteral("%1/%2/%3").arg(callerName, portName, stage == FailureStage::Factory ? "factory" : "call")))
               << caller << port << stage;
         }
@@ -395,56 +323,45 @@ class MtaExecutionTests final : public QObject {
     const auto original = std::make_exception_ptr(std::system_error(std::make_error_code(std::errc::permission_denied), "original-memory-failure"));
     const auto observed = callFrom(caller, [&] { static_cast<void>(usePort(port, executor, trace, stage, original)); });
     checkCaller(observed, caller);
-    QVERIFY(observed.failure == original);
+    verifyPreservedException(observed.failure, original);
     const auto events = trace->snapshot();
     checkWorkers(events, observed.thread);
-    const bool created = stage == FailureStage::Call && port != Port::Executor;
+    const bool created = stage == FailureStage::Call && (port == Port::CspAvailable || port == Port::CspProcess);
     QCOMPARE(countEvents(events, "created"), created ? std::size_t{1} : std::size_t{0});
     QCOMPARE(countEvents(events, "destroyed"), created ? std::size_t{1} : std::size_t{0});
-    QCOMPARE(events.size(), stage == FailureStage::Factory || port == Port::Executor ? std::size_t{1} : std::size_t{4});
+    QCOMPARE(events.size(), stage == FailureStage::Factory || port == Port::Executor ? std::size_t{1} : port == Port::WmiQuery ? std::size_t{2} : std::size_t{4});
   }
 
-  void canceledRequestsKeepTheirTokenAndAreNotReplayed_data() {
-    QTest::addColumn<CallerApartment>("caller");
-    QTest::addColumn<bool>("preCanceled");
-    for (const auto& [caller, name] : callers)
-      for (const bool before : {false, true}) QTest::newRow(qPrintable(QStringLiteral("%1/%2").arg(name, before ? "before" : "during"))) << caller << before;
-  }
-  void canceledRequestsKeepTheirTokenAndAreNotReplayed() {
-    QFETCH(CallerApartment, caller);
-    QFETCH(bool, preCanceled);
-    auto executor = std::make_shared<MtaExecutor>(2);
-    auto trace = std::make_shared<Trace>();
-    trace->gate = std::make_shared<Gate>();
-    const auto release = qScopeGuard([&] { trace->gate->release(); });
+  void cancelingAWmiReadReachesTheAlreadyDispatchedOperation() {
+    auto executor = std::make_shared<MtaExecutor>(1);
+    auto state = std::make_shared<test::native::RecordingWmiState>();
+    test::native::RecordingWmiOperations session(state);
+    state->readResults.push_back({});
     std::stop_source stop;
-    trace->expectedStop = stop.get_token();
-    if (preCanceled) stop.request_stop();
-    PortResult result;
-    auto pending = std::async(std::launch::async,
-                              [&] { return callFrom(caller, [&] { result = usePort(Port::UwfExecute, executor, trace, {}, {}, {stop.get_token()}); }); });
-    const bool entered = trace->gate->waitFor(1);
+    Gate gate;
+    const auto release = qScopeGuard([&] { gate.release(); });
+    int calls = 0;
+    bool canceled = false;
+    state->readOnceObserver = [&](const std::stop_token received) {
+      ++calls;
+      gate.enter();
+      canceled = executor->isCurrentThread() && received == stop.get_token() && received.stop_requested();
+    };
+    const auto transport = mtaWmiOperations(session.threadAccessor(), executor);
+    auto pending = std::async(std::launch::async, [&] { return transport->callMethodReadOnce("overlay", "GetOverlayFiles", {}, stop.get_token()); });
+    const auto entered = gate.waitFor(1);
     stop.request_stop();
-    trace->gate->release();
+    gate.release();
     QVERIFY(entered);
-    QCOMPARE(pending.wait_for(waitLimit), std::future_status::ready);
-    const auto observed = pending.get();
-    checkCaller(observed, caller);
-    QVERIFY(!observed.failure);
-    QVERIFY(trace->tokenPreserved);
-    QVERIFY(trace->canceled);
-    QVERIFY(result.response.failure);
-    QCOMPARE(result.response.failure->kind, compat::ErrorKind::Canceled);
-    QCOMPARE(result.response.effect, compat::Effect::None);
-    const auto events = trace->snapshot();
-    checkWorkers(events, observed.thread);
-    QCOMPARE(countEvents(events, "execute"), std::size_t{1});
+    (void)pending.get();
+    QCOMPARE(calls, 1);
+    QVERIFY(canceled);
   }
 
   void independentCallsEnterTheSamePoolConcurrently_data() {
     QTest::addColumn<Port>("port");
     for (const auto& [port, name] : ports)
-      if (port == Port::Executor || port == Port::UwfExecute || port == Port::CspProcess) QTest::newRow(name) << port;
+      if (port == Port::Executor || port == Port::CspProcess) QTest::newRow(name) << port;
   }
   void independentCallsEnterTheSamePoolConcurrently() {
     QFETCH(Port, port);
@@ -453,11 +370,9 @@ class MtaExecutionTests final : public QObject {
     trace->gate = std::make_shared<Gate>();
     const auto release = qScopeGuard([&] { trace->gate->release(); });
     {
-      std::unique_ptr<MtaUwf> system;
-      std::shared_ptr<windows::DmCspTransport> transport;
-      if (port == Port::UwfExecute) system = std::make_unique<MtaUwf>([&] { return std::make_shared<MemoryUwf>(trace, executor.get()); }, executor);
+      std::shared_ptr<windows::csp::DmCspTransport> transport;
       if (port == Port::CspProcess)
-        transport = windows::createMtaDmCspTransport([&] { return std::make_shared<MemoryTransport>(trace, executor.get()); }, executor);
+        transport = windows::csp::createMtaDmCspTransport([&] { return std::make_unique<MemoryTransport>(trace, executor.get()); }, executor);
       const auto call = [&](const int value) {
         if (port == Port::Executor)
           return executor->invoke([&] {
@@ -465,13 +380,8 @@ class MtaExecutionTests final : public QObject {
             trace->gate->enter();
             return value;
           });
-        if (system) {
-          const auto response = system->execute(compat::GetNumber{compat::NumberProperty::MaximumOverlaySize});
-          if (!response.succeeded()) throw std::runtime_error("memory UWF call failed");
-        } else {
-          const auto reply = transport->process(QString::number(value), {QStringLiteral("memory-filter")});
-          if (reply.xml != QString::number(value)) throw std::runtime_error("concurrent transport reply changed callers");
-        }
+        const auto reply = transport->process(QString::number(value), {QStringLiteral("memory-filter")});
+        if (reply.xml != QString::number(value)) throw std::runtime_error("concurrent transport reply changed callers");
         return value;
       };
       auto first = std::async(std::launch::async, [&] { return call(1); });
@@ -486,7 +396,7 @@ class MtaExecutionTests final : public QObject {
     }
     const auto events = trace->snapshot();
     checkWorkers(events);
-    QCOMPARE(countEvents(events, port == Port::Executor ? "invoke" : port == Port::UwfExecute ? "execute" : "process"), std::size_t{2});
+    QCOMPARE(countEvents(events, port == Port::Executor ? "invoke" : "process"), std::size_t{2});
   }
 
   void workerReentryRunsInline_data() {
@@ -553,11 +463,134 @@ class MtaExecutionTests final : public QObject {
         } catch (...) {
           observed = std::current_exception();
         }
-        QVERIFY(observed == original);
+        verifyPreservedException(observed, original);
       } else {
         QCOMPARE(result.get(), value);
       }
     }
+  }
+
+  void findObjectRoutesEmptyAndPresentResultsThroughMtaWorker() {
+    auto executor = std::make_shared<MtaExecutor>(1);
+    auto trace = std::make_shared<Trace>();
+    test::native::RecordingWmiOperations session;
+    session.findObjectResults.push_back(std::nullopt);
+    session.findObjectResults.push_back(WmiRow{{"Volume", WmiValue::fromString("C:")}});
+    session.workerAccessObserver = [&] { trace->record("findObject", executor.get()); };
+    const auto transport = mtaWmiOperations(session.threadAccessor(), executor);
+
+    std::optional<WmiRow> missing;
+    std::optional<WmiRow> present;
+    const auto observed = callFrom(CallerApartment::Sta, [&] {
+      missing = transport->findObject("UWF_Volume.DriveLetter=\"X:\"");
+      present = transport->findObject("UWF_Volume.DriveLetter=\"C:\"");
+    });
+    checkCaller(observed, CallerApartment::Sta);
+    QVERIFY(!observed.failure);
+    QVERIFY(!missing.has_value());
+    QVERIFY(present.has_value());
+    QCOMPARE(present->at("Volume").toString(), std::string("C:"));
+    const auto events = trace->snapshot();
+    checkWorkers(events, observed.thread);
+    QCOMPARE(countEvents(events, "findObject"), std::size_t{2});
+  }
+
+  void workerExitRunsAfterItsWorkAndBeforeComUninitialization() {
+    static thread_local Apartment* observation = nullptr;
+    Apartment atExit{E_UNEXPECTED};
+    {
+      MtaExecutor executor(1, []() noexcept {
+        if (observation) *observation = apartment();
+      });
+      executor.invoke([&] { observation = &atExit; });
+      QCOMPARE(atExit.status, E_UNEXPECTED);
+    }
+    QCOMPARE(atExit.status, S_OK);
+    QCOMPARE(atExit.type, APTTYPE_MTA);
+    QCOMPARE(atExit.qualifier, APTTYPEQUALIFIER_NONE);
+  }
+
+  void serialCallsReuseTheWarmestWorkerThread() {
+    MtaExecutor executor(4);
+    DWORD firstThread = 0;
+    for (int index = 0; index < 64; ++index) {
+      const DWORD current = executor.invoke([] { return GetCurrentThreadId(); });
+      if (index == 0)
+        firstThread = current;
+      else
+        QCOMPARE(current, firstThread);
+    }
+    QVERIFY(firstThread != 0);
+  }
+
+  void singleDispatchExecutorAcquisitionFailureReportsNotDispatched() {
+    auto fast = std::make_shared<MtaExecutor>(1);
+    auto slow = std::make_shared<MtaExecutor>(1);
+    auto state = std::make_shared<test::native::RecordingWmiState>();
+    test::native::RecordingWmiOperations session(state);
+    state->readResults.push_back({});
+    int attempts = 0;
+    const auto transport = mtaWmiOperations(session.threadAccessor(), fast, [&]() -> std::shared_ptr<MtaExecutor> {
+      if (++attempts == 1) throw std::system_error(static_cast<int>(E_OUTOFMEMORY), std::system_category(), "Initialize MTA executor COM apartment");
+      return slow;
+    });
+
+    try {
+      (void)transport->callMethodReadOnce("overlay", "GetOverlayFiles", {}, {});
+      QFAIL("expected pre-dispatch executor creation failure");
+    } catch (const windows::wmi::WmiInfrastructureError& error) {
+      QCOMPARE(error.readCompletion(), windows::wmi::ReadCompletion::NotDispatched);
+      QCOMPARE(error.diagnostic().code, static_cast<int32_t>(E_OUTOFMEMORY));
+    } catch (...) {
+      QFAIL("pre-dispatch executor creation failure must preserve NotDispatched WmiException");
+    }
+    QCOMPARE(attempts, 1);
+
+    // Once the executor becomes available, the next single-dispatch call succeeds normally.
+    (void)transport->callMethodReadOnce("overlay", "GetOverlayFiles", {}, {});
+    QCOMPARE(attempts, 2);
+  }
+
+  void singleDispatchExecutorIsolatesSlowReadsFromSharedPool() {
+    auto fast = std::make_shared<MtaExecutor>(1);
+    auto slow = std::make_shared<MtaExecutor>(1);
+    std::atomic_int slowResolves{0};
+    auto state = std::make_shared<test::native::RecordingWmiState>();
+    test::native::RecordingWmiOperations session(state);
+    state->queryResults.push_back({{{"Marker", WmiValue::fromString("ok")}}});
+    state->readResults.push_back({});
+    Gate gate;
+    const auto release = qScopeGuard([&] { gate.release(); });
+    DWORD slowThread = 0;
+    state->readOnceObserver = [&](std::stop_token) {
+      slowThread = GetCurrentThreadId();
+      gate.enter();
+    };
+    const auto transport = mtaWmiOperations(session.threadAccessor(), fast, [&] {
+      ++slowResolves;
+      return slow;
+    });
+    QCOMPARE(slowResolves.load(), 0);
+
+    auto pendingSlow = std::async(std::launch::async, [&] { return transport->callMethodReadOnce("overlay", "GetOverlayFiles", {}, {}); });
+    QVERIFY(gate.waitFor(1));
+    QCOMPARE(slowResolves.load(), 1);
+
+    DWORD fastThread = 0;
+    auto fastQuery = std::async(std::launch::async, [&] {
+      const auto rows = transport->query("SELECT Marker FROM FastPath");
+      fastThread = fast->invoke([] { return GetCurrentThreadId(); });
+      return rows;
+    });
+    QCOMPARE(fastQuery.wait_for(waitLimit), std::future_status::ready);
+    const auto rows = fastQuery.get();
+    QCOMPARE(rows.size(), std::size_t{1});
+    QCOMPARE(rows.front().at("Marker").toString(), std::string("ok"));
+    QVERIFY(slowThread != 0 && fastThread != 0 && slowThread != fastThread);
+
+    gate.release();
+    QCOMPARE(pendingSlow.wait_for(waitLimit), std::future_status::ready);
+    (void)pendingSlow.get();
   }
 };
 }  // namespace

@@ -111,11 +111,28 @@ class RuntimeModePresentationTests final : public QObject {
     QCOMPARE(mixed.status, QStringLiteral("Ready"));
     QVERIFY(!mixed.description.contains(QStringLiteral("No automatic commit is needed.")));
   }
+  void configuredFileExclusionsShowWhetherProtectionIsActive() {
+    auto state = snapshot();
+    const auto& volume = state.current.volumes.front();
+    state.current.fileExclusions[volume.volumeName] = {"\\Data"};
+    state.next.fileExclusions = state.current.fileExclusions;
+    presentation::VolumeConfigurationViewModel model(std::make_shared<app::VolumeConfigurationEditor>(disk(), false));
+    for (const bool filter : {true, false})
+      for (const bool protect : {true, false}) {
+        state.current.filter.enabled = filter;
+        state.current.volumes.front().isProtected = protect;
+        model.editor()->applySnapshot(state);
+        QCOMPARE(model.files()->rowCount(), 1);
+        const auto row = model.files()->index(0);
+        QCOMPARE(row.data(presentation::StatusTextRole).toString(), filter && protect ? QStringLiteral("Configured") : QStringLiteral("Inactive this session"));
+      }
+  }
   void dispositionControlsRuntimeCommitAndExclusionAvailability() {
     auto state = snapshot();
     state.runtime.romDisposition = 3;
-    presentation::VolumeConfigurationViewModel model(disk(), true);
-    model.applySnapshot(state, false, std::uint32_t{4});
+    state.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(core::OverlayFlags::ReadOnlyMedia);
+    presentation::VolumeConfigurationViewModel model(std::make_shared<app::VolumeConfigurationEditor>(disk(), true));
+    model.editor()->applySnapshot(state);
     QVERIFY(!model.currentReadOnlyMediaActive());
     QVERIFY(model.commitAvailability().files);
     QVERIFY(model.commitAvailability().registry);
@@ -124,7 +141,7 @@ class RuntimeModePresentationTests final : public QObject {
     QVERIFY(model.files()->currentSessionExclusionsEffective());
     state.runtime.romDisposition = 4;
     state.runtime.fullCommit = true;
-    model.applySnapshot(state, false, std::uint32_t{4});
+    model.editor()->applySnapshot(state);
     QVERIFY(model.currentReadOnlyMediaActive());
     QVERIFY(!model.commitAvailability().files);
     QVERIFY(!model.commitAvailability().registry);
@@ -132,13 +149,14 @@ class RuntimeModePresentationTests final : public QObject {
   }
   void currentRomPreservesDiagnosticsAndBlocksVolatileExclusionDrafts() {
     auto state = snapshot();
+    state.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(core::OverlayFlags::ReadOnlyMedia);
     const auto volumeName = state.current.volumes.front().volumeName;
     state.current.fileExclusions[volumeName] = {"\\Data"};
     state.next.fileExclusions[volumeName] = {"\\Data"};
     state.current.registryExclusions = {"HKLM\\SOFTWARE\\Example"};
     state.next.registryExclusions = state.current.registryExclusions;
-    presentation::VolumeConfigurationViewModel model(disk(), true);
-    model.applySnapshot(state, false, std::uint32_t{4});
+    presentation::VolumeConfigurationViewModel model(std::make_shared<app::VolumeConfigurationEditor>(disk(), true));
+    model.editor()->applySnapshot(state);
 
     QVERIFY(model.currentReadOnlyMediaActive());
     const auto rom = model.commitAvailability();
@@ -157,14 +175,15 @@ class RuntimeModePresentationTests final : public QObject {
 
     // A Next draft would still be an ordinary SYSTEM-hive write in this
     // protected ROM startup, so reject it rather than promising persistence.
-    model.files()->importAdd(QStringLiteral("C:\\Future"));
+    model.files()->editor()->importAdd(QStringLiteral("C:\\Future"));
     QVERIFY(model.files()->pendingAdded().isEmpty());
     QVERIFY(!model.commitAvailability().files);
     QVERIFY(model.currentReadOnlyMediaActive());
 
     // A refreshed normal Current session restores capabilities. A ROM option
     // intended for a later boot must not be used in place of this Current fact.
-    model.applySnapshot(state, false, std::uint32_t{0});
+    state.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(0);
+    model.editor()->applySnapshot(state);
     QVERIFY(!model.currentReadOnlyMediaActive());
     QVERIFY(model.files()->currentSessionExclusionsEffective());
     QVERIFY(model.commitAvailability().files);
@@ -176,22 +195,24 @@ class RuntimeModePresentationTests final : public QObject {
 
   void runtimeRestrictionsUseTheProtectedTarget() {
     auto state = snapshot();
-    presentation::VolumeConfigurationViewModel model(disk(), true);
+    presentation::VolumeConfigurationViewModel model(std::make_shared<app::VolumeConfigurationEditor>(disk(), true));
+    state.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(core::OverlayFlags::ReadOnlyMedia);
     state.current.volumes.front().isProtected = false;
     state.runtime.systemVolumeProtected = false;
-    model.applySnapshot(state, false, std::uint32_t{4});
+    model.editor()->applySnapshot(state);
     QVERIFY(!model.currentReadOnlyMediaActive());
-    QVERIFY(model.files()->currentSessionExclusionsEffective());
+    QVERIFY(!model.files()->currentSessionExclusionsEffective());
 
     state.current.volumes.front().isProtected = true;
     state.runtime.systemVolumeProtected = true;
     state.current.filter.enabled = false;
-    model.applySnapshot(state, false, std::uint32_t{4});
+    model.editor()->applySnapshot(state);
     QVERIFY(!model.currentReadOnlyMediaActive());
-    QVERIFY(model.files()->currentSessionExclusionsEffective());
+    QVERIFY(!model.files()->currentSessionExclusionsEffective());
 
     state.current.filter.enabled = true;
-    model.applySnapshot(state, true, std::uint32_t{4});
+    state.runtime.hormEnabled = true;
+    model.editor()->applySnapshot(state);
     QVERIFY(model.currentHormActive());
     QVERIFY(!model.commitAvailability().files);
     QVERIFY(!model.commitAvailability().registry);
@@ -262,21 +283,23 @@ class RuntimeModePresentationTests final : public QObject {
     QCOMPARE(automatic, 0);
     QCOMPARE(modifications, 1);
     QCOMPARE(enhanced, 1);
-    expected = {};
-    model.setAvailability(expected);
+    const presentation::FileStagingViewModel::Availability editable{};
+    expected = editable;
+    model.setAvailability(editable);
     QCOMPARE(observations, 4);
     QCOMPARE(rows, 0);
     QCOMPARE(automatic, 0);
     QCOMPARE(modifications, 2);
     QCOMPARE(enhanced, 2);
-    expected.automaticCommit = {};
-    model.setAvailability(expected);
+    const presentation::FileStagingViewModel::Availability ready{.automaticCommit = {}};
+    expected = ready;
+    model.setAvailability(ready);
     QCOMPARE(observations, 6);
     QCOMPARE(rows, 1);
     QCOMPARE(automatic, 1);
     QCOMPARE(modifications, 2);
     QCOMPARE(enhanced, 2);
-    model.setAvailability(expected);
+    model.setAvailability(ready);
     QCOMPARE(observations, 6);
   }
   void translatedRestrictionTextCannotGrantWriteAvailability_data() {
@@ -290,8 +313,8 @@ class RuntimeModePresentationTests final : public QObject {
     QFETCH(int, restriction);
     auto editing = std::make_shared<StagingEditingProbe>();
     presentation::FileStagingViewModel staging(editing);
-    FakeEnhancedModeActions actions;
-    actions.current.serviceRegistryPresent = true;
+    auto actions = std::make_shared<FakeEnhancedModeActions>();
+    actions->current.service.emplace().registryPresent = true;
     presentation::EnhancedModeViewModel enhanced(actions);
     enhanced.refreshStatus();
     QTRY_VERIFY(enhanced.status().has_value());
@@ -315,7 +338,7 @@ class RuntimeModePresentationTests final : public QObject {
     QVERIFY(!enhanced.statusText().canRemove);
     enhanced.applyRequestedState();
     enhanced.removeService();
-    QCOMPARE(actions.enables + actions.starts + actions.disables, 0);
+    QCOMPARE(actions->enables + actions->starts + actions->disables, 0);
   }
 };
 }  // namespace

@@ -14,10 +14,12 @@ class QPushButton;
 class QTableView;
 class QTreeView;
 class QStackedWidget;
+class QVBoxLayout;
 
 namespace uwf::ui {
 
 class ContentHintBox;
+class DialogLayout;
 class VerticalScrollArea;
 class ContentState;
 class TextLabel;
@@ -51,6 +53,10 @@ class RegistryPickerDialog : public PanelDialog {
   bool requestRejection() override;
 
   void buildUi();
+  void buildAddressBar(QVBoxLayout* root);
+  void buildBrowserSplitter(QVBoxLayout* root);
+  void buildSelectionSummary(QVBoxLayout* root, DialogLayout* frame);
+  void expandMachineRoot();
   void populateRootHives();
   void onTreeSelectionChanged();
   void onValueSelectionChanged();
@@ -58,21 +64,29 @@ class RegistryPickerDialog : public PanelDialog {
   void onRefresh();
   void refreshValueTable(const QString& keyPath);
   void renderAccessState();
-  void navigateTo(const QString& keyPath);
+  void navigateTo(const QString& keyPath,
+                  presentation::RegistryPickerViewModel::NavigationMode mode = presentation::RegistryPickerViewModel::NavigationMode::FallbackToAncestor);
   void refreshSelectionLabels();
+  void syncAddressBar();
   void updateOkButton();
+  void clearNavigationNotice();
+  void tryRestoreRefreshedValue();
 
   [[nodiscard]] QString currentKeyPath() const;
   [[nodiscard]] std::optional<QString> currentValueName() const;
 
   [[nodiscard]] bool supportsValueSelection() const { return m_viewModel->supportsValueSelection(); }
 
- protected:
-  // Blank-area clicks clear the value selection and restore whole-key semantics.
-  bool eventFilter(QObject* obj, QEvent* ev) override;
-
  private:
+  struct RefreshRestore {
+    QString key;
+    std::optional<QString> valueName;
+  };
   std::shared_ptr<presentation::RegistryPickerViewModel> m_viewModel;
+  std::optional<RefreshRestore> m_pendingRefreshRestore;
+  QString m_exactAddressLookup;
+  QString m_navigationNotice;
+  bool m_applyingNavigation = false;
 
   QLineEdit* m_addressBar = nullptr;
   QTreeView* m_tree = nullptr;

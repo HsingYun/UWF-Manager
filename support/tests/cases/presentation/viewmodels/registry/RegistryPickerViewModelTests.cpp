@@ -28,6 +28,7 @@
 #include "cases/presentation/viewmodels/registry/RegistryPickerTestActions.h"
 #include "presentation/viewmodels/configuration/ConfigurationViewModel.h"
 #include "presentation/viewmodels/registry/RegistryPickerViewModel.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/WorkerGate.h"
 
@@ -95,12 +96,15 @@ class RegistryPickerViewModelTests final : public QObject {
   void observationsOwnInputsAndCancelDelivery_data();
   void observationsOwnInputsAndCancelDelivery();
   void latestNavigationWinsWhileAParentIsLoading();
+  void exactNavigationBlocksStaleAcceptanceWhileLoading();
   void reentrantValueRequestsKeepTheNewestKey();
   void unselectedBranchFailureDoesNotReplaceCurrentDetails();
   void reentrantResetCoordinatesAllPublications_data();
   void reentrantResetCoordinatesAllPublications();
   void accessFailuresTranslateFallbacksAndPreserveProviderDetails_data();
   void accessFailuresTranslateFallbacksAndPreserveProviderDetails();
+  void loadingChildrenDoesNotProbeHasSubkeysPerChild();
+  void hugeStringAndMultiSzValuesPreviewBoundedWithoutSplittingSurrogates();
 };
 
 void RegistryPickerViewModelTests::registryTextBoundariesPreserveOrRejectTheEntireIdentity_data() {
@@ -228,6 +232,20 @@ void RegistryPickerViewModelTests::accessFailuresTranslateFallbacksAndPreservePr
   QCOMPARE(model.accessError()->operation,
            browser->blocked == GatedRegistryBrowser::Stage::Values ? Model::AccessError::Operation::Values : Model::AccessError::Operation::Keys);
   QCOMPARE(model.accessError()->key, browser->blocked == GatedRegistryBrowser::Stage::Roots ? QString{} : rootPath);
+  if (browser->blocked == GatedRegistryBrowser::Stage::Roots) {
+    // Clearing value details via loadValues("") must not erase root enumeration failures.
+    model.loadValues(QString{});
+    QVERIFY(model.accessError());
+    QCOMPARE(model.accessError()->operation, Model::AccessError::Operation::Keys);
+    QVERIFY(model.accessError()->key.isEmpty());
+    QSignalSpy finished(&model, &Model::navigationFinished);
+    model.navigateTo(QStringLiteral("HKLM\\SOFTWARE"), Model::NavigationMode::Exact);
+    QTRY_COMPARE(finished.count(), 1);
+    const auto outcome = finished.constLast().constFirst().value<Model::NavigationResult>();
+    QCOMPARE(outcome.status, Model::NavigationResult::Status::AccessFailed);
+    QVERIFY(outcome.failedKey.isEmpty());
+    QCOMPARE(outcome.errorMessage, unexpected ? QStringLiteral("Localized unknown registry failure") : QStringLiteral("blocked branch failed"));
+  }
 }
 
 void RegistryPickerViewModelTests::registryNavigationResolvesAccessibleAncestors_data() {
@@ -254,6 +272,26 @@ void RegistryPickerViewModelTests::registryNavigationResolvesAccessibleAncestors
   presentation::RegistryPickerViewModel model(presentation::RegistryPickerViewModel::Mode::CommitValue, browserOwner);
   const auto selected = test::navigateRegistry(model, path);
   QCOMPARE(selected.data(presentation::PathRole).toString(), expected);
+  // Exact navigation resolves only complete paths and rejects ancestor fallbacks.
+  QSignalSpy exactFinished(&model, &presentation::RegistryPickerViewModel::navigationFinished);
+  model.navigateTo(path, presentation::RegistryPickerViewModel::NavigationMode::Exact);
+  QVERIFY(QTest::qWaitFor([&] { return !exactFinished.isEmpty(); }));
+  const auto exactOutcome = exactFinished.constLast().constFirst().value<presentation::RegistryPickerViewModel::NavigationResult>();
+  const auto& exact = exactOutcome.index;
+  const bool shouldMatch = !denied && (QString::fromLatin1(QTest::currentDataTag()) == QLatin1String("alias") ||
+                                       QString::fromLatin1(QTest::currentDataTag()) == QLatin1String("case"));
+  QCOMPARE(exact.isValid(), shouldMatch);
+  if (shouldMatch) {
+    QCOMPARE(exactOutcome.status, presentation::RegistryPickerViewModel::NavigationResult::Status::Resolved);
+    QCOMPARE(exact.data(presentation::PathRole).toString(), expected);
+  } else if (denied) {
+    QCOMPARE(exactOutcome.status, presentation::RegistryPickerViewModel::NavigationResult::Status::AccessFailed);
+    QCOMPARE(exactOutcome.failedKey, expected);
+    QVERIFY(!exactOutcome.errorMessage.isEmpty());
+  } else {
+    QCOMPARE(exactOutcome.status, presentation::RegistryPickerViewModel::NavigationResult::Status::NotFound);
+    QVERIFY(exactOutcome.failedKey.isEmpty());
+  }
 }
 
 void RegistryPickerViewModelTests::registrySelectionPreservesTheEnumeratedObject_data() {
@@ -512,14 +550,15 @@ void RegistryPickerViewModelTests::selectedRegistryNamesSurviveTheCompleteConfig
   const QString root = QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\");
   constexpr auto volumeId = "11111111-2222-3333-4444-555555555555";
   uwf::simulation::FakeUwfBackend::State initial;
-  initial.runtime.systemVolumeId = volumeId;
+  initial.runtime.host.systemVolumeId = volumeId;
   initial.current.volumes.emplace(
       volumeId, uwf::simulation::FakeUwfBackend::VolumeConfiguration{.volume = {volumeId, "C:", true, false, false}, .fileExclusions = {}, .swapfileSize = 0});
   initial.next = initial.current;
   initial.next.filterEnabled = true;
-  const auto system = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   const QStringList names{QStringLiteral("Vendor"), QStringLiteral("Vendor "), QStringLiteral("Vendor.")};
-  for (const auto& entry : names) system->seedRegistryValue((root + entry).toStdString(), "Setting", "base");
+  for (const auto& entry : names) backend->seedRegistryValue((root + entry).toStdString(), "Setting", "base");
   const auto baseline = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
   presentation::ConfigurationViewModel configuration(0);
   const auto volume = configuration.addVolume({.driveLetter = "C:",
@@ -542,19 +581,19 @@ void RegistryPickerViewModelTests::selectedRegistryNamesSurviveTheCompleteConfig
   const auto addition = volume->registry()->addSelectedPath(selected);
   QCOMPARE(addition.outcome, app::ExclusionImportOutcome::Applied);
   QCOMPARE(addition.path, selected);
-  const auto plan = app::planConfiguration(configuration.pendingChanges(), baseline);
+  const auto plan = app::planConfiguration(configuration.editSession().pendingChanges(), baseline);
   QCOMPARE(plan.changes.addRegistryExclusions, std::vector<std::string>{selected.toStdString()});
   const auto result = app::ConfigurationExecutor(app::uwfConfigurationRepository(system)).apply(plan);
   QCOMPARE(result.failedOperations(), 0);
-  QCOMPARE(system->snapshot().next.registryExclusions, std::vector<std::string>{selected.toStdString()});
-  system->simulateRestart();
+  QCOMPARE(backend->snapshot().next.registryExclusions, std::vector<std::string>{selected.toStdString()});
+  backend->simulateRestart();
   for (const auto& entry : names) {
-    system->writeRegistryValue((root + entry).toStdString(), "Setting", "changed");
-    QCOMPARE(system->readRegistryValue((root + entry).toStdString(), "Setting"), std::optional<std::string>{entry == name ? "changed" : "base"});
+    backend->writeRegistryValue((root + entry).toStdString(), "Setting", "changed");
+    QCOMPARE(backend->readRegistryValue((root + entry).toStdString(), "Setting"), std::optional<std::string>{entry == name ? "changed" : "base"});
   }
-  system->simulateRestart();
+  backend->simulateRestart();
   for (const auto& entry : names)
-    QCOMPARE(system->visibleRegistryValue((root + entry).toStdString(), "Setting"), std::optional<std::string>{entry == name ? "changed" : "base"});
+    QCOMPARE(backend->visibleRegistryValue((root + entry).toStdString(), "Setting"), std::optional<std::string>{entry == name ? "changed" : "base"});
 }
 
 void RegistryPickerViewModelTests::registryAccessErrorsTrackTheRequestedKeyAndRecover() {
@@ -693,8 +732,54 @@ void RegistryPickerViewModelTests::latestNavigationWinsWhileAParentIsLoading() {
   model.navigateTo(QStringLiteral("HKLM\\Fast"));
   browser->gate->release();
   QTRY_COMPARE(finished.count(), 1);
-  QCOMPARE(finished.constFirst().constFirst().value<QModelIndex>().data(presentation::PathRole).toString(), QStringLiteral("HKEY_LOCAL_MACHINE\\Fast"));
+  QCOMPARE(finished.constFirst().constFirst().value<Model::NavigationResult>().index.data(presentation::PathRole).toString(),
+           QStringLiteral("HKEY_LOCAL_MACHINE\\Fast"));
   QVERIFY(!browser->wrongThread);
+}
+void RegistryPickerViewModelTests::exactNavigationBlocksStaleAcceptanceWhileLoading() {
+  using Model = presentation::RegistryPickerViewModel;
+  const auto browser = std::make_shared<GatedRegistryBrowser>();
+  browser->blocked = GatedRegistryBrowser::Stage::Children;
+  browser->blockedKey = "HKEY_LOCAL_MACHINE\\Slow";
+  Model model(Model::Mode::Exclusion, browser);
+  const auto release = qScopeGuard([gate = browser->gate] { gate->release(); });
+  QVERIFY(test::awaitRegistryRoots(model));
+  QVERIFY(test::loadRegistryChildren(model, model.index(0, 0)));
+  const QString existing = QStringLiteral("HKEY_LOCAL_MACHINE\\Fast");
+  QVERIFY(model.canAccept(existing));
+
+  QSignalSpy navState(&model, &Model::navigationStateChanged);
+  QSignalSpy navFinished(&model, &Model::navigationFinished);
+  model.navigateTo(QStringLiteral("HKLM\\Slow\\Missing"), Model::NavigationMode::Exact);
+  QTRY_VERIFY(browser->gate->started.load() > 0);
+  QVERIFY(model.navigating());
+  QVERIFY(model.exactNavigationPending());
+  QVERIFY(!navState.isEmpty());
+  QVERIFY(!model.canAccept(existing));
+  model.accept(existing, {});
+  QVERIFY(!model.selection().has_value());
+
+  browser->gate->release();
+  QTRY_COMPARE(navFinished.count(), 1);
+  QVERIFY(!navFinished.constFirst().constFirst().value<Model::NavigationResult>().index.isValid());
+  QVERIFY(!model.navigating());
+  QVERIFY(!model.exactNavigationPending());
+  QVERIFY(model.canAccept(existing));
+
+  // Manual cancellation while an exact navigation is pending immediately restores acceptance.
+  browser->gate = std::make_shared<test::WorkerGate>();
+  const auto releaseSecond = qScopeGuard([gate = browser->gate] { gate->release(); });
+  model.resetTree();
+  QVERIFY(test::awaitRegistryRoots(model));
+  QVERIFY(test::loadRegistryChildren(model, model.index(0, 0)));
+  model.navigateTo(QStringLiteral("HKLM\\Slow\\Missing"), Model::NavigationMode::Exact);
+  QTRY_VERIFY(browser->gate->started.load() > 0);
+  QVERIFY(!model.canAccept(existing));
+  model.cancelNavigation();
+  QVERIFY(!model.exactNavigationPending());
+  QVERIFY(model.canAccept(existing));
+  browser->gate->release();
+  QTRY_COMPARE(browser->gate->finished.load(), 1);
 }
 void RegistryPickerViewModelTests::reentrantValueRequestsKeepTheNewestKey() {
   using Model = presentation::RegistryPickerViewModel;
@@ -814,6 +899,88 @@ void RegistryPickerViewModelTests::reentrantResetCoordinatesAllPublications() {
   QCOMPARE(maxValueDepth, 1);
   if (publication == 3) QCOMPARE(browser->lastValueKey, std::string("HKEY_LOCAL_MACHINE\\Existing"));
   if (publication == 4) QCOMPARE(browser->lastValueKey, std::string("HKEY_LOCAL_MACHINE\\Old"));
+}
+
+void RegistryPickerViewModelTests::loadingChildrenDoesNotProbeHasSubkeysPerChild() {
+  class CountingBrowser final : public app::RegistryBrowser {
+   public:
+    mutable std::atomic_int hasSubkeysCalls{0};
+    std::vector<std::string> rootHiveLongNames(std::stop_token = {}) const override { return {"HKEY_LOCAL_MACHINE"}; }
+    std::vector<std::string> subkeyNames(const std::string_view key, std::stop_token = {}) const override {
+      if (key == "HKEY_LOCAL_MACHINE") return {"SOFTWARE"};
+      if (key == "HKEY_LOCAL_MACHINE\\SOFTWARE") return {"A", "B", "C", "D", "E"};
+      return {};
+    }
+    bool hasSubkeys(std::string_view, std::stop_token = {}) const override {
+      ++hasSubkeysCalls;
+      return true;
+    }
+    std::vector<app::RegistryValueInfo> values(std::string_view, std::stop_token = {}) const override { return {}; }
+  };
+  const auto browser = std::make_shared<CountingBrowser>();
+  presentation::RegistryPickerViewModel model(presentation::RegistryPickerViewModel::Mode::Exclusion, browser);
+  QVERIFY(test::awaitRegistryRoots(model));
+  const auto root = model.index(0, 0);
+  QVERIFY(test::loadRegistryChildren(model, root));
+  const auto software = model.index(0, 0, root);
+  QVERIFY(test::loadRegistryChildren(model, software));
+  QCOMPARE(model.rowCount(software), 5);
+  QCOMPARE(browser->hasSubkeysCalls.load(), 0);
+  const auto leaf = model.index(0, 0, software);
+  QVERIFY(model.hasChildren(leaf));
+  QVERIFY(model.canFetchMore(leaf));
+  QVERIFY(test::loadRegistryChildren(model, leaf));
+  QCOMPARE(model.rowCount(leaf), 0);
+  QVERIFY(!model.hasChildren(leaf));
+  QCOMPARE(browser->hasSubkeysCalls.load(), 0);
+}
+
+void RegistryPickerViewModelTests::hugeStringAndMultiSzValuesPreviewBoundedWithoutSplittingSurrogates() {
+  const auto encodeUtf16Le = [](const std::u16string_view text, const bool trailingNull = true) {
+    std::vector<uint8_t> bytes;
+    bytes.reserve((text.size() + (trailingNull ? 1 : 0)) * 2);
+    for (const char16_t unit : text) {
+      bytes.push_back(static_cast<uint8_t>(unit & 0xffu));
+      bytes.push_back(static_cast<uint8_t>((unit >> 8u) & 0xffu));
+    }
+    if (trailingNull) {
+      bytes.push_back(0);
+      bytes.push_back(0);
+    }
+    return bytes;
+  };
+  // Place a supplementary code point (surrogate pair) straddling code-unit 199/200.
+  std::u16string straddling(199, u'A');
+  straddling += u"\U0001F642";
+  straddling.append(2048, u'B');
+
+  std::vector<uint8_t> hugeMultiSz;
+  for (int i = 0; i < 400; ++i) {
+    const auto chunk = encodeUtf16Le(u"segment-entry-value", true);
+    hugeMultiSz.insert(hugeMultiSz.end(), chunk.begin(), chunk.end());
+  }
+  hugeMultiSz.push_back(0);
+  hugeMultiSz.push_back(0);
+
+  const auto browser = std::make_shared<ControlledRegistryBrowser>();
+  browser->valueEntries = {
+      {"StraddlingSz", 1u, encodeUtf16Le(straddling, true)},
+      {"HugeMultiSz", 7u, std::move(hugeMultiSz)},
+  };
+  presentation::RegistryPickerViewModel model(presentation::RegistryPickerViewModel::Mode::CommitValue, browser);
+  test::loadRegistryValues(model, QStringLiteral("HKEY_LOCAL_MACHINE\\SOFTWARE\\Vendor"));
+  auto& values = model.valueModel();
+  QCOMPARE(values.rowCount(), 3);
+  const auto szPreview = values.index(1, 2).data().toString();
+  QCOMPARE(szPreview.size(), 200);
+  QVERIFY(szPreview.startsWith(QString(199, u'A')));
+  QVERIFY(szPreview.endsWith(QChar(0x2026)));
+  QVERIFY(!szPreview.at(198).isHighSurrogate());
+
+  const auto multiPreview = values.index(2, 2).data().toString();
+  QVERIFY(multiPreview.size() <= 201);
+  QVERIFY(multiPreview.endsWith(QChar(0x2026)));
+  QVERIFY(multiPreview.startsWith(QStringLiteral("segment-entry-value · segment-entry-value")));
 }
 
 }  // namespace

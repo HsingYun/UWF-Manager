@@ -5,10 +5,10 @@
 #include <memory>
 
 #include "application/configuration/contracts/ConfigurationRepository.h"
-#include "application/staging/editing/FileStagingDraft.h"
+#include "application/staging/contracts/FileStagingPersistence.h"
 #include "domain/uwf/contracts/Backend.h"
 
 namespace uwf::app {
 [[nodiscard]] std::shared_ptr<ConfigurationRepository> uwfConfigurationRepository(std::shared_ptr<compat::Uwf> system,
-                                                                                  std::shared_ptr<FileStagingDraft> staging = {});
+                                                                                  std::shared_ptr<FileStagingPersistence> staging = {});
 }

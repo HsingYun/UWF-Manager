@@ -5,12 +5,12 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QPushButton>
 #include <array>
 
 #include "presentation/controls/text/TextLabel.h"
-#include "presentation/design/painting/IconPainting.h"
-#include "presentation/design/theme/DesignSystem.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/models/PageProxyModel.h"
 
 namespace uwf::ui {
@@ -20,7 +20,7 @@ PaginationBar::PaginationBar(presentation::PageProxyModel& pages, QWidget* paren
   auto* row = new QHBoxLayout(this);
   row->setContentsMargins(0, 0, 0, 0);
   row->setSpacing(6);
-  m_summary->setProperty("designTone", "muted");
+  setTextTone(m_summary, TextTone::Muted);
   m_summary->setObjectName(QStringLiteral("paginationSummary"));
   m_summary->setElideMode(Qt::ElideRight);
   m_summary->setVerticalReference(TextVerticalReference::FontMetrics);
@@ -35,10 +35,10 @@ PaginationBar::PaginationBar(presentation::PageProxyModel& pages, QWidget* paren
   position->setVerticalReference(TextVerticalReference::FontMetrics);
   position->setMinimumWidth(68);
   position->setContentsMargins(10, 0, 10, 0);
-  position->setProperty("designTone", "muted");
+  setTextTone(position, TextTone::Muted);
   for (std::size_t index = 0; index < m_buttons.size(); ++index) {
     auto* button = m_buttons[index];
-    button->setProperty("designRole", "quiet");
+    setButtonRole(button, ButtonRole::Quiet);
     button->setFixedSize(28, 28);
     row->addWidget(button);
     if (index == 1) row->addWidget(position);
@@ -60,28 +60,33 @@ PaginationBar::PaginationBar(presentation::PageProxyModel& pages, QWidget* paren
   update();
   retranslate();
   refreshIcons();
-  connect(&DesignSystem::instance(), &DesignSystem::changed, this, &PaginationBar::refreshIcons);
 }
 void PaginationBar::changeEvent(QEvent* event) {
   QWidget::changeEvent(event);
   if (event->type() == QEvent::LanguageChange && m_buttons.front()) retranslate();
+  if (event->type() == QEvent::LayoutDirectionChange && m_buttons.front()) refreshIcons();
 }
 void PaginationBar::retranslate() {
   const std::array names{QCoreApplication::translate("uwf", "First page"), QCoreApplication::translate("uwf", "Previous page"),
                          QCoreApplication::translate("uwf", "Next page"), QCoreApplication::translate("uwf", "Last page")};
   for (std::size_t index = 0; index < m_buttons.size(); ++index) {
-    m_buttons[index]->setProperty("accessibleName", names[index]);
+    setAccessibleLabel(m_buttons[index], names[index]);
     m_buttons[index]->setToolTip(names[index]);
   }
 }
 void PaginationBar::refreshIcons() {
-  const QStringList resources{QStringLiteral(":/icons/page_first.svg"), QStringLiteral(":/icons/page_previous.svg"), QStringLiteral(":/icons/page_next.svg"),
-                              QStringLiteral(":/icons/page_last.svg")};
-  for (std::size_t index = 0; index < m_buttons.size(); ++index)
-    m_buttons[index]->setIcon(coloredSvgIcon(resources[static_cast<qsizetype>(index)], DesignSystem::instance().color(design::Color::Text)));
+  const bool rtl = layoutDirection() == Qt::RightToLeft;
+  const std::array resources{
+      rtl ? QStringLiteral(":/icons/page_last.svg") : QStringLiteral(":/icons/page_first.svg"),
+      rtl ? QStringLiteral(":/icons/page_next.svg") : QStringLiteral(":/icons/page_previous.svg"),
+      rtl ? QStringLiteral(":/icons/page_previous.svg") : QStringLiteral(":/icons/page_next.svg"),
+      rtl ? QStringLiteral(":/icons/page_first.svg") : QStringLiteral(":/icons/page_last.svg"),
+  };
+  for (std::size_t index = 0; index < m_buttons.size(); ++index) m_buttons[index]->setIcon(QIcon(resources[index]));
 }
 void PaginationBar::setSummary(const QString& text) {
   m_summary->setText(text.simplified());
   m_summary->setToolTip(text);
 }
 }  // namespace uwf::ui
+#include "moc_PaginationBar.cpp"

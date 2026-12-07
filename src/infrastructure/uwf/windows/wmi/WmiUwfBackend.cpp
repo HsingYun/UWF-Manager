@@ -2,6 +2,8 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "infrastructure/uwf/windows/wmi/WmiUwfBackend.h"
 
+#include <mi.h>
+
 #include <array>
 #include <exception>
 #include <map>
@@ -14,6 +16,7 @@
 #include <utility>
 
 #include "foundation/paths/DriveLetter.h"
+#include "foundation/text/StringUtil.h"
 #include "infrastructure/uwf/errors/WindowsUwfError.h"
 #include "infrastructure/windows/management/wmi/WmiError.h"
 #include "infrastructure/windows/management/wmi/WmiException.h"
@@ -23,7 +26,21 @@ namespace uwf::windows::backends {
 struct WmiCurrentIdentities {
   std::mutex mutex;
   std::map<std::string, std::string> volumes;  // Configured Current GUID to object path.
-  std::optional<std::string> registryPath;
+
+  void forget(const std::string& id, const std::string& path) {
+    const std::scoped_lock lock(mutex);
+    const auto entry = volumes.find(id);
+    if (entry != volumes.end() && entry->second == path) volumes.erase(entry);
+  }
+};
+
+struct WmiRefreshClasses {
+  struct ObservedClass {
+    std::optional<wmi::WmiClassStatus> status;
+    std::optional<std::vector<wmi::WmiRow>> rows;
+  };
+  std::map<std::string, ObservedClass> classes;
+  std::map<std::pair<compat::Session, std::string>, std::optional<wmi::WmiRow>> exactVolumes;
 };
 
 namespace {
@@ -52,6 +69,7 @@ struct PropertyBinding {
   bool sessionInstance = false;
   std::string_view unsupported{};
 
+  [[nodiscard]] EntryPoint entryPoint() const { return {className, std::string(unsupported)}; }
   [[nodiscard]] std::optional<Session> instanceSession(const Session session) const { return sessionInstance ? std::optional{session} : std::nullopt; }
   [[nodiscard]] std::string fieldName(const Session session) const { return std::string(session == Session::Next && !nextField.empty() ? nextField : field); }
 };
@@ -60,13 +78,13 @@ struct BooleanPropertyMapping {
   PropertyBinding binding;
   std::string_view enableMethod{};
   std::string_view disableMethod{};
-  std::string_view readOnlyReason{};
 };
 struct NumberPropertyMapping {
   NumberProperty property;
   PropertyBinding binding;
   std::string_view setter{};
   std::string_view parameter{};
+  bool setterReturnsHresult = false;
 };
 
 // Session fields and session-selected instances are distinct WMI storage forms.
@@ -76,9 +94,7 @@ constexpr std::array booleanProperties{
                            .binding = {.className = filterClass, .field = "CurrentEnabled", .nextField = "NextEnabled"},
                            .enableMethod = "Enable",
                            .disableMethod = "Disable"},
-    BooleanPropertyMapping{.property = BooleanProperty::ShutdownPending,
-                           .binding = {.className = filterClass, .field = "ShutdownPending"},
-                           .readOnlyReason = "ShutdownPending is read-only"},
+    BooleanPropertyMapping{.property = BooleanProperty::ShutdownPending, .binding = {.className = filterClass, .field = "ShutdownPending"}},
     BooleanPropertyMapping{.property = BooleanProperty::HormEnabled, .binding = {.className = filterClass, .field = "HORMEnabled"}},
     BooleanPropertyMapping{.property = BooleanProperty::ServicingEnabled,
                            .binding = {.className = servicingClass, .field = "ServicingEnabled", .sessionInstance = true},
@@ -103,11 +119,13 @@ constexpr std::array numberProperties{
     NumberPropertyMapping{.property = NumberProperty::WarningThreshold,
                           .binding = {.className = overlayClass, .field = "WarningOverlayThreshold"},
                           .setter = "SetWarningThreshold",
-                          .parameter = "size"},
+                          .parameter = "size",
+                          .setterReturnsHresult = true},
     NumberPropertyMapping{.property = NumberProperty::CriticalThreshold,
                           .binding = {.className = overlayClass, .field = "CriticalOverlayThreshold"},
                           .setter = "SetCriticalThreshold",
-                          .parameter = "size"},
+                          .parameter = "size",
+                          .setterReturnsHresult = true},
     NumberPropertyMapping{.property = NumberProperty::OverlayFlags, .binding = {.unsupported = "WMI has no OverlayFlags entry point"}},
     NumberPropertyMapping{.property = NumberProperty::ResetPersistentState, .binding = {.unsupported = "WMI has no ResetPersistentState entry point"}},
     NumberPropertyMapping{.property = NumberProperty::ResetPersistentStateSavedMode,
@@ -124,69 +142,41 @@ static_assert(completePropertyMappings<BooleanProperty>(booleanProperties));
 static_assert(completePropertyMappings<NumberProperty>(numberProperties));
 
 template <typename Property, typename Mapping, std::size_t Size>
-constexpr const Mapping* propertyMapping(const Property property, const std::array<Mapping, Size>& mappings) {
-  const auto index = static_cast<std::size_t>(property);
-  return index < Size ? &mappings[index] : nullptr;
-}
-template <typename Property, typename Mapping, std::size_t Size>
-const Mapping& requirePropertyMapping(const Property property, const std::array<Mapping, Size>& mappings) {
-  if (const auto* mapping = propertyMapping(property, mappings)) return *mapping;
-  throw std::invalid_argument("Unknown WMI property");
-}
-
-EntryPoint booleanEntry(const BooleanProperty property, const bool writing) {
-  const auto* mapping = propertyMapping(property, booleanProperties);
-  if (!mapping) return {{}, "Unknown boolean property"};
-  if (writing && !mapping->readOnlyReason.empty()) return {{}, std::string(mapping->readOnlyReason)};
-  return {mapping->binding.className, std::string(mapping->binding.unsupported)};
-}
-
-EntryPoint numberEntry(const NumberProperty property) {
-  const auto* mapping = propertyMapping(property, numberProperties);
-  return mapping ? EntryPoint{mapping->binding.className, std::string(mapping->binding.unsupported)} : EntryPoint{{}, "Unknown numeric property"};
+constexpr const Mapping& propertyMapping(const Property property, const std::array<Mapping, Size>& mappings) {
+  return mappings[static_cast<std::size_t>(property)];
 }
 
 EntryPoint entryPoint(const Request& request) {
   return std::visit(
       [](const auto& value) -> EntryPoint {
         using R = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<R, GetBoolean>)
-          return booleanEntry(value.property, false);
-        else if constexpr (std::is_same_v<R, SetBoolean>)
-          return booleanEntry(value.property, true);
-        else if constexpr (std::is_same_v<R, GetNumber>)
-          return numberEntry(value.property);
-        else if constexpr (std::is_same_v<R, SetNumber>)
-          return numberEntry(value.property);
+        if constexpr (std::is_same_v<R, GetBoolean> || std::is_same_v<R, SetBoolean>)
+          return propertyMapping(value.property, booleanProperties).binding.entryPoint();
+        else if constexpr (std::is_same_v<R, GetNumber> || std::is_same_v<R, SetNumber>)
+          return propertyMapping(value.property, numberProperties).binding.entryPoint();
         else if constexpr (std::is_same_v<R, GetOverlayUsage> || std::is_same_v<R, GetOverlayFiles>)
           return {overlayClass, {}};
         else if constexpr (std::is_same_v<R, GetVolumes>)
-          return {{}, "WMI volume enumeration cannot establish a complete configured-volume inventory"};
+          return {volumeClass, {}};
         else if constexpr (std::is_same_v<R, RemoveVolume>)
           return {{}, "WMI has no volume removal entry point"};
-        else if constexpr (std::is_same_v<R, GetSwapfileSize>)
-          return {{}, "WMI has no swapfile size entry point"};
+        else if constexpr (std::is_same_v<R, GetSwapfileSize> || std::is_same_v<R, CreateSwapfile>)
+          return {{}, "WMI does not expose the volume swapfile setting"};
         else if constexpr (std::is_same_v<R, EditFileExclusion>) {
           if (value.action == ExclusionAction::Clear) return {{}, "Exclusion clearing is composed by the shared configuration command"};
           return {volumeClass, {}};
         } else if constexpr (std::is_same_v<R, EditRegistryExclusion>) {
           if (value.action == ExclusionAction::Clear) return {{}, "Exclusion clearing is composed by the shared configuration command"};
           return {registryClass, {}};
-        } else if constexpr (std::is_same_v<R, CommitRegistry>) {
-          if (!value.valueName) return {{}, "WMI CommitRegistry requires a value name; whole-key commit is not exposed"};
-          return {registryClass, {}};
-        } else if constexpr (std::is_same_v<R, CommitRegistryDeletion>) {
-          if (value.valueName && value.valueName->empty()) return {{}, "WMI does not distinguish default-value deletion from whole-key deletion"};
-          return {registryClass, {}};
         } else if constexpr (std::is_same_v<R, FindFileExclusion> || std::is_same_v<R, FindRegistryExclusion>)
           return {{}, "Exclusion lookup is derived from this backend's scoped list"};
-        else if constexpr (std::is_same_v<R, GetRegistryExclusions>)
+        else if constexpr (std::is_same_v<R, GetRegistryExclusions> || std::is_same_v<R, CommitRegistry> || std::is_same_v<R, CommitRegistryDeletion>)
           return {registryClass, {}};
         else if constexpr (std::is_same_v<R, ResetSettings> || std::is_same_v<R, Power>)
           return {filterClass, {}};
         else if constexpr (std::is_same_v<R, UpdateWindows>)
           return {servicingClass, {}};
-        else if constexpr (std::is_same_v<R, CreateSwapfile> || std::is_same_v<R, SetOverlayOption>)
+        else if constexpr (std::is_same_v<R, SetOverlayOption> || isAllVolumeProtectionRequest<R>)
           return {{}, "This command requires configuration composition"};
         else
           return {volumeClass, {}};
@@ -194,10 +184,35 @@ EntryPoint entryPoint(const Request& request) {
       request);
 }
 
+struct ClassQueries {
+  WmiOperations& operations;
+  WmiRefreshClasses* refresh;
+  std::stop_token stop = {};
+
+  const std::vector<WmiRow>& rows(const std::string& name, std::vector<WmiRow>& scratch) const {
+    const auto fetch = [&] { return operations.queryInstances("SELECT * FROM " + name, stop); };
+    if (!refresh) {
+      scratch = fetch();
+      return scratch;
+    }
+    auto& observed = refresh->classes[name].rows;
+    if (!observed) observed = fetch();
+    return *observed;
+  }
+
+  wmi::WmiClassStatus status(const std::string& name) const {
+    if (!refresh) return operations.classStatus(name);
+    auto& observed = refresh->classes[name].status;
+    if (!observed) observed = operations.classStatus(name);
+    return *observed;
+  }
+};
+
 std::string pathOf(const WmiRow& row) { return wmi::row::requireString(row, "__PATH", wmi::row::EmptyString::Reject); }
 
-WmiRow readInstance(const WmiOperations& operations, const std::string_view className, const std::optional<Session> session = {}) {
-  const auto rows = operations.queryInstances("SELECT * FROM " + std::string(className));
+WmiRow readInstance(const ClassQueries& queries, const std::string_view className, const std::optional<Session> session = {}) {
+  std::vector<WmiRow> scratch;
+  const auto& rows = queries.rows(std::string(className), scratch);
   std::optional<WmiRow> selected;
   for (const auto& row : rows) {
     if (session && wmi::row::requireBool(row, "CurrentSession") != (*session == Session::Current)) continue;
@@ -209,15 +224,15 @@ WmiRow readInstance(const WmiOperations& operations, const std::string_view clas
   return std::move(*selected);
 }
 
-bool readBoolean(const WmiOperations& operations, const GetBoolean& request) {
-  const auto& binding = requirePropertyMapping(request.property, booleanProperties).binding;
-  const auto row = readInstance(operations, binding.className, binding.instanceSession(request.session));
+bool readBoolean(const ClassQueries& queries, const GetBoolean& request) {
+  const auto& binding = propertyMapping(request.property, booleanProperties).binding;
+  const auto row = readInstance(queries, binding.className, binding.instanceSession(request.session));
   return wmi::row::requireBool(row, binding.fieldName(request.session));
 }
 
-std::uint32_t readNumber(const WmiOperations& operations, const GetNumber& request) {
-  const auto& binding = requirePropertyMapping(request.property, numberProperties).binding;
-  return wmi::row::requireUInt(readInstance(operations, binding.className, binding.instanceSession(request.session)), binding.fieldName(request.session));
+std::uint32_t readNumber(const ClassQueries& queries, const GetNumber& request) {
+  const auto& binding = propertyMapping(request.property, numberProperties).binding;
+  return wmi::row::requireUInt(readInstance(queries, binding.className, binding.instanceSession(request.session)), binding.fieldName(request.session));
 }
 
 struct VolumeLocator {
@@ -225,59 +240,61 @@ struct VolumeLocator {
   std::string id;
 };
 
-std::string decodeDriveLetter(const WmiRow& row) {
-  const auto letter = row.find("DriveLetter");
-  if (letter == row.end()) throw wmi::WmiDecodeError("decode UWF_Volume", "DriveLetter is missing");
-  if (letter->second.isValid()) {
-    const auto raw = wmi::row::requireString(row, "DriveLetter");
-    if (!raw.empty() && (raw.size() != 2 || !((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) || raw[1] != ':'))
-      throw wmi::WmiDecodeError("decode UWF_Volume", "DriveLetter is not an exact drive prefix");
-    return drive::normalize(raw);
-  }
-  return {};
+// WMI volume enumeration may emit a null or empty VolumeName when an unrelated
+// row's GUID resolution fails; missing, wrong-type, or non-empty non-GUID values
+// are protocol errors.
+std::optional<std::string> optionalVolumeIdentity(const WmiRow& row, const char* context) {
+  const auto nameIt = row.find("VolumeName");
+  if (nameIt == row.end()) throw wmi::WmiDecodeError(context, "VolumeName is missing");
+  if (!nameIt->second.isValid()) return std::nullopt;
+  const auto rawName = wmi::row::requireString(row, "VolumeName", wmi::row::EmptyString::Allow);
+  if (rawName.empty()) return std::nullopt;
+  const auto identity = parseVolumeId(rawName);
+  if (!identity) throw wmi::WmiDecodeError(context, "VolumeName is not a volume GUID");
+  return identity;
 }
 
-std::optional<VolumeLocator> decodeVolumeLocator(WmiRow row, const Session session, const std::optional<std::string>& expectedId = {}) {
+VolumeLocator decodeVolumeLocator(WmiRow row) {
   (void)pathOf(row);
   const auto identity = parseVolumeId(wmi::row::requireString(row, "VolumeName", wmi::row::EmptyString::Reject));
-  if (wmi::row::requireBool(row, "CurrentSession") != (session == Session::Current) || !identity || (expectedId && *identity != *expectedId))
-    throw wmi::WmiProtocolError("resolve UWF volume", "the locator returned an invalid/different volume identity or session");
-  if (session == Session::Current) {
-    const auto protection = row.find("Protected");
-    if (protection == row.end()) throw wmi::WmiDecodeError("resolve UWF volume", "Current Protected presence is missing");
-    // MI presence distinguishes configured Current instances from synthetic rows.
-    if (!protection->second.isValid()) return {};
-  }
-  return VolumeLocator{std::move(row), *identity};
+  if (!identity) throw wmi::WmiDecodeError("resolve UWF volume", "VolumeName is not a volume GUID");
+  return {std::move(row), *identity};
 }
 
-std::vector<VolumeLocator> readVolumeLocators(const WmiOperations& operations, const Session session, WmiCurrentIdentities* current) {
-  const auto rows = operations.queryInstances("SELECT * FROM UWF_Volume");
-  std::vector<VolumeLocator> result;
-  for (const auto& row : rows) {
-    if (wmi::row::requireBool(row, "CurrentSession") != (session == Session::Current)) continue;
-    // Synthetic Current rows for unconfigured physical volumes omit Protected presence.
-    if (const auto protectedValue = row.find("Protected"); session == Session::Current && protectedValue != row.end() && !protectedValue->second.isValid())
-      continue;
-    if (auto locator = decodeVolumeLocator(row, session)) result.push_back(std::move(*locator));
-  }
-  if (session == Session::Current && current) {
-    std::map<std::string, std::string> observed;
-    std::set<std::string> ambiguous;
-    for (const auto& target : result) {
-      if (!observed.emplace(target.id, pathOf(target.row)).second) ambiguous.insert(target.id);
-    }
-    for (const auto& id : ambiguous) observed.erase(id);
-    const std::scoped_lock lock(current->mutex);
-    current->volumes = std::move(observed);
-  }
-  return result;
+bool isConfiguredVolume(const WmiRow& row, const Session session) {
+  if (session != Session::Current) return true;
+  const auto protection = row.find("Protected");
+  if (protection == row.end()) throw wmi::WmiDecodeError("resolve UWF volume", "Current Protected presence is missing");
+  // MI presence distinguishes configured Current instances from synthetic rows.
+  return protection->second.isValid();
 }
 
-std::optional<VolumeLocator> findVolume(const WmiOperations& operations, const std::string& id, const Session session,
-                                        WmiCurrentIdentities* current = nullptr) {
+std::optional<VolumeLocator> findVolume(const ClassQueries& queries, const std::string& id, const Session session, WmiCurrentIdentities* current = nullptr) {
   const auto normalized = normalizeVolumeId(id);
-  if (session == Session::Current && current) {
+  const auto resolvePath = [&](const std::string& path, WmiCurrentIdentities* cache) -> std::optional<VolumeLocator> {
+    // CurrentSession=TRUE GetInstance can succeed with zero instances for
+    // unconfigured, non-protectable, or offline volumes instead of returning NotFound.
+    std::optional<WmiRow> row;
+    if (session == Session::Current) {
+      row = queries.operations.findObject(path);
+      if (!row) {
+        if (cache) cache->forget(normalized, path);
+        return {};
+      }
+    } else {
+      row = queries.operations.getObject(path);
+    }
+    auto observed = decodeVolumeLocator(std::move(*row));
+    const bool matchesSession = wmi::row::requireBool(observed.row, "CurrentSession") == (session == Session::Current);
+    if (!matchesSession || observed.id != normalized) {
+      if (cache) cache->forget(normalized, path);
+      throw wmi::WmiProtocolError("resolve UWF volume", "the locator returned a different volume identity or session");
+    }
+    if (isConfiguredVolume(observed.row, session)) return observed;
+    if (cache) cache->forget(normalized, path);
+    return {};
+  };
+  if (session == Session::Current && current && !queries.refresh) {
     std::optional<std::string> cached;
     {
       const std::scoped_lock lock(current->mutex);
@@ -285,67 +302,129 @@ std::optional<VolumeLocator> findVolume(const WmiOperations& operations, const s
     }
     if (cached) {
       try {
-        auto observed = decodeVolumeLocator(operations.getObject(*cached), session, normalized);
-        if (observed) return observed;
-        const std::scoped_lock lock(current->mutex);
-        current->volumes.erase(normalized);
-        return {};
+        if (auto found = resolvePath(*cached, current)) return found;
       } catch (const wmi::WmiException& error) {
         if (!error.hasCode(wmi::WmiErrorCode::NotFound)) throw;
-        // A stale drive key does not prove GUID absence; resolve the identity again.
-        const std::scoped_lock lock(current->mutex);
-        current->volumes.erase(normalized);
+        // A missing cached object does not prove GUID absence; resolve the identity again.
+        current->forget(normalized, *cached);
       }
     }
   }
+  std::vector<WmiRow> scratch;
+  const auto& rows = queries.rows(std::string(volumeClass), scratch);
   std::optional<VolumeLocator> selected;
-  for (auto& candidate : readVolumeLocators(operations, session, current)) {
-    if (candidate.id != normalized) continue;
-    if (selected) throw wmi::WmiProtocolError("resolve UWF volume", "multiple WMI instances identify the requested volume");
-    selected = std::move(candidate);
+  std::map<std::string, std::string> observedCache;
+  std::set<std::string> ambiguousCache;
+  const bool updateCache = session == Session::Current && current && !queries.refresh;
+  for (const auto& row : rows) {
+    std::optional<std::string> identity;
+    try {
+      if (wmi::row::requireBool(row, "CurrentSession") != (session == Session::Current)) continue;
+      identity = optionalVolumeIdentity(row, "resolve UWF volume");
+    } catch (const wmi::WmiDecodeError&) {
+      // Isolate unrelated corrupted rows so another valid volume can still be resolved.
+      continue;
+    }
+    if (!identity) continue;
+    if (*identity == normalized) {
+      if (!isConfiguredVolume(row, session)) continue;
+      const auto objectPath = pathOf(row);
+      if (selected) throw wmi::WmiProtocolError("resolve UWF volume", "multiple WMI instances identify the requested volume");
+      selected = VolumeLocator{row, *identity};
+      if (updateCache && !observedCache.emplace(*identity, objectPath).second) ambiguousCache.insert(*identity);
+    } else if (updateCache) {
+      try {
+        if (!isConfiguredVolume(row, session)) continue;
+        const auto objectPath = pathOf(row);
+        if (!observedCache.emplace(*identity, objectPath).second) ambiguousCache.insert(*identity);
+      } catch (const wmi::WmiDecodeError&) {
+      }
+    }
+  }
+  if (updateCache) {
+    for (const auto& dup : ambiguousCache) observedCache.erase(dup);
+    const std::scoped_lock lock(current->mutex);
+    current->volumes = std::move(observedCache);
   }
   if (selected) return selected;
+
+  if (queries.refresh) {
+    if (const auto cached = queries.refresh->exactVolumes.find({session, normalized}); cached != queries.refresh->exactVolumes.end()) {
+      if (!cached->second) return {};
+      return VolumeLocator{*cached->second, normalized};
+    }
+  }
 
   // Enumeration may omit rows after a provider failure. Use GetInstance to
   // establish exact GUID absence; all MOF keys are required, and empty
   // DriveLetter selects the VolumeName route instead of a mount lookup.
-  const auto volumeName = "Volume{" + normalized + '}';
-  std::string quotedName;
-  for (const char ch : volumeName) {
-    if (ch == '\0') throw std::invalid_argument("The volume identity contains a null character");
-    if (ch == '\\' || ch == '"') quotedName += '\\';
-    quotedName += ch;
-  }
-  const auto path =
-      std::string(volumeClass) + ".CurrentSession=" + (session == Session::Current ? "TRUE" : "FALSE") + ",DriveLetter=\"\",VolumeName=\"" + quotedName + '"';
-  WmiRow row;
+  const auto path = std::string(volumeClass) + ".CurrentSession=" + (session == Session::Current ? "TRUE" : "FALSE") +
+                    ",DriveLetter=\"\",VolumeName=\"Volume{" + normalized + "}\"";
   try {
-    row = operations.getObject(path);
+    auto resolved = resolvePath(path, nullptr);
+    if (queries.refresh) queries.refresh->exactVolumes.emplace(std::pair{session, normalized}, resolved ? std::optional{resolved->row} : std::nullopt);
+    return resolved;
   } catch (const wmi::WmiException& error) {
-    if (error.hasCode(wmi::WmiErrorCode::NotFound)) return {};
+    if (error.hasCode(wmi::WmiErrorCode::NotFound)) {
+      if (queries.refresh) queries.refresh->exactVolumes.emplace(std::pair{session, normalized}, std::nullopt);
+      return {};
+    }
     throw;
   }
-  // Explicitly unset Protected presence on targeted Current GetInstance proves
-  // an unconfigured physical volume; a missing field is a protocol failure.
-  return decodeVolumeLocator(std::move(row), session, normalized);
 }
 
-VolumeLocator requireVolume(const WmiOperations& operations, const std::string& id, const Session session, WmiCurrentIdentities* current = nullptr) {
-  auto found = findVolume(operations, id, session, current);
+VolumeLocator requireVolume(const ClassQueries& queries, const std::string& id, const Session session, WmiCurrentIdentities* current = nullptr) {
+  auto found = findVolume(queries, id, session, current);
   if (!found)
     throw wmi::WmiInfrastructureError(static_cast<std::int32_t>(wmi::WmiErrorCode::NotFound), "resolve UWF volume",
                                       "volume is not registered in the requested session");
   return std::move(*found);
 }
 
-std::string filePath(const VolumeLocator& volume, const std::string& path) {
-  const auto parts = drive::split(path);
-  if (parts.letter.empty()) return path;
-  if (parts.letter != decodeDriveLetter(volume.row)) throw std::invalid_argument("File path belongs to a different volume");
-  return parts.rest;
+std::optional<std::string> optionalDriveLetter(const WmiRow& row, const char* context) {
+  const auto found = row.find("DriveLetter");
+  if (found == row.end() || !found->second.isValid()) return std::nullopt;
+  auto value = wmi::row::requireString(row, "DriveLetter", wmi::row::EmptyString::Allow);
+  if (!value.empty() && !drive::isDriveLetter(value)) throw wmi::WmiDecodeError(context, "DriveLetter is invalid");
+  return value;
 }
 
-WmiRow fileInputs(const VolumeLocator& volume, const std::string& path) { return {{"FileName", WmiValue::fromString(filePath(volume, path))}}; }
+std::optional<bool> optionalCommitPending(const WmiRow& row) {
+  const auto found = row.find("CommitPending");
+  if (found == row.end() || !found->second.isValid()) return std::nullopt;
+  return wmi::row::requireBool(row, "CommitPending");
+}
+
+Volume decodeVolume(const WmiRow& row, const std::string& id, const char* context) {
+  return {id, optionalDriveLetter(row, context), wmi::row::requireBool(row, "Protected"), wmi::row::requireBool(row, "BindByDriveLetter"),
+          optionalCommitPending(row)};
+}
+
+VolumeInventory readVolumes(const ClassQueries& queries, const Session session, WmiCurrentIdentities* current) {
+  std::vector<WmiRow> scratch;
+  const auto& rows = queries.rows(std::string(volumeClass), scratch);
+  std::vector<Volume> result;
+  std::map<std::string, std::string> observedPaths;
+  for (const auto& row : rows) {
+    if (wmi::row::requireBool(row, "CurrentSession") != (session == Session::Current)) continue;
+    if (!isConfiguredVolume(row, session)) continue;
+    const auto identity = optionalVolumeIdentity(row, "enumerate UWF_Volume");
+    if (!identity) continue;
+    const auto objectPath = pathOf(row);
+    if (!observedPaths.emplace(*identity, objectPath).second)
+      throw wmi::WmiProtocolError("enumerate UWF_Volume", "multiple WMI instances identify the same volume");
+    result.push_back(decodeVolume(row, *identity, "enumerate UWF_Volume"));
+  }
+  // Publish Current identity paths only after every row, DriveLetter, and duplicate check succeeds.
+  if (session == Session::Current && current) {
+    const std::scoped_lock lock(current->mutex);
+    current->volumes = std::move(observedPaths);
+  }
+  // WMI enumeration may omit configured rows (empty/null VolumeName or provider failure);
+  // mark the inventory partial so callers confirm absent GUIDs via exact lookup.
+  return {std::move(result), false};
+}
+
 WmiRow registryInputs(const std::string& key) { return {{"RegistryKey", WmiValue::fromString(key)}}; }
 
 std::vector<std::string> exclusions(const WmiOperations& operations, const WmiRow& target, const bool registry) {
@@ -376,11 +455,39 @@ ReadCompletion completionOf(const wmi::ReadCompletion completion) {
   return ReadCompletion::Unknown;
 }
 
-ErrorKind errorKind(const wmi::WmiException& error, const WindowsUwfErrorContext context) {
+ErrorKind miErrorKind(const std::uint32_t result, const Request& request) {
+  switch (result) {
+    case MI_RESULT_ACCESS_DENIED:
+      return ErrorKind::AccessDenied;
+    case MI_RESULT_INVALID_PARAMETER:
+      return ErrorKind::InvalidArgument;
+    case MI_RESULT_NOT_FOUND:
+      return ErrorKind::NotFound;
+    case MI_RESULT_NOT_SUPPORTED:
+      return isBusinessNotSupportedConflict(request) ? ErrorKind::Conflict : ErrorKind::Unsupported;
+    case MI_RESULT_ALREADY_EXISTS:
+    case MI_RESULT_METHOD_NOT_AVAILABLE:  // UWF maps E_ILLEGAL_METHOD_CALL to this result.
+      return ErrorKind::Conflict;
+    case MI_RESULT_SERVER_LIMITS_EXCEEDED:
+      return ErrorKind::ResourceExhausted;
+    default:
+      return ErrorKind::Failed;
+  }
+}
+
+ErrorKind errorKind(const wmi::WmiException& error, const Request& request) {
   using Code = wmi::WmiErrorCode;
+  if (const auto* provider = dynamic_cast<const wmi::WmiProviderError*>(&error)) {
+    // The two threshold setters publish Finalize's HRESULT in ReturnValue.
+    const auto* setter = std::get_if<SetNumber>(&request);
+    if (setter && propertyMapping(setter->property, numberProperties).setterReturnsHresult)
+      return classifyWindowsUwfError(provider->returnValue(), request).value_or(ErrorKind::Failed);
+    return miErrorKind(provider->returnValue(), request);
+  }
   if (dynamic_cast<const wmi::WmiProtocolError*>(&error) || dynamic_cast<const wmi::WmiDecodeError*>(&error)) return ErrorKind::Protocol;
-  if (error.hasCode(Code::NotSupported) || error.hasCode(Code::InvalidClass) || error.hasCode(Code::InvalidMethod) ||
-      error.hasCode(Code::MethodNotImplemented) || error.hasCode(Code::InvalidProperty) || error.hasCode(Code::MethodDisabled))
+  if (error.hasCode(Code::NotSupported)) return isBusinessNotSupportedConflict(request) ? ErrorKind::Conflict : ErrorKind::Unsupported;
+  if (error.hasCode(Code::InvalidClass) || error.hasCode(Code::InvalidMethod) || error.hasCode(Code::MethodNotImplemented) ||
+      error.hasCode(Code::InvalidProperty) || error.hasCode(Code::MethodDisabled))
     return ErrorKind::Unsupported;
   if (error.hasCode(Code::AccessDenied) || error.hasCode(Code::PrivilegeNotHeld) || error.code() == std::errc::permission_denied)
     return ErrorKind::AccessDenied;
@@ -390,21 +497,20 @@ ErrorKind errorKind(const wmi::WmiException& error, const WindowsUwfErrorContext
   if (error.hasCode(Code::CallCancelled) || error.code() == std::errc::operation_canceled) return ErrorKind::Canceled;
   if (error.hasCode(Code::OutOfMemory) || error.hasCode(Code::OutOfDiskSpace) || error.hasCode(Code::QuotaViolation)) return ErrorKind::ResourceExhausted;
   if (error.hasCode(Code::AlreadyExists)) return ErrorKind::Conflict;
-  if (const auto* provider = dynamic_cast<const wmi::WmiProviderError*>(&error)) {
-    if (const auto kind = classifyWindowsUwfError(provider->returnValue(), context)) return *kind;
-  } else if (error.code().category() == wmi::wmiErrorCategory()) {
-    if (const auto kind = classifyWindowsUwfError(static_cast<std::uint32_t>(error.code().value()), context)) return *kind;
+  if (error.code().category() == wmi::wmiErrorCategory()) {
+    const auto raw = static_cast<std::uint32_t>(error.code().value());
+    if (const auto kind = classifyWindowsUwfError(raw, request)) return *kind;
   }
   if (dynamic_cast<const wmi::WmiTransportError*>(&error) || error.hasCode(Code::ProviderFailure) || error.hasCode(Code::ProviderNotFound) ||
       error.hasCode(Code::ProviderLoadFailure) || error.hasCode(Code::InvalidNamespace) || error.hasCode(Code::NotAvailable) ||
-      error.hasCode(Code::RpcServerFault))
+      error.hasCode(Code::RpcServerFault) || error.hasCode(Code::TimedOut) || error.hasCode(Code::ProviderTimedOut))
     return ErrorKind::Unavailable;
   return ErrorKind::Failed;
 }
 
 class Execution {
  public:
-  Execution(WmiOperations& operations, const Context& context, WmiCurrentIdentities& current) : operations(operations), context(context), current(current) {}
+  Execution(ClassQueries queries, const Context& context, WmiCurrentIdentities& current) : queries(queries), context(context), current(current) {}
 
   template <class Invoke>
   void write(Invoke&& invoke) {
@@ -420,39 +526,26 @@ class Execution {
   }
 
   void invoke(const WmiRow& target, const std::string& method, const WmiRow& inputs = {}) {
-    write([&] { operations.invokeMethod(pathOf(target), method, inputs); });
+    write([&] { queries.operations.invokeMethod(pathOf(target), method, inputs); });
   }
 
-  WmiOperations& operations;
+  ClassQueries queries;
   const Context& context;
   WmiCurrentIdentities& current;
   Effect effect = Effect::None;
   ReadCompletion readCompletion = ReadCompletion::NotDispatched;
 };
 
-WmiRow registryTarget(Execution& execution, const Session session) {
-  if (session == Session::Current) {
-    const std::scoped_lock lock(execution.current.mutex);
-    if (execution.current.registryPath) return {{"__PATH", WmiValue::fromString(*execution.current.registryPath)}};
-  }
-  auto target = readInstance(execution.operations, registryClass, session);
-  if (session == Session::Current) {
-    const std::scoped_lock lock(execution.current.mutex);
-    execution.current.registryPath = pathOf(target);
-  }
-  return target;
-}
-
 void setBoolean(Execution& execution, const SetBoolean& request) {
-  const auto& mapping = requirePropertyMapping(request.property, booleanProperties);
+  const auto& mapping = propertyMapping(request.property, booleanProperties);
   const auto& binding = mapping.binding;
   const auto targetSession = request.property == BooleanProperty::HormEnabled ? Session::Current : Session::Next;
   if (request.property == BooleanProperty::PersistDomainSecretKey || request.property == BooleanProperty::PersistTscal) {
     const WmiRow properties{{"CurrentSession", WmiValue::fromBool(false)}, {binding.fieldName(targetSession), WmiValue::fromBool(request.value)}};
-    execution.write([&] { execution.operations.putInstance(std::string(binding.className), properties, wmi::WmiPutMode::UpdateOnly); });
+    execution.write([&] { execution.queries.operations.putInstance(std::string(binding.className), properties, wmi::WmiPutMode::UpdateOnly); });
     return;
   }
-  const auto target = readInstance(execution.operations, binding.className, binding.instanceSession(targetSession));
+  const auto target = readInstance(execution.queries, binding.className, binding.instanceSession(targetSession));
   if (request.property == BooleanProperty::HormEnabled)
     execution.invoke(target, request.value ? "EnableHORM" : "DisableHORM");
   else
@@ -460,66 +553,59 @@ void setBoolean(Execution& execution, const SetBoolean& request) {
 }
 
 void setNumber(Execution& execution, const SetNumber& request) {
-  const auto& mapping = requirePropertyMapping(request.property, numberProperties);
-  const auto target = readInstance(execution.operations, mapping.binding.className, mapping.binding.instanceSession(Session::Next));
-  if (request.property == NumberProperty::OverlayType && request.value > static_cast<std::uint32_t>(OverlayType::Disk))
-    throw std::invalid_argument("Overlay type must be RAM or Disk");
+  const auto& mapping = propertyMapping(request.property, numberProperties);
+  const auto target = readInstance(execution.queries, mapping.binding.className, mapping.binding.instanceSession(Session::Next));
   execution.invoke(target, std::string(mapping.setter), {{std::string(mapping.parameter), WmiValue::fromUInt(request.value)}});
 }
 
 void addVolume(Execution& execution, const AddVolume& request) {
   const auto id = normalizeVolumeId(request.volume);
-  std::string letter = drive::normalize(request.driveLetter);
-  if (!request.driveLetter.empty() && letter.empty()) throw std::invalid_argument("Volume drive letter is invalid");
   const std::string name = "Volume{" + id + '}';
+  // DriveLetter is part of the UWF_Volume compound [key] with no MOF default;
+  // passing an explicit empty string prevents WMI from synthesizing a GUID key
+  // that volume creation rejects.
   WmiRow properties{{"CurrentSession", WmiValue::fromBool(false)},
+                    {"DriveLetter", WmiValue::fromString(toUpperAscii(request.driveLetter))},
                     {"VolumeName", WmiValue::fromString(name)},
                     {"Protected", WmiValue::fromBool(false)},
                     {"BindByDriveLetter", WmiValue::fromBool(false)}};
-  if (!letter.empty()) properties.emplace("DriveLetter", WmiValue::fromString(letter));
-  execution.write([&] { execution.operations.putInstance(std::string(volumeClass), properties, wmi::WmiPutMode::CreateOnly); });
+  execution.write([&] { execution.queries.operations.putInstance(std::string(volumeClass), properties, wmi::WmiPutMode::CreateOnly); });
 }
 
 void setVolume(Execution& execution, const SetVolume& request) {
-  const auto target = requireVolume(execution.operations, request.volume, Session::Next);
-  std::string method;
-  WmiRow inputs;
-  switch (request.property) {
-    case VolumeProperty::Protected:
-      method = request.value ? "Protect" : "Unprotect";
-      break;
-    case VolumeProperty::BindByDriveLetter:
-      method = "SetBindByDriveLetter";
-      inputs.emplace("bBindByDriveLetter", WmiValue::fromBool(request.value));
-      break;
-    default:
-      throw std::invalid_argument("Unknown volume property");
-  }
-  execution.invoke(target.row, method, inputs);
+  const auto target = requireVolume(execution.queries, request.volume, Session::Next);
+  if (request.property == VolumeProperty::Protected)
+    execution.invoke(target.row, request.value ? "Protect" : "Unprotect");
+  else
+    execution.invoke(target.row, "SetBindByDriveLetter", {{"bBindByDriveLetter", WmiValue::fromBool(request.value)}});
 }
 
 void editExclusion(Execution& execution, const WmiRow& target, const WmiRow& inputs, const ExclusionAction action) {
-  if (action != ExclusionAction::Add && action != ExclusionAction::Remove) throw std::invalid_argument("Unknown exclusion action");
   const bool add = action == ExclusionAction::Add;
   execution.invoke(target, add ? "AddExclusion" : "RemoveExclusion", inputs);
 }
 
 template <class R>
 typename R::Result run(Execution& execution, const R& request) {
-  auto& operations = execution.operations;
+  auto& operations = execution.queries.operations;
   if constexpr (std::is_same_v<R, GetBoolean>)
-    return readBoolean(operations, request);
+    return readBoolean(execution.queries, request);
   else if constexpr (std::is_same_v<R, SetBoolean>) {
     setBoolean(execution, request);
     return {};
   } else if constexpr (std::is_same_v<R, GetNumber>)
-    return readNumber(operations, request);
+    return readNumber(execution.queries, request);
   else if constexpr (std::is_same_v<R, SetNumber>) {
     setNumber(execution, request);
     return {};
   } else if constexpr (std::is_same_v<R, GetOverlayUsage>) {
-    const auto row = readInstance(operations, overlayClass);
+    const auto row = readInstance(execution.queries, overlayClass);
     return {wmi::row::requireUInt(row, "OverlayConsumption"), wmi::row::requireUInt(row, "AvailableSpace")};
+  } else if constexpr (std::is_same_v<R, GetVolumes>) {
+    return readVolumes(execution.queries, request.session, &execution.current);
+  } else if constexpr (std::is_same_v<R, GetVolume>) {
+    const auto target = requireVolume(execution.queries, request.volume, request.session, &execution.current);
+    return decodeVolume(target.row, target.id, "get UWF_Volume");
   } else if constexpr (std::is_same_v<R, AddVolume>) {
     addVolume(execution, request);
     return {};
@@ -527,33 +613,39 @@ typename R::Result run(Execution& execution, const R& request) {
     setVolume(execution, request);
     return {};
   } else if constexpr (std::is_same_v<R, GetVolumeProperty>) {
-    const auto target = requireVolume(operations, request.volume, request.session, &execution.current);
+    const auto target = requireVolume(execution.queries, request.volume, request.session, &execution.current);
     const auto field = request.property == VolumeProperty::Protected ? "Protected" : "BindByDriveLetter";
     return wmi::row::requireBool(target.row, field);
   } else if constexpr (std::is_same_v<R, GetFileExclusions>)
-    return exclusions(operations, requireVolume(operations, request.volume, request.session, &execution.current).row, false);
+    return exclusions(operations, requireVolume(execution.queries, request.volume, request.session, &execution.current).row, false);
   else if constexpr (std::is_same_v<R, EditFileExclusion>) {
-    const auto target = requireVolume(operations, request.volume, Session::Next);
-    editExclusion(execution, target.row, fileInputs(target, request.path), request.action);
+    const auto target = requireVolume(execution.queries, request.volume, Session::Next);
+    editExclusion(execution, target.row, {{"FileName", WmiValue::fromString(request.path)}}, request.action);
     return {};
   } else if constexpr (std::is_same_v<R, FindFileExclusion> || std::is_same_v<R, FindRegistryExclusion>) {
     throw std::logic_error("Exclusion lookup must use the backend's scoped-list derivation");
   } else if constexpr (std::is_same_v<R, GetRegistryExclusions>)
-    return exclusions(operations, registryTarget(execution, request.session), true);
+    return exclusions(operations, readInstance(execution.queries, registryClass, request.session), true);
   else if constexpr (std::is_same_v<R, EditRegistryExclusion>) {
-    editExclusion(execution, readInstance(operations, registryClass, Session::Next), registryInputs(request.key), request.action);
+    editExclusion(execution, readInstance(execution.queries, registryClass, Session::Next), registryInputs(request.key), request.action);
     return {};
   } else if constexpr (std::is_same_v<R, CommitFile> || std::is_same_v<R, CommitFileDeletion>) {
-    const auto target = requireVolume(operations, request.volume, Session::Current, &execution.current);
-    execution.invoke(target.row, std::is_same_v<R, CommitFile> ? "CommitFile" : "CommitFileDeletion", fileInputs(target, request.path));
+    const auto target = requireVolume(execution.queries, request.volume, Session::Current, &execution.current);
+    if constexpr (std::is_same_v<R, CommitFile>) {
+      if (const auto letter = target.row.find("DriveLetter");
+          letter != target.row.end() && letter->second.kind() == wmi::WmiValue::Kind::String && letter->second.toString().empty())
+        throw compat::Error({ErrorKind::Unsupported, Effect::None, "WMI CommitFile requires a configured Current drive letter", {}});
+    }
+    execution.invoke(target.row, std::is_same_v<R, CommitFile> ? "CommitFile" : "CommitFileDeletion", {{"FileName", WmiValue::fromString(request.path)}});
     return {};
   } else if constexpr (std::is_same_v<R, CommitRegistry> || std::is_same_v<R, CommitRegistryDeletion>) {
     auto inputs = registryInputs(request.key);
     if (request.valueName) inputs.emplace("ValueName", WmiValue::fromString(*request.valueName));
-    execution.invoke(registryTarget(execution, Session::Current), std::is_same_v<R, CommitRegistry> ? "CommitRegistry" : "CommitRegistryDeletion", inputs);
+    execution.invoke(readInstance(execution.queries, registryClass, Session::Current),
+                     std::is_same_v<R, CommitRegistry> ? "CommitRegistry" : "CommitRegistryDeletion", inputs);
     return {};
   } else if constexpr (std::is_same_v<R, GetOverlayFiles>) {
-    const auto target = readInstance(operations, overlayClass);
+    const auto target = readInstance(execution.queries, overlayClass);
     const WmiRow inputs{{"Volume", WmiValue::fromString("Volume{" + normalizeVolumeId(request.volume) + '}')}};
     execution.readCompletion = ReadCompletion::Unknown;
     const auto output = [&] {
@@ -569,10 +661,10 @@ typename R::Result run(Execution& execution, const R& request) {
       return OverlayFile{wmi::row::requireEmbeddedString(row, "FileName"), wmi::row::requireEmbeddedUInt64(row, "FileSize")};
     });
   } else if constexpr (std::is_same_v<R, ResetSettings>) {
-    execution.invoke(readInstance(operations, filterClass), "ResetSettings");
+    execution.invoke(readInstance(execution.queries, filterClass), "ResetSettings");
     return {};
   } else if constexpr (std::is_same_v<R, UpdateWindows>) {
-    const auto target = readInstance(operations, servicingClass, Session::Current);
+    const auto target = readInstance(execution.queries, servicingClass, Session::Current);
     wmi::WmiMethodOutput output;
     execution.write([&] { output = operations.invokeMethod(pathOf(target), "UpdateWindows"); });
     // Outcome is independent of ReturnValue: the provider can complete the
@@ -584,8 +676,16 @@ typename R::Result run(Execution& execution, const R& request) {
     execution.effect = Effect::Confirmed;
     return static_cast<WindowsUpdateOutcome>(status);
   } else if constexpr (std::is_same_v<R, Power>) {
-    if (request.action != PowerAction::Shutdown && request.action != PowerAction::Restart) throw std::invalid_argument("Unknown power action");
-    execution.invoke(readInstance(operations, filterClass), request.action == PowerAction::Shutdown ? "ShutdownSystem" : "RestartSystem");
+    // Non-administrator WMI power calls can fail to verify shutdown privilege
+    // and erroneously report success without shutting down or restarting. Only
+    // dispatch WMI when administrator identity is explicitly confirmed; otherwise
+    // report Unsupported so FallbackUwf routes the caller to Native.
+    if (!execution.context.facts || execution.context.facts->administrator != true) {
+      throw wmi::WmiInfrastructureError(static_cast<std::int32_t>(wmi::WmiErrorCode::MethodNotImplemented),
+                                        request.action == PowerAction::Shutdown ? "ShutdownSystem" : "RestartSystem",
+                                        "WMI power methods require confirmed administrator privileges; route to Native");
+    }
+    execution.invoke(readInstance(execution.queries, filterClass), request.action == PowerAction::Shutdown ? "ShutdownSystem" : "RestartSystem");
     return {};
   } else {
     // Unsupported variants are rejected by entryPoint before dispatch.
@@ -601,22 +701,20 @@ WmiUwfBackend::WmiUwfBackend(Accessor operations) : m_operations(std::move(opera
   if (!m_operations) throw std::invalid_argument("WMI thread accessor is required");
 }
 
+std::unique_ptr<compat::UwfTransport> WmiUwfBackend::makeReadView() const {
+  std::unique_ptr<WmiUwfBackend> view(new WmiUwfBackend(*this));
+  view->m_refreshClasses = std::make_shared<WmiRefreshClasses>();
+  return view;
+}
+
 std::string WmiUwfBackend::name() const { return std::string(backendName); }
 
-Capability WmiUwfBackend::probe(const Request& request) const {
-  if (const auto failure = requestInputFailure(request)) return {Support::Unsupported, failure->message};
-  return probeRaw(request);
-}
-Response WmiUwfBackend::execute(const Request& request, const Context& context) const {
-  if (context.stop.stop_requested()) return Response::fail(ErrorKind::Canceled, "UWF operation canceled before dispatch");
-  if (const auto failure = requestInputFailure(request)) return Response::fail(failure->kind, failure->message);
-  return normalizeResponse(request, executeRaw(request, context));
-}
-Capability WmiUwfBackend::probeRaw(const Request& request) const {
+Capability WmiUwfBackend::probeImpl(const Request& request) const {
   const auto entry = entryPoint(request);
   if (!entry.unsupported.empty()) return {Support::Unsupported, entry.unsupported};
   try {
-    if (m_operations().classStatus(std::string(entry.className)) == wmi::WmiClassStatus::Missing) return {Support::Unsupported, "Required WMI class is absent"};
+    if (ClassQueries{m_operations(), m_refreshClasses.get()}.status(std::string(entry.className)) == wmi::WmiClassStatus::Missing)
+      return {Support::Unsupported, "Required WMI class is absent"};
     // Class discovery provides no method metadata; class presence leaves support unknown.
     return {Support::Unknown, "WMI class is present; member availability is determined by the operation"};
   } catch (const wmi::WmiException& error) {
@@ -629,14 +727,13 @@ Capability WmiUwfBackend::probeRaw(const Request& request) const {
   }
 }
 
-Response WmiUwfBackend::executeRaw(const Request& request, const Context& context) const {
+Response WmiUwfBackend::dispatch(const Request& request, const Context& context) const {
   const auto entry = entryPoint(request);
   if (!entry.unsupported.empty()) return Response::fail(ErrorKind::Unsupported, entry.unsupported);
-  if (context.stop.stop_requested()) return Response::fail(ErrorKind::Canceled, "UWF operation canceled before execution");
   Effect observedEffect = Effect::None;
   ReadCompletion observedCompletion = ReadCompletion::NotDispatched;
   try {
-    Execution execution(m_operations(), context, *m_currentIdentities);
+    Execution execution({m_operations(), m_refreshClasses.get(), context.stop}, context, *m_currentIdentities);
     try {
       return std::visit(
           [&](const auto& value) {
@@ -649,12 +746,18 @@ Response WmiUwfBackend::executeRaw(const Request& request, const Context& contex
       observedCompletion = execution.readCompletion;
       throw;
     }
+  } catch (const compat::Error& error) {
+    auto failure = error.failure();
+    failure.effect = combineEffects(observedEffect, failure.effect);
+    failure.readCompletion = observedCompletion;
+    return Response::fail(std::move(failure));
   } catch (const wmi::WmiException& error) {
     const auto native = error.diagnostic();
     const auto effect = effectOf(error.writeEffect()) == Effect::Uncertain ? Effect::Uncertain : observedEffect;
-    return Response::fail(errorKind(error, isWrite(request) ? WindowsUwfErrorContext::Operation : WindowsUwfErrorContext::Observation), error.what(), effect,
-                          {{std::string(backendName), error.operation(), native.result ? static_cast<std::int64_t>(native.result) : native.code, error.what()}},
-                          observedCompletion);
+    return Response::fail(
+        errorKind(error, request), error.what(), effect,
+        {{std::string(backendName), error.operation(), native.result ? static_cast<std::int64_t>(native.result) : native.code, error.detail()}},
+        observedCompletion);
   } catch (const std::invalid_argument& error) {
     return Response::fail(ErrorKind::InvalidArgument, error.what(), observedEffect, {}, observedCompletion);
   } catch (const std::exception& error) {

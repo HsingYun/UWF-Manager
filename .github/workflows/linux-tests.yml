@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 HsingYun (iakext@gmail.com)
+
+name: Linux Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      qt_version:
+        description: "Qt 6"
+        required: false
+        default: ">=6.10.0,<7.0.0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Linux (Latest Qt 6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install latest Qt 6
+        id: install-qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ inputs.qt_version || '>=6.10.0,<7.0.0' }}
+          host: linux
+          target: desktop
+          install-deps: true
+          cache: true
+
+      - name: Install Linux test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            fontconfig \
+            fonts-dejavu-core \
+            ninja-build
+          fc-cache -f
+
+      - name: Configure
+        run: |
+          echo "Resolved Qt version: ${{ steps.install-qt.outputs.version }}"
+          clang++ --version
+          cmake --version
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_PREFIX_PATH="${{ steps.install-qt.outputs.qt-root-dir }}" \
+            -DUWF_BUILD_TESTS=ON \
+            -DUWF_BUILD_DESIGN_TOOLS=ON \
+            -DUWF_SANITIZE=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run Linux test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure --parallel "$(nproc)" --no-tests=error
+
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-test-results-qt-${{ steps.install-qt.outputs.version }}
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/test-results/
+            build/preview-smoke/
+          if-no-files-found: ignore

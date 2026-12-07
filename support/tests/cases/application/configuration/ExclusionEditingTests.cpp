@@ -87,7 +87,7 @@ class ExclusionEditingTests final : public QObject {
   void batchedFileEditsPublishConflictInputsImmediately() {
     using namespace uwf::app;
     FileStagingConflictPolicy conflicts;
-    ExclusionEditor editor(ExclusionEditor::Kind::File, &conflicts);
+    ExclusionEditor editor(ExclusionEditor::Kind::File, {.conflicts = &conflicts});
     editor.setDriveLetter(QStringLiteral("Z:"));
     editor.setBaseline({}, {});
     const QString path = QStringLiteral("Z:\\Batch\\Cache");
@@ -109,7 +109,7 @@ class ExclusionEditingTests final : public QObject {
   void conflictSnapshotsStayFrozenWhileLiveQueriesFollowTheDraft() {
     using namespace uwf::app;
     FileStagingConflictPolicy conflicts;
-    ExclusionEditor editor(ExclusionEditor::Kind::File, &conflicts);
+    ExclusionEditor editor(ExclusionEditor::Kind::File, {.conflicts = &conflicts});
     editor.setDriveLetter(QStringLiteral("Z:"));
     const QString current = QStringLiteral("Z:\\Current");
     const QString next = QStringLiteral("Z:\\Next");
@@ -184,7 +184,7 @@ class ExclusionEditingTests final : public QObject {
     using namespace uwf::app;
     const std::string volume = "Volume{11111111-2222-3333-4444-555555555555}";
     const QString guid = QString::fromStdString(uwf::compat::volumePath(volume)) + QStringLiteral("Data\\state.bin");
-    ExclusionEditor editor(ExclusionEditor::Kind::File, nullptr, std::make_shared<uwf::test::application::ReadOnlyFileBrowser>());
+    ExclusionEditor editor(ExclusionEditor::Kind::File, {.files = std::make_shared<uwf::test::application::ReadOnlyFileBrowser>()});
     editor.setDriveLetter(QStringLiteral("Z:"));
     editor.setFileVolumeIdentity(volume);
     editor.setBaseline({QStringLiteral("Z:\\Data")}, {});
@@ -194,7 +194,7 @@ class ExclusionEditingTests final : public QObject {
   void literalProviderPatternsCannotAuthorizeOrProbeAnotherFileObject() {
     using namespace uwf::app;
     auto files = std::make_shared<uwf::test::application::ReadOnlyFileBrowser>();
-    ExclusionEditor editor(ExclusionEditor::Kind::File, nullptr, files);
+    ExclusionEditor editor(ExclusionEditor::Kind::File, {.files = files});
     editor.setDriveLetter(QStringLiteral("Z:"));
     editor.setFileVolumeIdentity("Volume{11111111-2222-3333-4444-555555555555}");
     const QStringList raw{QStringLiteral("Data"), QStringLiteral("Z:\\Data"), QStringLiteral("\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\Data"),
@@ -270,7 +270,7 @@ class ExclusionEditingTests final : public QObject {
       const bool file = kind == Editor::Kind::File;
       const auto path = (file ? QStringLiteral("Z:\\Data\\") : QStringLiteral("HKLM\\Software\\")) + suffix;
       const auto reason =
-          file ? uwf::app::FileExclusionRules::rejectionReason(path, QStringLiteral("Z:"), {}) : uwf::app::RegistryExclusionRules::rejectionReason(path);
+          file ? uwf::app::fileExclusionRejectionReason(path, {.driveLetter = QStringLiteral("Z:")}) : uwf::app::registryExclusionRejectionReason(path);
       QCOMPARE(reason.isEmpty(), representable);
       Editor editor(kind);
       editor.setDriveLetter(QStringLiteral("Z:"));
@@ -321,7 +321,7 @@ class ExclusionEditingTests final : public QObject {
     const QString unrelated = QStringLiteral("Z:\\Other\\Pattern");
     const QString staged = overlap ? pattern + QStringLiteral("\\child.bin") : QStringLiteral("Z:\\Database\\child.bin");
     FileStagingConflictPolicy conflicts;
-    ExclusionEditor editor(ExclusionEditor::Kind::File, &conflicts);
+    ExclusionEditor editor(ExclusionEditor::Kind::File, {.conflicts = &conflicts});
     editor.setDriveLetter(QStringLiteral("Z:"));
     editor.setBaseline(undo ? QStringList{} : QStringList{pattern, unrelated}, undo ? QStringList{pattern, unrelated} : QStringList{});
     if (undo) QVERIFY(editor.removeSelection({{pattern, std::nullopt}, {unrelated, std::nullopt}}));
@@ -470,7 +470,7 @@ class ExclusionEditingTests final : public QObject {
     QFETCH(QString, reason);
     using Editor = uwf::app::ExclusionEditor;
     using Outcome = Editor::ImportOutcome;
-    QCOMPARE(uwf::app::RegistryExclusionRules::rejectionReason(key), reason);
+    QCOMPARE(uwf::app::registryExclusionRejectionReason(key), reason);
     Editor editor(Editor::Kind::Registry);
     const auto result = editor.addSelectedPath(key);
     QCOMPARE(result.path, key);
@@ -597,7 +597,7 @@ class ExclusionEditingTests final : public QObject {
     using Editor = uwf::app::ExclusionEditor;
     using Outcome = Editor::ImportOutcome;
     uwf::app::FileStagingConflictPolicy conflicts;
-    Editor editor(Editor::Kind::File, &conflicts);
+    Editor editor(Editor::Kind::File, {.conflicts = &conflicts});
     editor.setDriveLetter(QStringLiteral("Z:"));
     editor.setBaseline({stored}, {stored});
     const auto qualified = stored.startsWith(u'\\') ? QStringLiteral("Z:") + stored : stored;
@@ -611,7 +611,8 @@ class ExclusionEditingTests final : public QObject {
     QVERIFY(editor.restoreSelection({{qualified, std::nullopt}}));
     QVERIFY(editor.pendingRemoved().isEmpty());
     QCOMPARE(editor.importAdd(qualified), Outcome::RejectedForbidden);
-    QCOMPARE(uwf::app::FileExclusionRules::rejectionReason(qualified, QStringLiteral("Z:"), {}), QStringLiteral("UWF exclusion paths must use backslashes."));
+    QCOMPARE(uwf::app::fileExclusionRejectionReason(qualified, {.driveLetter = QStringLiteral("Z:")}),
+             QStringLiteral("UWF exclusion paths must use backslashes."));
     const auto selected = editor.addSelectedPath(QStringLiteral("Z:/Data/Cache"));
     QCOMPARE(selected.outcome, Outcome::Applied);
     QCOMPARE(selected.path, QStringLiteral("Z:\\Data\\Cache"));
@@ -640,16 +641,15 @@ class ExclusionEditingTests final : public QObject {
     Editor editor(Editor::Kind::File);
     editor.setDriveLetter(drive);
     editor.setSystemDriveLetter(QStringLiteral("R:"));
-    QVERIFY(!uwf::app::FileExclusionRules::rejectionReason(path, drive, QStringLiteral("R:")).isEmpty());
+    QVERIFY(!uwf::app::fileExclusionRejectionReason(path, {.driveLetter = drive, .systemDrive = QStringLiteral("R:")}).isEmpty());
     QCOMPARE(editor.addSelectedPath(path).outcome, Editor::ImportOutcome::RejectedForbidden);
     QCOMPARE(editor.importAdd(path), Editor::ImportOutcome::RejectedForbidden);
     QVERIFY(editor.pendingAdded().isEmpty());
   }
   void systemDirectoryPolicyUsesTheSuppliedSystemDrive() {
-    using Rules = uwf::app::FileExclusionRules;
-    QVERIFY(!Rules::rejectionReason(QStringLiteral("R:\\Windows"), QStringLiteral("R:"), QStringLiteral("r:")).isEmpty());
-    QVERIFY(Rules::rejectionReason(QStringLiteral("Z:\\Windows"), QStringLiteral("Z:"), QStringLiteral("R:")).isEmpty());
-    QVERIFY(Rules::rejectionReason(QStringLiteral("R:\\Windows"), QStringLiteral("R:"), {}).isEmpty());
+    QVERIFY(!uwf::app::fileExclusionRejectionReason(QStringLiteral("R:\\Windows"), {.driveLetter = QStringLiteral("R:"), .systemDrive = QStringLiteral("r:")}).isEmpty());
+    QVERIFY(uwf::app::fileExclusionRejectionReason(QStringLiteral("Z:\\Windows"), {.driveLetter = QStringLiteral("Z:"), .systemDrive = QStringLiteral("R:")}).isEmpty());
+    QVERIFY(uwf::app::fileExclusionRejectionReason(QStringLiteral("R:\\Windows"), {.driveLetter = QStringLiteral("R:")}).isEmpty());
   }
   void forbiddenFileNamesDoNotConsumeLiteralSuffixes_data() {
     QTest::addColumn<QString>("path");
@@ -664,9 +664,9 @@ class ExclusionEditingTests final : public QObject {
     Editor editor(Editor::Kind::File);
     editor.setDriveLetter(QStringLiteral("R:"));
     editor.setSystemDriveLetter(QStringLiteral("R:"));
-    QVERIFY(!uwf::app::FileExclusionRules::rejectionReason(path, QStringLiteral("R:"), QStringLiteral("R:")).isEmpty());
+    QVERIFY(!uwf::app::fileExclusionRejectionReason(path, {.driveLetter = QStringLiteral("R:"), .systemDrive = QStringLiteral("R:")}).isEmpty());
     const auto selected = path + u' ';
-    QVERIFY(uwf::app::FileExclusionRules::rejectionReason(selected, QStringLiteral("R:"), QStringLiteral("R:")).isEmpty());
+    QVERIFY(uwf::app::fileExclusionRejectionReason(selected, {.driveLetter = QStringLiteral("R:"), .systemDrive = QStringLiteral("R:")}).isEmpty());
     const auto result = editor.addSelectedPath(selected);
     QCOMPARE(result.outcome, Editor::ImportOutcome::Applied);
     QCOMPARE(result.path, selected);
@@ -694,7 +694,7 @@ class ExclusionEditingTests final : public QObject {
     files->entries[base] = {.path = base, .name = {}, .directory = !directory};
     files->entries[target] = {.path = target, .name = {}, .directory = directory, .size = 0, .modified = {}, .exists = observation == 0};
     if (observation == 2) files->readFailures.insert(target);
-    Editor editor(Editor::Kind::File, nullptr, observation == 3 ? nullptr : files);
+    Editor editor(Editor::Kind::File, {.files = observation == 3 ? nullptr : files});
     editor.setCommitEnabled(true);
     const auto kind = directory ? Editor::FileEntryKind::Directory : Editor::FileEntryKind::File;
     QCOMPARE(editor.canCommitFile(target), observation != 3);
@@ -760,7 +760,7 @@ class ExclusionEditingTests final : public QObject {
     const auto target = root + u'\\' + QString(relativePath).replace(u'/', u'\\');
     const auto files = std::make_shared<uwf::test::application::ReadOnlyFileBrowser>();
     files->entries[target] = {.path = target, .name = {}, .directory = directory, .size = 0, .modified = {}, .exists = exists};
-    uwf::app::ExclusionEditor editor(uwf::app::ExclusionEditor::Kind::File, nullptr, files);
+    uwf::app::ExclusionEditor editor(uwf::app::ExclusionEditor::Kind::File, {.files = files});
     editor.setCommitEnabled(enabled);
     const auto pattern = root + u'\\' + QString(currentExclusion).replace(u'/', u'\\');
     editor.setBaseline(currentExclusion.isEmpty() ? QStringList{} : QStringList{pattern}, {target});
@@ -770,6 +770,110 @@ class ExclusionEditingTests final : public QObject {
     const auto observed = read ? read(target) : std::nullopt;
     const auto actual = editor.canCommitFile(target) ? observed : std::nullopt;
     QCOMPARE(actual, eligible ? std::optional{kind} : std::nullopt);
+  }
+  void enablePersistenceSetsPendingTrueWhenBaseCurrentIsTrueAndNextIsUnknown() {
+    uwf::app::ExclusionDraft draft;
+    draft.tscal.baseCurrent = true;
+    draft.tscal.baseNext = std::nullopt;
+    draft.tscal.pendingNext = false;
+    draft.setPersistence(draft.tscal, true);
+    QCOMPARE(draft.tscal.pendingNext, std::optional<bool>{true});
+    QVERIFY(draft.tscal.effectiveNext());
+
+    draft.tscal.pendingNext = false;
+    draft.restorePersistence(draft.tscal);
+    QVERIFY(!draft.tscal.pendingNext.has_value());
+    QVERIFY(!draft.tscal.effectiveNext());
+  }
+  void exclusionDraftDeduplicatesAsciiCaseAndRetainsDistinctNonAsciiNames() {
+    uwf::app::ExclusionDraft draft;
+    draft.setFileIdentityContext({}, {}, QStringLiteral("Z:"));
+    const QString first = QStringLiteral("Z:\\Cache\\Mixed");
+    const QString sharp = QStringLiteral("Z:\\Cache\\Stra\u00dfe");
+    const QString plain = QStringLiteral("Z:\\Cache\\STRASSE");
+    draft.setBaseline({}, {first, first.toLower(), sharp, plain});
+    const auto active = draft.effectiveFileExclusions();
+    QCOMPARE(active, (QStringList{first, plain, sharp}));
+  }
+  void unletteredSystemVolumeEnforcesSystemExclusionBlacklist() {
+    const std::string sysVolume = "11111111-2222-3333-4444-555555555555";
+    const std::string otherVolume = "22222222-2222-3333-4444-555555555555";
+    const QString sysRoot = QStringLiteral("\\\\?\\Volume{11111111-2222-3333-4444-555555555555}");
+    const QString otherRoot = QStringLiteral("\\\\?\\Volume{22222222-2222-3333-4444-555555555555}");
+    uwf::app::ExclusionEditor editor(uwf::app::ExclusionEditor::Kind::File);
+    editor.setFileVolumeIdentity(sysVolume);
+    editor.setSystemVolumeIdentity(sysVolume);
+    for (const QString& relative : {QStringLiteral("\\Windows"), QStringLiteral("\\Windows\\System32"), QStringLiteral("\\Users\\Alice\\NTUSER.DAT")}) {
+      const QString guidPath = sysRoot + relative;
+      QVERIFY2(!uwf::app::fileExclusionRejectionReason(relative, {.volumeId = sysVolume, .systemVolumeId = sysVolume}).isEmpty(),
+               qUtf8Printable(relative));
+      QVERIFY2(!uwf::app::fileExclusionRejectionReason(guidPath, {.volumeId = sysVolume, .systemVolumeId = sysVolume}).isEmpty(),
+               qUtf8Printable(guidPath));
+      QCOMPARE(editor.addSelectedPath(guidPath).outcome, uwf::app::ExclusionEditor::ImportOutcome::RejectedForbidden);
+    }
+    QVERIFY(uwf::app::fileExclusionRejectionReason(sysRoot + QStringLiteral("\\Data\\App"), {.volumeId = sysVolume, .systemVolumeId = sysVolume}).isEmpty());
+    QCOMPARE(editor.addSelectedPath(sysRoot + QStringLiteral("\\Data\\App")).outcome, uwf::app::ExclusionEditor::ImportOutcome::Applied);
+    QVERIFY(
+        uwf::app::fileExclusionRejectionReason(otherRoot + QStringLiteral("\\Windows"), {.volumeId = otherVolume, .systemVolumeId = sysVolume}).isEmpty());
+  }
+  void previewSelectedPathMatchesAdditionWithoutMutatingDraftOrSignals() {
+    using Editor = uwf::app::ExclusionEditor;
+    using Outcome = Editor::ImportOutcome;
+
+    // File editor: lettered volume.
+    Editor fileEditor(Editor::Kind::File);
+    fileEditor.setDriveLetter(QStringLiteral("Z:"));
+    fileEditor.setSystemDriveLetter(QStringLiteral("Z:"));
+    fileEditor.setBaseline({}, {QStringLiteral("Z:\\Existing\\file.dat")});
+    QSignalSpy fileState(&fileEditor, &Editor::stateChanged);
+    QSignalSpy filePending(&fileEditor, &Editor::pendingChanged);
+
+    const auto previewValid = fileEditor.previewSelectedPath(QStringLiteral("/Future/Dir"));
+    QCOMPARE(previewValid.outcome, Outcome::Applied);
+    QCOMPARE(previewValid.path, QStringLiteral("Z:\\Future\\Dir"));
+    QCOMPARE(fileEditor.previewSelectedPath(QStringLiteral("z:\\existing\\FILE.DAT")).outcome, Outcome::NoOp);
+    QCOMPARE(fileEditor.previewSelectedPath(QStringLiteral("Y:\\Other")).outcome, Outcome::RejectedNotOnVolume);
+    QCOMPARE(fileEditor.previewSelectedPath(QStringLiteral("Z:\\pagefile.sys")).outcome, Outcome::RejectedForbidden);
+    QVERIFY(fileEditor.pendingAdded().isEmpty());
+    QCOMPARE(fileState.size(), 0);
+    QCOMPARE(filePending.size(), 0);
+
+    const auto added = fileEditor.addSelectedPath(QStringLiteral("/Future/Dir"));
+    QCOMPARE(added.outcome, previewValid.outcome);
+    QCOMPARE(added.path, previewValid.path);
+    QCOMPARE(fileEditor.previewSelectedPath(QStringLiteral("Z:\\Future\\Dir")).outcome, Outcome::NoOp);
+    fileEditor.setFileAddTargetAvailable(false);
+    QCOMPARE(fileEditor.previewSelectedPath(QStringLiteral("Z:\\Blocked")).outcome, Outcome::RejectedMissingVolume);
+    fileEditor.setFileAddTargetAvailable(true);
+    fileEditor.setReadOnly(true);
+    QCOMPARE(fileEditor.previewSelectedPath(QStringLiteral("Z:\\Blocked")).outcome, Outcome::RejectedReadOnly);
+
+    // Unlettered GUID-only volume: relative paths qualify to the volume GUID prefix.
+    const std::string guid = "11111111-2222-3333-4444-555555555555";
+    const QString expectedGuidPath = QString::fromStdString(uwf::compat::volumePath(guid)) + QStringLiteral("Recovery\\New.log");
+    Editor unlettered(Editor::Kind::File);
+    unlettered.setFileVolumeIdentity(guid);
+    unlettered.setProviderBaseline({}, {});
+    QSignalSpy unletteredPending(&unlettered, &Editor::pendingChanged);
+    const auto previewGuid = unlettered.previewSelectedPath(QStringLiteral("/Recovery/New.log"));
+    QCOMPARE(previewGuid.outcome, Outcome::Applied);
+    QCOMPARE(previewGuid.path, expectedGuidPath);
+    QVERIFY(unlettered.pendingAdded().isEmpty());
+    QCOMPARE(unletteredPending.size(), 0);
+    QCOMPARE(unlettered.addSelectedPath(QStringLiteral("/Recovery/New.log")).path, expectedGuidPath);
+    QCOMPARE(unlettered.previewSelectedPath(QStringLiteral("\\Recovery\\New.log")).outcome, Outcome::NoOp);
+
+    // Registry editor: preview never mutates or emits signals.
+    Editor regEditor(Editor::Kind::Registry);
+    regEditor.setBaseline({}, {QStringLiteral("HKLM\\SOFTWARE\\Existing")});
+    QSignalSpy regPending(&regEditor, &Editor::pendingChanged);
+    const auto previewReg = regEditor.previewSelectedPath(QStringLiteral("HKLM\\SOFTWARE\\Future"));
+    QCOMPARE(previewReg.outcome, Outcome::Applied);
+    QCOMPARE(previewReg.path, QStringLiteral("HKLM\\SOFTWARE\\Future"));
+    QCOMPARE(regEditor.previewSelectedPath(QStringLiteral("hklm\\software\\existing")).outcome, Outcome::NoOp);
+    QCOMPARE(regEditor.previewSelectedPath(QStringLiteral("HKLM\\SOFTWARE")).outcome, Outcome::RejectedForbidden);
+    QVERIFY(regEditor.pendingAdded().isEmpty());
+    QCOMPARE(regPending.size(), 0);
   }
 };
 }  // namespace

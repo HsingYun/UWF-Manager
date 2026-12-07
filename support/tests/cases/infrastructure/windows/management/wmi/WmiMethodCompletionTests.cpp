@@ -11,7 +11,7 @@
 
 namespace {
 using namespace std::chrono_literals;
-using uwf::windows::WmiMethodCompletion;
+using uwf::windows::wmi::WmiMethodCompletion;
 
 class WmiMethodCompletionTests final : public QObject {
   Q_OBJECT
@@ -31,6 +31,7 @@ class WmiMethodCompletionTests final : public QObject {
     add("generic-failure", E_FAIL);
     add("not-found", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
     add("invalid-method", static_cast<HRESULT>(WBEM_E_INVALID_METHOD));
+    add("rpc-server-fault", RPC_E_SERVERFAULT);
     add("custom-provider-error", MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x4321));
     add("client-cancellation", static_cast<HRESULT>(WBEM_E_CALL_CANCELLED), true);
     add("aborted", E_ABORT, true);
@@ -39,6 +40,9 @@ class WmiMethodCompletionTests final : public QObject {
     add("win32-aborted", HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED), true);
     add("rpc-disconnected", RPC_E_DISCONNECTED, true);
     add("rpc-server-died", RPC_E_SERVER_DIED, true);
+    add("rpc-connection-terminated", RPC_E_CONNECTION_TERMINATED, true);
+    add("rpc-client-died", RPC_E_CLIENT_DIED, true);
+    add("rpc-fault", RPC_E_FAULT, true);
     add("wmi-transport", static_cast<HRESULT>(WBEM_E_TRANSPORT_FAILURE), true);
     add("wmi-fatal-transport", static_cast<HRESULT>(WBEM_E_FATAL_TRANSPORT_ERROR), true);
     add("wmi-connection-failed", static_cast<HRESULT>(WBEM_E_CONNECTION_FAILED), true);
@@ -71,6 +75,25 @@ class WmiMethodCompletionTests final : public QObject {
     }
     QCOMPARE(threw, FAILED(static_cast<HRESULT>(status)) || unknown);
     QCOMPARE(evidence, unknown ? ReadCompletion::Unknown : ReadCompletion::ProviderCompleted);
+  }
+  void connectionFailurePredicateCoversBrokenRpcChannels() {
+    using namespace uwf::windows::wmi;
+    for (const HRESULT hr : {RPC_E_CONNECTION_TERMINATED, RPC_E_CLIENT_DIED, RPC_E_FAULT, HRESULT_FROM_WIN32(RPC_S_COMM_FAILURE)}) {
+      QVERIFY(isWmiConnectionFailure(static_cast<int32_t>(hr)));
+      QVERIFY(isWmiReadCompletionUnknown(hr));
+      WmiMethodCompletion completion;
+      completion.complete(hr);
+      auto evidence = ReadCompletion::NotDispatched;
+      QVERIFY_THROWS_EXCEPTION(WmiTransportError, completion.checkReadStatus(evidence, "broken rpc channel"));
+      QCOMPARE(evidence, ReadCompletion::Unknown);
+    }
+    QVERIFY(!isWmiConnectionFailure(static_cast<int32_t>(RPC_E_SERVERFAULT)));
+    QVERIFY(!isWmiReadCompletionUnknown(RPC_E_SERVERFAULT));
+    WmiMethodCompletion serverFault;
+    serverFault.complete(RPC_E_SERVERFAULT);
+    auto evidence = ReadCompletion::NotDispatched;
+    QVERIFY_THROWS_EXCEPTION(WmiInfrastructureError, serverFault.checkReadStatus(evidence, "server fault"));
+    QCOMPARE(evidence, ReadCompletion::ProviderCompleted);
   }
   void absenceOfATerminalCallbackCannotEstablishCompletion() {
     using namespace uwf::windows::wmi;

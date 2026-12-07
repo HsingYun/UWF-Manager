@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Simulatiemodus · UWF-wijzigingen worden alleen in het geheugen bewaard</translation></message>
     <message><source>Access denied</source><translation>Toegang geweigerd</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Tekst en scripts (*.txt *.bat *.ps1 *.cmd);;Tekstbestanden (*.txt);;Alle bestanden (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>Kan de bewerking niet voltooien</translation></message>
     <message><source>Select files</source><translation>Bestanden selecteren</translation></message>
     <message><source>Open configuration file</source><translation>Configuratiebestand openen</translation></message>
     <message><source>Committed to disk</source><translation>Op schijf vastgelegd</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>Exporteren voltooid</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>Mislukt: Bestand openen (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>Mislukt: Bestand schrijven (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>%1 vermeldingen opgeslagen in:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>Een heel volume (%1) kan niet worden uitgesloten.</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>Wissel-, swap- en slaapstandbestanden kunnen niet als uitsluitingen worden toegevoegd.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>De hele map kan niet worden uitgesloten: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>Een onderdeel van de registersleutel is te lang.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>Het registerpad overschrijdt de maximale nestdiepte van UWF.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>Een bestand of map aan de uitsluitingslijst toevoegen.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>Bestand kiezen om toe te voegen · Bestandsuitsluitingen.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>Map kiezen om toe te voegen · Bestandsuitsluitingen. Inclusief alle submappen.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>Voer het pad van de uit te sluiten registersleutel in.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>Voer het pad van de uit te sluiten registersleutel in. / Persistentie.</translation></message>
     <message><source>Registry key…</source><translation>Register · Sleutel…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>Overlaywijzigingen van deze map vastleggen op schijf…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>Overlaywijzigingen van dit bestand vastleggen op schijf…</translation></message>
     <message><source>Copied to clipboard</source><translation>Naar klembord gekopieerd</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>Bestand kiezen om toe te voegen · Bestandsuitsluitingen. Meerdere bestanden selecteren is mogelijk.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>Map kiezen om toe te voegen · Bestandsuitsluitingen</translation></message>
     <message><source>Add registry exclusion</source><translation>Registeruitsluiting toevoegen</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>Pad %1 staat niet op volume %2 en kan niet als uitsluiting worden toegevoegd.</translation></message>
     <message><source>Path is not on this volume</source><translation>Pad staat niet op dit volume</translation></message>
@@ -257,7 +249,6 @@ Volgende sessie: %2</translation></message>
     <message><source>✓ Filter: %1</source><translation>✓ Filter: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ Overlaywaarschuwingsdrempel ingesteld op %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ Kritieke overlaydrempel ingesteld op %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ Type / maximale capaciteit niet toegepast: UWF is ingeschakeld. Schakel UWF uit en start eerst opnieuw op.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ Overlaytype ingesteld op %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ Maximale overlaycapaciteit ingesteld op %1 MB</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ Volume %1 · UWF-beveiliging: %2</translation></message>
@@ -320,9 +311,16 @@ Uitsluiting: %1</translation></message>
     <message><source>No current-session registry filter record found.</source><translation>Geen registerfiltergegevens voor de huidige sessie.</translation></message>
 
     <message><source>Export commands to file</source><translation>Opdrachten naar bestand exporteren</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>Exporteren naar bestand… · Opdracht: %1
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n opdracht geëxporteerd naar:
+%1</numerusform>
+            <numerusform>%n opdrachten geëxporteerd naar:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>Importeren</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>Importeer uwfmgr-opdrachten in het concept. Wijzigingen worden pas geschreven na bevestiging in ‘Controleren en toepassen’.</translation></message>
     <message><source>Load from file…</source><translation>Uit bestand laden…</translation></message>
@@ -375,6 +373,7 @@ Uitsluiting: %1</translation></message>
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>Tekstbestanden (*.txt *.cmd);;Alle bestanden (*)</translation></message>
     <message><source>Status</source><translation>Status</translation></message>
     <message><source>Import failed</source><translation>Importeren mislukt</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>De configuratie is gewijzigd. Controleer de huidige waarden en probeer het opnieuw.</translation></message>
     <message><source>Command import is not ready.</source><translation>Het importeren van opdrachten is nog niet gereed.</translation></message>
     <message><source>Nothing to import</source><translation>Geen opdrachten om te importeren</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>Geen uwfmgr-opdrachten gevonden in de invoer.</translation></message>
@@ -387,19 +386,22 @@ Uitsluiting: %1</translation></message>
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>Bestand %1 is groter dan 5 MB en is niet verwerkt. Filter het eerst handmatig.</translation></message>
     <message><source>Cannot read file</source><translation>Bestand kan niet worden gelezen</translation></message>
     <message><source>Could not open file %1: %2</source><translation>Mislukt: Bestand openen (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>Bestand %1 is geen geldige UTF-8-tekst en kon niet worden geïmporteerd.</translation></message>
     <message><source>Discard pending changes?</source><translation>Openstaande wijzigingen verwerpen?</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>%1 wijziging(en) zijn niet toegepast.
+Discard them and continue?</source><translation><numerusform>%n wijziging is niet toegepast.
 
-Deze verwerpen en doorgaan?</translation></message>
+Deze verwerpen en doorgaan?</numerusform><numerusform>%n wijzigingen zijn niet toegepast.
+
+Deze verwerpen en doorgaan?</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>Onvolledige uwfmgr-opdracht</translation></message>
     <message><source>Missing size argument (MB)</source><translation>Ontbrekend argument: Grootte (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>De grootte moet een niet-negatief geheel getal zijn (MB)</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>Voer een geheel getal van 0 tot en met %1 MB in. De maximale overlaygrootte moet minstens 1 MB zijn.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>Ontbrekend argument: Overlay · Type (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>Ongeldige waarde: Overlay · Type: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>Ontbrekend argument: Volume (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>Het volume moet een stationsletter zijn, zoals C:</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>Gebruik een stationsletter (%1), een volume-GUID-pad (%2) of een apparaatpad (%3).</translation></message>
     <message><source>Missing path argument</source><translation>Ontbrekend argument: Pad</translation></message>
     <message><source>Missing registry key argument</source><translation>Ontbrekend argument: Register · Sleutel</translation></message>
     <message><source>Unclosed double quote in command</source><translation>Niet-gesloten dubbele aanhalingstekens in opdracht</translation></message>
@@ -419,7 +421,6 @@ Deze verwerpen en doorgaan?</translation></message>
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>Volume %1: UWF Niet ondersteund</translation></message>
     <message><source>file exclusion</source><translation>Bestandsuitsluitingen</translation></message>
     <message><source>registry exclusion</source><translation>Registeruitsluitingen</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>Registeruitsluitingen zijn alleen beschikbaar op het ontbrekende registertabblad</translation></message>
     <message><source>Unsupported command</source><translation>Opdracht: Niet ondersteund</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>De overlaywidget tonen of verbergen.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: Ingeschakeld</translation></message>
@@ -517,17 +518,23 @@ Deze verwerpen en doorgaan?</translation></message>
     <message><source>Clear…</source><translation>Wissen…</translation></message>
     <message><source>Committing</source><translation>Vastleggen</translation></message>
     <message><source> · %1 selected</source><translation> · %1 geselecteerd</translation></message>
-    <message><source>%1 changes</source><translation>%1 wijzigingen</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n wijziging</numerusform><numerusform>%n wijzigingen</numerusform></translation></message>
     <message><source>%1 commands</source><translation>%1 opdrachten</translation></message>
-    <message><source>%1 items</source><translation>%1 items</translation></message>
-    <message><source>%1 items · %2</source><translation>%1 items · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>%1 openstaande wijzigingen</translation></message>
-    <message><source>%1 records</source><translation>%1 records</translation></message>
-    <message><source>%1 records · %2 total</source><translation>%1 records · %2 totaal</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n item</numerusform><numerusform>%n items</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n item · %1</numerusform><numerusform>%n items · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n openstaande wijziging</numerusform><numerusform>%n openstaande wijzigingen</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n record</numerusform><numerusform>%n records</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n record · %1 totaal</numerusform><numerusform>%n records · %1 totaal</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>%1 geselecteerd</translation></message>
-    <message><source>/ %1 files</source><translation>/ %1 bestanden</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln bestand</numerusform>
+            <numerusform>/ %Ln bestanden</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32-bits</translation></message>
     <message><source>64-bit</source><translation>64-bits</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;Uitgebracht onder de &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. De volledige voorwaarden staan in het meegeleverde LICENSE-bestand.&lt;/p&gt;&lt;p&gt;U mag de software onder GPL v3 verspreiden of wijzigen. De software wordt geleverd zoals deze is, zonder enige garantie.&lt;/p&gt;</translation></message>
@@ -672,7 +679,7 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
     <message><source>Line</source><translation>Regel</translation></message>
     <message><source>Local disk (%1)</source><translation>Lokale schijf (%1)</translation></message>
     <message><source>Log level</source><translation>Logboekniveau</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>Logboeken lezen mislukt. Probeer opnieuw of controleer de toegang tot het logbestand.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>Logboeken lezen mislukt. Probeer opnieuw te lezen of bekijk de foutdetails hieronder.</translation></message>
     <message><source>Maximize</source><translation>Maximaliseren</translation></message>
     <message><source>Message details</source><translation>Berichtdetails</translation></message>
     <message><source>Minimize</source><translation>Minimaliseren</translation></message>
@@ -841,7 +848,7 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
     <message><source>Try another search term.</source><translation>Probeer een andere zoekterm.</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>Schakel UWF uit en start opnieuw op voordat u het overlaytype of de maximale capaciteit wijzigt.</translation></message>
     <message><source>UI agent</source><translation>UI-agent</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1 regels</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n regel</numerusform><numerusform>UTF-8 · %n regels</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>De UWF-configuratie kon niet worden gelezen. Controleer of Unified Write Filter in Windows is geïnstalleerd en lees opnieuw.</translation></message>
     <message><source>UWF feature</source><translation>UWF-onderdeel</translation></message>
     <message><source>UWF filter</source><translation>UWF-filter</translation></message>
@@ -897,10 +904,7 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
 
     <message><source>Command processing result</source><translation>Resultaat van opdrachtverwerking</translation></message>
     <message><source>Copy command</source><translation>Opdracht kopiëren</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · %1 takken konden niet worden gelezen</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>%1 takken konden niet worden gelezen. Ga verder met gevonden inhoud of probeer alleen mislukte items opnieuw.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>%1 bestanden · %2 mappen</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>%1 waarden · %2 sleutels</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · %n tak kon niet worden gelezen</numerusform><numerusform> · %n takken konden niet worden gelezen</numerusform></translation></message>
     <message><source>Attempts</source><translation>Pogingen</translation></message>
     <message><source>Cancel remaining tasks</source><translation>Resterende taken annuleren</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>Alleen succesvol doorlopen inhoud vastleggen. Niet-gelezen takken blijven ongewijzigd.</translation></message>
@@ -949,8 +953,7 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
     <message><source>No operations succeeded</source><translation>Geen bewerkingen geslaagd</translation></message>
     <message><source>No targets to process</source><translation>Geen doelen om te verwerken</translation></message>
     <message><source>Commit interrupted</source><translation>Vastleggen onderbroken</translation></message>
-    <message><source>%1 items were not processed.</source><translation>%1 items zijn niet verwerkt.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>%1 registerbewerkingen zijn mislukt.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>%n item is niet verwerkt.</numerusform><numerusform>%n items zijn niet verwerkt.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>De map bestaat niet.</translation></message>
     <message><source>Access denied.</source><translation>Toegang geweigerd.</translation></message>
     <message><source>An item with this name already exists.</source><translation>Er bestaat al een item met deze naam.</translation></message>
@@ -1105,6 +1108,10 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>Wordt na toepassen bij de volgende start van kracht.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>Opgeslagen modus gebruiken</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1335,6 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>Het uitsluitingspad bevat tekens die UWF niet ondersteunt.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>Het uitsluitingspad overschrijdt de maximale lengte van UWF.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>Bestands- en registerwijzigingen kunnen niet worden vastgelegd terwijl HORM actief is.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>Schrijven naar het register is niet mogelijk terwijl HORM actief is.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>Schrijfbewerkingen naar het register kunnen niet permanent worden opgeslagen terwijl de modus voor alleen-lezenmedia actief is.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>Bestands- en registerwijzigingen kunnen niet worden vastgelegd terwijl de modus voor alleen-lezenmedia actief is.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>Onderschept schrijfbewerkingen naar fysieke media, inclusief metagegevens. Uitsluitingen omzeilen de beveiliging niet. Afzonderlijke bestands- en registerwijzigingen kunnen niet worden vastgelegd; Full Commit is een aparte globale bewerking.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>UWF-instellingen kunnen niet worden gewijzigd terwijl HORM actief is.</translation></message>
@@ -1424,7 +1429,6 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>Opgeslagen wijzigingen kunnen niet meer ongedaan worden gemaakt door opnieuw op te starten.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>Opgeslagen wijzigingen blijven behouden</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>De HORM-status is onbekend. Lees de status opnieuw voordat u doorgaat.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>De HORM-status is onbekend. Vernieuw de status voordat u doorgaat.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>De vastlegstatus of HORM-status is onbekend. Vernieuw de status voordat u doorgaat.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>De huidige UWF-status kon niet worden gelezen. Vernieuw de status voordat u doorgaat.</translation></message>
@@ -1535,7 +1539,6 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>Het configureren van de opslaglocatie en het vastleggen van het volledige volume vereisen verschillende huidige UWF-modi.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>Kies een opslagvolume voordat u de wijzigingen toepast.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>Het configureren van een opslaglocatie op schijf conflicteert met de gevraagde RAM-overlay.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>Pas de filterwijziging toe en start opnieuw op voordat u het volledige volume laat vastleggen.</translation></message>
     <message><source>Canceled</source><translation>Geannuleerd</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>Het beoordeelde opslagvolume is niet meer beschikbaar. Ga terug naar bewerken en kies een ander volume.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>Dit volume kan niet bij UWF worden geregistreerd omdat de opslagbus niet wordt ondersteund.</translation></message>
@@ -1546,7 +1549,9 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>Gepauzeerde items: %1 · Gepauzeerde bestanden: %2</translation></message>
     <message><source>Read-only ROM</source><translation>Alleen-lezen-ROM</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 wijzigingen · %2 opdrachten</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n opdracht</numerusform><numerusform>%n opdrachten</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>Het bestandssysteem kon niet worden vastgesteld. Bestandsuitsluitingen en het doorvoeren van wijzigingen per bestand zijn tijdelijk niet beschikbaar.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>U kunt wijzigingen in het register nog steeds vastleggen. Vastleggen per bestand is niet mogelijk omdat het bestandssysteem niet kon worden vastgesteld.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>Bestandssysteem %1: bestandsuitsluitingen en doorvoeren per bestand worden niet ondersteund.</translation></message>
     <message><source>Applying changes</source><translation>Wijzigingen toepassen</translation></message>
     <message><source>Automatic commits paused</source><translation>Automatisch doorvoeren gepauzeerd</translation></message>
@@ -1564,8 +1569,218 @@ Beheer volumebeveiliging, overlay, uitsluitingen en klaargezette bestanden.</tra
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>Drempelwijzigingen vereisen het doorvoeren van het register, wat niet beschikbaar is in alleen-lezen ROM.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Wachten tot Windows klaar is. Dit kan even duren.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM is uitgeschakeld. Automatisch doorvoeren van klaargezette bestanden is gepauzeerd tot de herstart. Handmatige bewerkingen volgen de huidige UWF-mogelijkheden.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>Deze configuratiemomentopname bevat instellingen waarvoor UWF in de huidige sessie uitgeschakeld moet zijn. Schakel UWF uit en start opnieuw op voordat u deze uitvoert.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>Acties voor de huidige sessie (HORM, FullCommit en het opnieuw instellen van de persistente overlay; exporteer ze via Openstaande wijzigingen)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>Het in bulk opheffen van de beveiliging vereist bevestiging van het volledige volumebereik voor de volgende sessie.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>De modus Alleen-lezen media kan op deze host niet worden geverifieerd, waardoor gewone UWF-instellingen op het beveiligde systeemvolume mogelijk niet blijvend worden opgeslagen. Schakel UWF uit en start opnieuw voordat u ze wijzigt.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>De volume-inventaris voor de volgende sessie is onvolledig; offline of niet-opgesomde volumes kunnen ontbreken.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>De configuratie van het volume voor de volgende sessie kon niet worden bevestigd. Vernieuw voordat u uitsluitingen verwijdert.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>De huidige beveiligingsstatus van het volume kon niet worden bevestigd. Vernieuw voordat u de overlay bekijkt.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>De huidige beveiligingsstatus van het volume kon niet worden bevestigd. Vernieuw voordat u wijzigingen vastlegt.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>Er kan niet worden bevestigd dat uitsluitingen schrijfbewerkingen blijvend opslaan zolang de huidige overlay-vlaggen niet worden ondersteund.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>Het systeem heeft het verwijderverzoek geaccepteerd, maar de doelstatus kon niet worden gecontroleerd: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>Verwijdering van de service voor de uitgebreide modus is aangevraagd, maar de uiteindelijke servicestatus kon niet worden gecontroleerd.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>Verwijdering van de service voor de uitgebreide modus is aangevraagd, maar er zijn nog resten van de service of configuratie aanwezig.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>Laatst waargenomen gebruik</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>Fout bij vernieuwen van gebruik</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>Kan niet bij de service voor de uitgebreide modus bevestigen dat automatische bestandscommits worden overgeslagen. De directe energieactie is geannuleerd.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>Meerdere vermeldingen in deze map verschillen alleen in hoofdlettergebruik (%1 en %2) en kunnen door UWF niet eenduidig worden vastgelegd.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · %n bovenliggende map of sleutel behouden</numerusform>
+            <numerusform> · %n bovenliggende mappen of sleutels behouden</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>%n tak kon niet worden gelezen. Ga verder met gevonden inhoud of probeer alleen mislukte items opnieuw.</numerusform>
+            <numerusform>%n takken konden niet worden gelezen. Ga verder met gevonden inhoud of probeer alleen mislukte items opnieuw.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n bestand</numerusform>
+            <numerusform>%n bestanden</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n map</numerusform>
+            <numerusform>%n mappen</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n item staat al in de uitsluitingslijst.</numerusform>
+            <numerusform>%n items staan al in de uitsluitingslijst.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n sleutel</numerusform>
+            <numerusform>%n sleutels</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>%n registerbewerking is mislukt.</numerusform>
+            <numerusform>%n registerbewerkingen zijn mislukt.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n waarde</numerusform>
+            <numerusform>%n waarden</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n vermelding opgeslagen in:
+%1</numerusform>
+            <numerusform>%n vermeldingen opgeslagen in:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>De hoofdmap van een volume kan niet worden verwijderd.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>Staat al in de uitsluitingslijst: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>Alleen verwerkbare doelen verwijderen en doorvoeren. Overgeslagen items en hun bovenliggende mappen of sleutels blijven behouden.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>Registerwijzigingen uit de actieve hive verwijderen en doorvoeren. Dit kan niet ongedaan worden gemaakt.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Opslaglocatie van Disk-overlay</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Kritieke drempelwaarde van overlay bereikt. Opnieuw opstarten behoudt persistente overlaygegevens; wis de persistente overlay of pas de overlay-instellingen aan.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Waarschuwingsdrempel van overlay bereikt. Opnieuw opstarten behoudt persistente overlaygegevens; wis de persistente overlay of pas de overlay-instellingen aan.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>Registersleutel niet gevonden: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>Selecteer een submap in plaats van de hoofdmap van het volume.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>Sommige wijzigingen zijn mogelijk al geschreven. De systeemstatus wordt automatisch vernieuwd; open Controleren en toepassen opnieuw om de overige wijzigingen nogmaals te proberen.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>Sommige bovenliggende mappen of sleutels blijven behouden</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>De eerder geselecteerde registersleutel is niet meer beschikbaar.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>De eerder geselecteerde registerwaarde is niet meer beschikbaar.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>Deze registersleutel kan in deze modus niet worden geselecteerd: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1 (al geconfigureerd)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>Een geconfigureerde waarschuwings- of kritieke drempel is gelijk aan of hoger dan de maximale overlaycapaciteit en wordt mogelijk nooit geactiveerd voordat de overlay vol raakt.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>Een volumehoofdmap wordt alleen voor diagnose weergegeven en kan niet worden vastgelegd.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>Wissen van persistente gegevens bij volgende start annuleren</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>Annuleert het geplande wisverzoek. Omdat UWF voor de volgende start is uitgeschakeld, wordt de persistente overlay niet geladen.</translation></message>
+    <message><source>Critical Off</source><translation>Kritiek Uit</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>Schakelt UWF bij de volgende start uit en heft de huidige beperkingen voor alleen-lezen media direct op.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>Het uitschakelen van UWF heft de vastlegbeperkingen voor alleen-lezen media direct op voor de rest van deze opstartsessie en blokkeert het vastleggen van het volledige volume en HORM tot na opnieuw opstarten.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>HORM inschakelen en de UWF-beveiliging wijzigen kunnen niet samen worden toegepast.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>Volledig volume vastleggen en de UWF-beveiliging wijzigen kunnen niet samen worden toegepast. Pas eerst volledig volume vastleggen toe en wijzig daarna de UWF-beveiliging.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>Volledig volume vastleggen staat in afwachting in het concept en is nog niet gestart. Bevestigen verwijdert dit uit het concept.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>De modus Volledig volume vastleggen is actief; afzonderlijke bestands- en registervastleggingen zijn niet beschikbaar.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>De modus Volledig volume vastleggen is actief; nieuwe wijzigingen worden rechtstreeks opgeslagen. Alleen verwijderen uit het register blijft beschikbaar.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>HORM is nog niet ingeschakeld. Bevestigen verwijdert de geplande inschakeling uit het concept zonder het systeem te wijzigen.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>HORM is nog actief in de huidige sessie. Bevestigen verwijdert de geplande uitschakeling uit het concept zonder het systeem te wijzigen.</translation></message>
+    <message><source>Last refresh error</source><translation>Laatste vernieuwingsfout</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>Volgende sessie: nog steeds gedekt door %1</translation></message>
+    <message><source>Not processed</source><translation>Niet verwerkt</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>Niet verwerkt omdat de bewerking is geannuleerd.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>Niet verwerkt omdat de bewerking is onderbroken.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>De modus Alleen-lezen media vereist RAM. Schakel deze uit in de geavanceerde overlay-instellingen voordat u toepast.</translation></message>
+    <message><source>Remove from draft</source><translation>Uit concept verwijderen</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>Geplande HORM-uitschakeling uit concept verwijderen?</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>Geplande HORM-inschakeling uit concept verwijderen?</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>Gepland volledig volume vastleggen uit concept verwijderen?</translation></message>
+    <message><source>Restore for next session</source><translation>Herstellen voor volgende sessie</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>Expliciet behouden (overschrijft standaardinstelling voor schijfoverlay). Wordt na toepassen bij de volgende start van kracht.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>Actief in compatibiliteitsmodus. Deze Windows-editie ondersteunt Unified Write Filter mogelijk niet; controleer de beschikbaarheid of lees opnieuw.</translation></message>
+    <message><source>Suppressed until restart</source><translation>Onderdrukt tot opnieuw opstarten</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>De UWF-filterstatus is tijdens deze opstartsessie al gewijzigd. Start opnieuw op voordat u volledig volume vastleggen gebruikt.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>Deze configuratiemomentopname bevat instellingen waarvoor UWF in de huidige sessie uitgeschakeld moet zijn. Schakel UWF uit en start opnieuw op voordat u deze uitvoert. Bestands- en registeruitsluitingen in dit script worden toegevoegd en verwijderen geen bestaande uitsluitingen.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>Deze map bevindt zich op een door UWF beveiligd volume, waardoor UWF.ini naar de overlay is geschreven. Leg UWF.ini vast op schijf om het na opnieuw opstarten te behouden (het toevoegen van een bestandsuitsluiting wordt pas na opnieuw opstarten van kracht).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>Dit pad valt onder een bestandsuitsluiting van de huidige sessie en kan niet worden vastgelegd.
+Uitsluiting: %1</translation></message>
+    <message><source>Warning Off</source><translation>Waarschuwing Uit</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>Deze configuratiemomentopname bevat instellingen waarvoor UWF in de huidige sessie uitgeschakeld moet zijn. Schakel UWF uit en start opnieuw op voordat u deze uitvoert. Dit script bevat expliciete verwijderingen van uitsluitingen uit openstaande wijzigingen; overige bestaande bestands- en registeruitsluitingen blijven behouden.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>Deze map bevindt zich op een door UWF beveiligd volume, waardoor UWF.ini naar de overlay is geschreven en na opnieuw opstarten verloren gaat. Afzonderlijke bestandsvastleggingen zijn niet beschikbaar voor deze locatie; kopieer UWF.ini vóór het opnieuw opstarten naar een onbeveiligd volume.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>Kan geen toegang krijgen tot registersleutel %1: %2</translation></message>
+    <message><source>Files or folders…</source><translation>Bestanden of mappen…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>Blader en selecteer bestanden of mappen om aan de uitsluitingslijst toe te voegen.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>Blader en selecteer een registersleutel om aan de uitsluitingslijst toe te voegen.</translation></message>
+    <message><source>Enter path…</source><translation>Pad invoeren…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>Voer een bestands- of mappad in om aan de uitsluitingslijst toe te voegen.</translation></message>
+    <message><source>Add file exclusion</source><translation>Bestandsuitsluiting toevoegen</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>Voer een bestands- of mappad op dit volume in. Paden die nog niet bestaan zijn toegestaan.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>Voer een registersleutelpad onder HKEY_LOCAL_MACHINE in. Sleutels die nog niet bestaan zijn toegestaan.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>Accepteert een volledig pad op %1 of een volumerelatief pad dat begint met \.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>Voer een volumerelatief pad in dat begint met \.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>Voer een pad op dit volume in.</translation></message>
+    <message><source>Example: %1</source><translation>Voorbeeld: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>Paden die eindigen op een backslash sluiten bestanden in de map niet uit. Verwijder de afsluitende backslash om de map en inhoud uit te sluiten.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>Sleutels die eindigen op een backslash sluiten subsleutels of waarden niet uit. Verwijder de afsluitende backslash om de sleutel en subsleutels uit te sluiten.</translation></message>
+    <message><source>Will be added as</source><translation>Wordt toegevoegd als</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>Bladeren vereist een stationsletter. Voer in plaats daarvan een volumerelatief pad in.</translation></message>
 </context>
 </TS>

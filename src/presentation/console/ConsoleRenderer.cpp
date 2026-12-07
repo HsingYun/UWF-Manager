@@ -25,28 +25,10 @@ std::string lineText(const std::string_view input) {
   }
   return text;
 }
-std::string_view effectName(const compat::Effect effect) {
-  switch (effect) {
-    case compat::Effect::None:
-      return "None";
-    case compat::Effect::Confirmed:
-      return "Confirmed";
-    case compat::Effect::Uncertain:
-      return "Uncertain";
-  }
-  return "Unknown";
-}
 std::string failureText(const compat::Failure& failure) {
   std::string text = "Error: " + std::string(app::consoleFailureSummary(failure.kind));
   const auto diagnostic = std::find_if(failure.diagnostics.rbegin(), failure.diagnostics.rend(), [](const compat::Diagnostic& item) { return item.code != 0; });
-  if (diagnostic != failure.diagnostics.rend()) {
-    const auto code = diagnostic->code;
-    // HRESULTs may be sign-extended or unsigned; wider native codes retain their full value.
-    if (code >= std::numeric_limits<std::int32_t>::min() && code <= std::numeric_limits<std::uint32_t>::max())
-      text += std::format(" (0x{:08X})", static_cast<std::uint32_t>(code));
-    else
-      text += std::format(" (0x{:X})", static_cast<std::uint64_t>(code));
-  }
+  if (diagnostic != failure.diagnostics.rend()) text += " (" + formatConsoleDiagnosticCode(diagnostic->code) + ')';
   return text;
 }
 std::size_t fieldWidth(const app::ConsoleSection& section) {
@@ -69,6 +51,8 @@ void appendSection(std::string& block, const app::ConsoleSection& section, const
 }  // namespace
 ConsoleText renderConsoleResult(const app::ConsoleCommandResult& result) {
   ConsoleText text;
+  text.exitCode = result.exitCode;
+  text.effect = result.effect;
   const auto appendBlock = [&](const std::string& block) {
     if (block.empty()) return;
     if (!text.output.empty()) text.output += '\n';
@@ -76,10 +60,10 @@ ConsoleText renderConsoleResult(const app::ConsoleCommandResult& result) {
   };
   std::string heading;
   if (!result.title.empty()) heading = lineText(result.title) + '\n';
-  if (result.failedReads > 0)
-    heading += std::format("Status: {} ({} failed observations{})\n", result.successfulReads > 0 ? "Partially read" : "Read failed", result.failedReads,
-                           result.interrupted ? "; interrupted" : "");
-  else if (result.interrupted && result.successfulReads > 0)
+  if (result.reads.failed > 0)
+    heading += std::format("Status: {} ({} failed observations{})\n", result.reads.succeeded > 0 ? "Partially read" : "Read failed", result.reads.failed,
+                           result.reads.interrupted ? "; interrupted" : "");
+  else if (result.reads.interrupted && result.reads.succeeded > 0)
     heading += "Status: Partially read (interrupted)\n";
   appendBlock(heading);
   std::size_t width = 0;
@@ -94,24 +78,23 @@ ConsoleText renderConsoleResult(const app::ConsoleCommandResult& result) {
   appendBlock(notes);
   for (const auto& warning : result.warnings) text.error += "Warning: " + lineText(warning) + '\n';
   if (result.failure) {
-    text.error += failureText(*result.failure) + '\n';
-    if (!result.publicReason.empty()) text.error += "Reason: " + lineText(result.publicReason) + '\n';
-    text.error += "Effect: " + std::string(effectName(result.effect)) + '\n';
+    text.error += failureText(result.failure->primary) + '\n';
+    if (!result.failure->publicReason.empty()) text.error += "Reason: " + lineText(result.failure->publicReason) + '\n';
+    text.error += "Effect: " + std::string(consoleEffectName(result.effect)) + '\n';
     if (result.effect != compat::Effect::None) text.error += "The operation may have applied changes. Check state before retrying.\n";
   }
   return text;
 }
-int publishConsoleResult(const app::ConsoleCommandResult& result, const ConsoleTextWriter& output, const ConsoleTextWriter& error) {
-  const auto text = renderConsoleResult(result);
+int writeConsoleStreams(const ConsoleText& text, const ConsoleTextWriter& output, const ConsoleTextWriter& error) {
   std::string outputFailure;
   try {
     if (!text.output.empty()) output(text.output);
   } catch (const std::exception& failure) {
     logConsoleOutputFailure("WriteStandardOutput", failure.what());
     app::ConsoleCommandResult failedOutput;
-    failedOutput.effect = result.effect;
-    failedOutput.failure = compat::Failure{compat::ErrorKind::Failed, result.effect, "Could not write standard output", {}};
-    failedOutput.publicReason = "Could not write standard output";
+    failedOutput.effect = text.effect;
+    failedOutput.failure = app::ConsoleFailureSummary{
+        compat::Failure{compat::ErrorKind::Failed, text.effect, "Could not write standard output", {}}, {}, "Could not write standard output"};
     outputFailure = renderConsoleResult(failedOutput).error;
   }
   try {
@@ -120,6 +103,6 @@ int publishConsoleResult(const app::ConsoleCommandResult& result, const ConsoleT
     logConsoleOutputFailure("WriteStandardError", failure.what());
     return app::consoleFailureExitCode(compat::ErrorKind::Failed);
   }
-  return outputFailure.empty() ? result.exitCode : app::consoleFailureExitCode(compat::ErrorKind::Failed);
+  return outputFailure.empty() ? text.exitCode : app::consoleFailureExitCode(compat::ErrorKind::Failed);
 }
 }  // namespace uwf::console

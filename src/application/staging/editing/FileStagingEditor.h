@@ -20,7 +20,7 @@ class FileStagingEditor final : public FileStagingEditing {
   [[nodiscard]] const QString& driveLetter() const override { return m_driveLetter; }
   [[nodiscard]] const QList<FileStagingEntry>& entries() const override { return m_entries; }
   [[nodiscard]] QList<FileStagingEntry> baselineEntries() const override;
-  [[nodiscard]] bool storageAvailable() const override { return m_storageAvailable; }
+  [[nodiscard]] bool storageAvailable() const override { return m_storageError.isEmpty(); }
   [[nodiscard]] const QString& storageError() const override { return m_storageError; }
   void load() override;
   [[nodiscard]] bool busy() const override { return m_draft && m_draft->busy(); }
@@ -35,16 +35,22 @@ class FileStagingEditor final : public FileStagingEditing {
     QList<FileStagingRejection> rejections;
     bool changed = false;
   };
+  struct StagingEditContext {
+    const QString& driveLetter;
+    const std::shared_ptr<const CommitTraversalSource>& source;
+    const std::function<std::optional<QString>(const FileStagingEntry&)>& conflict;
+    const std::function<bool()>& current;
+  };
   enum class Update { Load, Add, Remove, Restore };
   FileStagingPreparation prepareUpdate(Update update, QList<FileStagingEntry> entries = {}, QStringList paths = {});
-  static std::optional<Candidate> prepareEntries(Update update, const QList<FileStagingEntry>& entries, const QList<FileStagingEntry>& baseline,
-                                                 const QList<FileStagingEntry>& selected, const QStringList& paths, const QString& driveLetter,
-                                                 const std::shared_ptr<const CommitTraversalSource>& source,
-                                                 const std::function<std::optional<QString>(const FileStagingEntry&)>& conflict,
-                                                 const std::function<bool()>& current);
+  static std::optional<Candidate> prepareAdd(const QList<FileStagingEntry>& entries, const QList<FileStagingEntry>& selected,
+                                             const StagingEditContext& context);
+  static std::optional<Candidate> prepareRemove(const QList<FileStagingEntry>& entries, const QList<FileStagingEntry>& coveredBaseline,
+                                                const QStringList& paths, const StagingEditContext& context);
+  static std::optional<Candidate> prepareRestore(const QList<FileStagingEntry>& entries, const QList<FileStagingEntry>& baseline, const QStringList& paths,
+                                                 const StagingEditContext& context);
   void setStorageUnavailable(const QString& error, std::uint64_t generation);
   void reportUpdateFailure(const QString& error);
-  void reject(FileStagingRejection::Kind kind, QString detail = {});
 
   QString m_driveLetter;
   FileStagingScope m_scope;
@@ -54,7 +60,6 @@ class FileStagingEditor final : public FileStagingEditing {
   QList<FileStagingEntry> m_baselineEntries;
   QList<FileStagingEntry> m_entries;
   QString m_storageError;
-  bool m_storageAvailable = true;
   std::uint64_t m_loadGeneration = 0;
   std::uint64_t m_editGeneration = 0;
 };

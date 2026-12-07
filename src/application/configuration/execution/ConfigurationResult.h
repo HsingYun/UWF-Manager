@@ -14,6 +14,12 @@ void mergeConfigurationResult(ConfigurationApplyResult& result, ConfigurationApp
 
 // Add NotAttempted receipts for planned operations that have no receipt.
 // Repeating completion at a repository or orchestration boundary is idempotent.
-void completeConfigurationResult(ConfigurationApplyResult& result, const ConfigurationPlan& plan);
+void completeConfigurationResult(ConfigurationApplyResult& result, const std::vector<ConfigurationOperation>& operations);
+inline void completeConfigurationResult(ConfigurationApplyResult& result, const ConfigurationPlan& plan) {
+  completeConfigurationResult(result, plan.operations());
+}
+
+// Format a step receipt on the UI thread using ApplicationText::tr().
+[[nodiscard]] QString formatConfigurationStep(const ConfigurationStepResult& step);
 
 }  // namespace uwf::app

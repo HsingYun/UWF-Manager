@@ -57,6 +57,11 @@ inline std::vector<Slot> capabilitySlots() {
           {"SetOverlayOption.ReadOnlyMedia", SetOverlayOption{OverlayOption::ReadOnlyMedia, true}, false},
           {"GetOverlayUsage", GetOverlayUsage{}, false},
           {"GetVolumes", GetVolumes{}, false},
+          {"GetVolume", GetVolume{volume}, false},
+          {"GetAllProtected", GetAllProtected{}, false},
+          {"GetAllUnprotected", GetAllUnprotected{}, false},
+          {"ProtectAll", ProtectAll{}, false},
+          {"UnprotectAll", UnprotectAll{}, false},
           {"AddVolume", AddVolume{volume, {}}, false},
           {"RemoveVolume", RemoveVolume{volume}, false},
           {"SetVolume.Protected", SetVolume{volume, VolumeProperty::Protected, true}, false},
@@ -89,18 +94,18 @@ inline std::vector<Slot> capabilitySlots() {
 inline constexpr std::array<std::uint32_t, 32> flags{0,   1,   2,   3,   4,   5,   6,   7,   256, 257, 258, 259, 260, 261, 262, 263,
                                                      512, 513, 514, 515, 516, 517, 518, 519, 768, 769, 770, 771, 772, 773, 774, 775};
 inline constexpr std::array<std::uint32_t, 16> dispositions{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-// Captured truth table, uwfcfgmgmt.dll:0x1b830 -> uwfvol.sys:0x3110.
-// With loaded ROM, disposition 0 starts; mask 0x4 acknowledges a no-op; other nonzero dispositions reject.
+// Expected FullCommit admission under loaded ROM:
+// disposition 0 starts; mask 0x4 acknowledges a no-op; other nonzero dispositions reject.
 inline constexpr std::array<char, 16> fullCommitRom{'A', 'R', 'R', 'R', 'A', 'A', 'A', 'A', 'R', 'R', 'R', 'R', 'A', 'A', 'A', 'A'};
-// uwfcfgmgmt.dll:0x1b410, loaded-ROM disposition-1 request: masks 0x1/0x4 admit;
-// mask 0x2 alone and opaque-only masks reject. Matching Next state bypasses the raw export.
+// Expected filter-change admission under loaded ROM: masks 0x1/0x4 admit;
+// mask 0x2 alone and opaque-only masks reject. Matching Next state bypasses the write.
 inline constexpr std::array<char, 16> filterRom{'A', 'A', 'R', 'A', 'A', 'A', 'A', 'A', 'R', 'A', 'R', 'A', 'A', 'A', 'A', 'A'};
 // HORM enable requires flags exactly 4; any additional opaque bit rejects.
 inline constexpr std::array<char, 32> hormFlags{'R', 'R', 'R', 'R', 'A', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R',
                                                 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R', 'R'};
 inline constexpr std::array<char, 32> loadedRom{'N', 'N', 'N', 'N', 'Y', 'Y', 'Y', 'Y', 'N', 'N', 'N', 'N', 'Y', 'Y', 'Y', 'Y',
                                                 'N', 'N', 'N', 'N', 'Y', 'Y', 'Y', 'Y', 'N', 'N', 'N', 'N', 'Y', 'Y', 'Y', 'Y'};
-inline std::vector<bool> completions(const Fact<bool>& fact) { return fact.value ? std::vector<bool>{*fact.value} : std::vector<bool>{false, true}; }
+inline std::vector<bool> completions(const std::optional<bool>& fact) { return fact ? std::vector<bool>{*fact} : std::vector<bool>{false, true}; }
 // Match partial bit facts without applying UWF policy.
 inline bool compatible(const BitFacts& fact, std::uint32_t full) {
   if ((fact.valueBits & ~fact.knownMask) != 0) return true;

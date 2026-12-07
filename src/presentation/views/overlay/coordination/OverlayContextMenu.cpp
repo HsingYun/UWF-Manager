@@ -4,6 +4,7 @@
 
 #include <QAction>
 #include <QFont>
+#include <QPointer>
 #include <QWidgetAction>
 
 #include "presentation/appearance/I18n.h"
@@ -43,7 +44,6 @@ OverlayContextMenu::OverlayContextMenu(QWidget* parent) : CommandMenu(parent) {
     });
   }
   connect(this, &QMenu::aboutToShow, this, &OverlayContextMenu::retranslate);
-  retranslate();
   updateActionAvailability();
   I18n::bind(this, [this] { retranslate(); });
 }
@@ -79,8 +79,10 @@ QWidgetAction* OverlayContextMenu::addUsageWidget(QWidget* widget) {
 
 void OverlayContextMenu::execAt(const QPoint& position) {
   // Actions that can hide the HUD run after the modal menu releases its grab.
+  const QPointer<OverlayContextMenu> self(this);
   m_deferSignals = true;
   QAction* selected = QMenu::exec(position);
+  if (!self) return;
   m_deferSignals = false;
   dispatch(selected);
 }

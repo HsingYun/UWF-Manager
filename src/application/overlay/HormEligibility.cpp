@@ -5,32 +5,38 @@
 #include "domain/uwf/model/UwfModel.h"
 
 namespace uwf::app {
-HormEligibility evaluateHormEligibility(const OverlayMaintenanceSnapshot& snapshot, const bool enabled) {
+HormEligibility evaluateHormEligibility(const OverlayMaintenanceDetails& snapshot, const OverlayPolicySession& current,
+                                        const core::IndividualCommitState& runtime, const bool enabled) {
+  const auto filterEnabled = current.filterEnabled.observedValue();
+  const auto overlayType = current.overlayType.observedValue();
+  const auto flags = current.flags.observedValue();
   std::optional<bool> rom;
-  if (snapshot.currentOverlayType && snapshot.currentFlags)
-    rom = core::overlayTypeFromValue(snapshot.currentOverlayType) == core::OverlayType::RAM && snapshot.currentFlags->raw == OverlayFlags::ReadOnlyMedia;
-  HormEligibility result{{snapshot.filterEnabled, rom, snapshot.hibernationAvailable, snapshot.allVolumesProtected}};
+  const bool incompatibleType = overlayType && core::overlayTypeFromValue(overlayType) != core::OverlayType::RAM;
+  const bool incompatibleFlags = flags && flags->raw != OverlayFlags::ReadOnlyMedia;
+  if (incompatibleType || incompatibleFlags)
+    rom = false;
+  else if (overlayType && flags)
+    rom = true;
+  HormEligibility result{{filterEnabled, rom, snapshot.horm.hibernationAvailable, snapshot.horm.allVolumesProtected}};
   const auto reject = [&](const HormIssue issue, const std::optional<HormRequirement> requirement = {}) {
     result.issue = issue;
     result.blockingRequirement = requirement;
     return result;
   };
-  if (!snapshot.hormCapability.canAttempt()) return reject(HormIssue::Unsupported);
-  if (!snapshot.hormEnabled) return reject(HormIssue::StateUnknown);
+  if (!snapshot.capabilities.horm.canAttempt()) return reject(HormIssue::Unsupported);
+  if (!runtime.hormEnabled) return reject(HormIssue::StateUnknown);
   // Disabling and already-matching requests must not inherit enable checks.
-  if (!enabled || *snapshot.hormEnabled) return result;
+  if (!enabled || *runtime.hormEnabled) return result;
   // An inactive filter has no control device or active-volume observations.
   // Report the known prerequisite before requiring those runtime facts.
-  if (snapshot.filterEnabled == false) return reject(HormIssue::FilterDisabled, HormRequirement::FilterEnabled);
-  if (snapshot.overlayCommit == true) return reject(HormIssue::FullCommitActive);
-  if (snapshot.romDisposition && *snapshot.romDisposition != 0) return reject(HormIssue::ProtectionStateChanged);
-  if (snapshot.currentOverlayType && core::overlayTypeFromValue(snapshot.currentOverlayType) != core::OverlayType::RAM)
-    return reject(HormIssue::OverlayNotRam, HormRequirement::ReadOnlyMedia);
-  if (snapshot.currentFlags && snapshot.currentFlags->raw != OverlayFlags::ReadOnlyMedia)
-    return reject(HormIssue::ConfigurationIncompatible, HormRequirement::ReadOnlyMedia);
-  if (snapshot.hibernationAvailable == false) return reject(HormIssue::HibernationUnavailable, HormRequirement::Hibernation);
-  if (snapshot.allVolumesProtected == false) return reject(HormIssue::VolumesUnprotected, HormRequirement::VolumeProtection);
-  if (!snapshot.romDisposition) return reject(HormIssue::PrerequisitesUnknown);
+  if (filterEnabled == false) return reject(HormIssue::FilterDisabled, HormRequirement::FilterEnabled);
+  if (runtime.fullCommitActive()) return reject(HormIssue::FullCommitActive);
+  if (runtime.romDisposition && *runtime.romDisposition != 0) return reject(HormIssue::ProtectionStateChanged);
+  if (incompatibleType) return reject(HormIssue::OverlayNotRam, HormRequirement::ReadOnlyMedia);
+  if (incompatibleFlags) return reject(HormIssue::ConfigurationIncompatible, HormRequirement::ReadOnlyMedia);
+  if (snapshot.horm.hibernationAvailable == false) return reject(HormIssue::HibernationUnavailable, HormRequirement::Hibernation);
+  if (snapshot.horm.allVolumesProtected == false) return reject(HormIssue::VolumesUnprotected, HormRequirement::VolumeProtection);
+  if (!runtime.romDisposition) return reject(HormIssue::PrerequisitesUnknown);
   for (std::size_t index = 0; index != result.requirements.size(); ++index)
     if (!result.requirements[index]) return reject(HormIssue::PrerequisitesUnknown, static_cast<HormRequirement>(index));
   return result;

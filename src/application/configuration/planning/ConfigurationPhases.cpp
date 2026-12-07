@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
+#include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 #include "application/configuration/contracts/ConfigurationPlan.h"
-#include "application/configuration/overlay/OverlayPolicyConstraints.h"
 #include "application/overlay/HormEligibility.h"
 #include "application/overlay/contracts/MaintenanceValidation.h"
+#include "application/overlay/policy/OverlayPolicyConstraints.h"
 #include "domain/uwf/policies/ConfigurationModePolicy.h"
-#include "domain/uwf/policies/OverlayWritePlan.h"
+#include "domain/uwf/policies/OverlayPolicy.h"
+#include "domain/uwf/policies/UwfConstraints.h"
 
 namespace uwf::app {
 namespace {
@@ -19,35 +22,49 @@ namespace {
                             .message = message});
 }
 template <typename T>
-T observed(const PolicyObservation<T>& field, OverlayProperty node) {
-  if (field.status == PolicyObservationStatus::Available && field.value) return *field.value;
-  if (field.failure) throw OverlayPolicyError(*field.failure);
+const T& requireObserved(const PolicyObservation<T>& field, OverlayProperty node) {
+  if (const auto* value = field.valuePtr()) return *value;
+  if (const auto* failure = field.failure()) throw OverlayPolicyError(*failure);
   reject(node, "Required overlay baseline has not been observed");
+}
+core::OverlayConfig observedOverlay(const ConfigurationPlan& plan, const OverlayPolicySnapshot& policy) {
+  auto overlay = plan.snapshot.next.overlay;
+  if (const auto* type = policy.next.overlayType.valuePtr()) overlay.type = core::overlayTypeFromValue(*type);
+  if (plan.maintenance.storageVolume) overlay.maximumSizeMb = plan.reviewedOverlayCapacity().value_or(overlay.maximumSizeMb);
+  return overlay;
+}
+core::ConfigurationModeState reviewedMode(const ConfigurationPlan& plan) {
+  if (plan.snapshot.uwfAvailable) return plan.policySnapshot.configurationModeState(plan.snapshot);
+  core::ConfigurationModeState mode;
+  mode.filterEnabled = plan.policySnapshot.current.filterEnabled.observedValue();
+  if (plan.maintenanceSnapshot) {
+    mode.systemVolumeProtected = plan.maintenanceSnapshot->systemVolumeProtected;
+    mode.runtime = plan.maintenanceSnapshot->runtimeState();
+  }
+  mode.runtime = plan.policySnapshot.currentCommitState(mode.runtime);
+  return mode;
+}
+bool filterChangeRequested(const ConfigurationPlan& plan) {
+  return plan.changes.setFilterEnabled && (!plan.snapshot.uwfAvailable || *plan.changes.setFilterEnabled != plan.snapshot.next.filter.enabled);
 }
 }  // namespace
 
-OverlayPolicySnapshot fillOverlayPolicyObservations(OverlayPolicySnapshot policy, const OverlayMaintenanceSnapshot& maintenance) {
-  const auto fill = [](auto& field, const auto& value) {
-    if (field.status == PolicyObservationStatus::Unobserved && value) field = {PolicyObservationStatus::Available, value};
-  };
-  fill(policy.current.filterEnabled, maintenance.filterEnabled);
-  fill(policy.current.overlayType, maintenance.currentOverlayType);
-  fill(policy.next.overlayType, maintenance.nextOverlayType);
-  fill(policy.current.flags, maintenance.currentFlags);
-  fill(policy.next.flags, maintenance.nextFlags);
-  return policy;
+std::optional<std::uint32_t> ConfigurationPlan::reviewedOverlayCapacity() const {
+  if (snapshot.uwfAvailable) return snapshot.next.overlay.maximumSizeMb;
+  return maintenanceSnapshot ? maintenanceSnapshot->storage.maximumOverlaySize : std::nullopt;
 }
-OverlayPolicySnapshot configurationOverlayBaseline(const ConfigurationPlan& plan) {
-  return plan.maintenance.storageVolume && plan.maintenanceSnapshot ? fillOverlayPolicyObservations(plan.policySnapshot, *plan.maintenanceSnapshot)
-                                                                    : plan.policySnapshot;
+core::OverlayConfig ConfigurationPlan::overlayBaseline() const { return observedOverlay(*this, policySnapshot); }
+bool preservesDiskPassthroughOffOnFilterChange(const ConfigurationPlan& plan, const OverlayPolicySnapshot& baseline) {
+  return baseline.transportAvailable && filterChangeRequested(plan) && baseline.current.filterEnabled.observedValue() != true &&
+         !plan.maintenance.storageVolume && (!plan.changes.setOverlay.type || *plan.changes.setOverlay.type == core::OverlayType::Disk) &&
+         !plan.overlayPolicy.passthrough.has_value() && core::overlayTypeFromValue(baseline.next.overlayType.observedValue()) == core::OverlayType::Disk &&
+         baseline.next.flags.observedValue() && !baseline.next.flags.observedValue()->passthrough();
 }
-ConfigurationOverlayTarget configurationOverlayTarget(const ConfigurationPlan& plan) {
-  const auto baseline = configurationOverlayBaseline(plan);
-  auto overlay = plan.snapshot.next.overlay;
-  if (plan.maintenance.storageVolume && plan.maintenanceSnapshot && plan.maintenanceSnapshot->maximumOverlaySize)
-    overlay.maximumSizeMb = *plan.maintenanceSnapshot->maximumOverlaySize;
-  auto type = baseline.next.overlayType.value ? core::overlayTypeFromValue(*baseline.next.overlayType.value) : overlay.type;
-  auto flags = baseline.next.flags.status == PolicyObservationStatus::Available ? baseline.next.flags.value : std::nullopt;
+OverlayConfigurationTarget configurationOverlayTarget(const ConfigurationPlan& plan) { return configurationOverlayTarget(plan, plan.policySnapshot); }
+OverlayConfigurationTarget configurationOverlayTarget(const ConfigurationPlan& plan, const OverlayPolicySnapshot& baseline) {
+  auto overlay = observedOverlay(plan, baseline);
+  auto type = overlay.type;
+  auto flags = baseline.next.flags.observedValue();
   std::uint32_t flagMask = 0;
   if (plan.maintenance.storageVolume) {
     flagMask |= core::overlayStorageFlagMask(type);
@@ -60,31 +77,38 @@ ConfigurationOverlayTarget configurationOverlayTarget(const ConfigurationPlan& p
     type = *plan.changes.setOverlay.type;
   }
   if (flags) flags->raw = plan.overlayPolicy.applyFlags(flags->raw);
-  if (plan.overlayPolicy.passthrough) flagMask |= OverlayFlags::Passthrough;
-  if (plan.overlayPolicy.persistent) flagMask |= OverlayFlags::Persistent;
-  if (plan.overlayPolicy.readOnlyMedia) flagMask |= OverlayFlags::ReadOnlyMedia;
+  flagMask |= plan.overlayPolicy.flagMask();
+  if (preservesDiskPassthroughOffOnFilterChange(plan, baseline)) {
+    flagMask |= OverlayFlags::Passthrough;
+    if (flags) flags->raw &= ~OverlayFlags::Passthrough;
+  }
   overlay.type = type;
   if (plan.changes.setOverlay.maximumSizeMb) overlay.maximumSizeMb = *plan.changes.setOverlay.maximumSizeMb;
   if (plan.changes.setOverlay.warningThresholdMb) overlay.warningThresholdMb = *plan.changes.setOverlay.warningThresholdMb;
   if (plan.changes.setOverlay.criticalThresholdMb) overlay.criticalThresholdMb = *plan.changes.setOverlay.criticalThresholdMb;
-  const auto reset = plan.overlayPolicy.reset ? std::optional{static_cast<std::int64_t>(*plan.overlayPolicy.reset)} : baseline.resetPersistentState.value;
-  return {overlay, flags, reset, flagMask};
+  const auto reset =
+      plan.overlayPolicy.reset ? std::optional{static_cast<std::int64_t>(*plan.overlayPolicy.reset)} : baseline.resetPersistentState.observedValue();
+  // Targeting Disk (via type change or swapfile storage) requires observing
+  // Next.OverlayFlags so any active Read-Only Media bit is cleared beforehand;
+  // SetOverlayType(Disk) preserves ROM, and the driver forces RAM on boot when
+  // ROM remains set. Switching Disk -> RAM clears Disk-only flags and stays safe
+  // when OverlayFlags is unsupported.
+  const bool allowUnsupportedFlags = flagMask != 0 && type == core::OverlayType::RAM && !plan.maintenance.storageVolume && plan.overlayPolicy.flagMask() == 0 &&
+                                     !preservesDiskPassthroughOffOnFilterChange(plan, baseline);
+  return {overlay, flags, reset, flagMask, allowUnsupportedFlags};
+}
+
+OverlayPolicyValidation validateOverlayPolicyPlan(const ConfigurationPlan& plan) { return validateOverlayPolicyPlan(plan, plan.policySnapshot); }
+OverlayPolicyValidation validateOverlayPolicyPlan(const ConfigurationPlan& plan, const OverlayPolicySnapshot& baseline) {
+  if (!plan.requiresPolicyContext()) return {};
+  return validateOverlayPolicyTarget(baseline, configurationOverlayTarget(plan, baseline), plan.overlayPolicy,
+                                     plan.changes.setOverlay.touchesTypeOrSize() || plan.maintenance.storageVolume.has_value());
 }
 
 std::vector<ConfigurationPhase> configurationPhases(const ConfigurationPlan& plan) {
   // Validate the whole batch before staging preparation or any filter-enabling phase.
   validateOverlayMaintenancePlan(plan);
-  auto mode = core::configurationModeState(plan.snapshot);
-  if (plan.policySnapshot.current.flags.value) mode.runtime.overlayFlags = plan.policySnapshot.current.flags.value->raw;
-  if (plan.maintenanceSnapshot) {
-    const auto& state = *plan.maintenanceSnapshot;
-    if (state.filterEnabled) mode.filterEnabled = state.filterEnabled;
-    if (state.systemVolumeProtected) mode.systemVolumeProtected = state.systemVolumeProtected;
-    if (state.hormEnabled) mode.runtime.hormEnabled = state.hormEnabled;
-    if (state.currentFlags) mode.runtime.overlayFlags = state.currentFlags->raw;
-    if (state.romDisposition) mode.runtime.romDisposition = state.romDisposition;
-    if (state.overlayCommit) mode.runtime.fullCommit = state.overlayCommit;
-  }
+  const auto mode = reviewedMode(plan);
   for (const auto& operation : plan.operations()) {
     using Kind = ConfigurationOperationKind;
     std::optional<core::ConfigurationWrite> write;
@@ -110,22 +134,22 @@ std::vector<ConfigurationPhase> configurationPhases(const ConfigurationPlan& pla
     }
     if (!write) continue;
     const auto restriction = core::configurationWriteRestriction(mode, *write);
-    if (restriction == core::ConfigurationWriteRestriction::RomVolatile || restriction == core::ConfigurationWriteRestriction::RomCommitUnavailable)
-      throw OperationError(std::make_error_code(std::errc::permission_denied), core::configurationWriteReason(restriction));
+    if (core::configurationWriteBlocked(mode, restriction, *write)) {
+      const auto code = restriction == core::ConfigurationWriteRestriction::Unknown ? std::errc::resource_unavailable_try_again : std::errc::permission_denied;
+      throw OperationError(std::make_error_code(code), core::configurationWriteReason(restriction));
+    }
   }
-  auto overlayBaseline = plan.snapshot.next.overlay;
-  if (plan.maintenance.storageVolume && plan.maintenanceSnapshot && plan.maintenanceSnapshot->maximumOverlaySize)
-    overlayBaseline.maximumSizeMb = *plan.maintenanceSnapshot->maximumOverlaySize;
-  // Storage selects a host through its own native operation. Only explicit
-  // type/size edits are governed by the CLI's type/size command limits.
-  core::validateOverlayTarget(overlayBaseline, plan.changes.setOverlay);
-  validateFileExclusionTargets(plan.changes, plan.snapshot.next, plan.maintenance.allVolumesProtected == true);
+  core::validateOverlayTarget(plan.overlayBaseline(), plan.changes.setOverlay);
+  validateFileExclusionTargets(plan.changes, plan.snapshot.next, plan.maintenance.allVolumesProtected == true, plan.maintenanceSnapshot);
   validateFileStagingTarget(plan);
   const auto& delta = plan.overlayPolicy;
-  const auto baseline = configurationOverlayBaseline(plan);
-  const auto target = configurationOverlayTarget(plan);
-  if (delta.reset == PersistentReset::UseSavedMode)
-    reject(OverlayProperty::ResetPersistentState, "Reset selector 255 is read-only in application configuration");
+  const auto& baseline = plan.policySnapshot;
+  const auto target = configurationOverlayTarget(plan, baseline);
+  // Creating disk overlay storage does not apply the explicit type/size 1024 MB
+  // floor; enforce its 1..kDiskOverlayMaxSizeMb contract here while
+  // validateOverlayTarget above enforces explicit type/size edits.
+  if (plan.maintenance.storageVolume && !core::validDiskStorageSizeMb(target.overlay.maximumSizeMb))
+    throw std::invalid_argument("Disk overlay storage requires a capacity between 1 MB and 2147483647 MB");
   std::vector<ConfigurationPhase> phases;
   auto settings = plan.changes;
   core::PendingChanges volumes;
@@ -148,51 +172,76 @@ std::vector<ConfigurationPhase> configurationPhases(const ConfigurationPlan& pla
                                                      .staging = plan.hasStagingChanges() ? plan.staging : std::nullopt,
                                                      .stagingCompletionAlternatives = plan.stagingCompletionAlternatives});
   };
+  const auto appendDeferredFilterEnable = [&](const bool deferred) {
+    if (!deferred) return;
+    core::PendingChanges filterEnable;
+    filterEnable.setFilterEnabled = true;
+    phases.emplace_back(ConfigurationSettingsPhase{.settings = std::move(filterEnable)});
+  };
   const auto appendRemainingMaintenance = [&] {
     if (plan.maintenance.hormEnabled || plan.maintenance.fullCommit)
       phases.emplace_back(ConfigurationMaintenancePhase{{.hormEnabled = plan.maintenance.hormEnabled, .fullCommit = plan.maintenance.fullCommit}});
   };
-  const bool storageChange = plan.changes.setOverlay.touchesTypeOrSize() || plan.maintenance.storageVolume.has_value();
-  const bool mixed = plan.hasPolicyContext || !delta.empty() || plan.maintenance.storageVolume.has_value();
-  // Without policy context, retain the standard-settings execution path.
-  if (!mixed) {
+  if (!plan.requiresPolicyContext()) {
+    const bool deferFilterEnable = settings.setFilterEnabled == true && plan.maintenance.allVolumesProtected.has_value();
+    if (deferFilterEnable) settings.setFilterEnabled.reset();
     appendSettings();
     appendBulkAndVolumes();
+    appendDeferredFilterEnable(deferFilterEnable);
     appendRemainingMaintenance();
     return phases;
   }
-  validateOverlayPolicyPlan(plan).requireValid();
-  if (storageChange && plan.snapshot.current.filter.enabled)
-    reject(OverlayProperty::CurrentFilterEnabled,
-           "Overlay storage changes require current UWF disabled; a next-session disable does not satisfy this condition");
+  validateOverlayPolicyPlan(plan, baseline).requireValid();
   OverlayPolicyDelta before;
   OverlayPolicyDelta after = delta;
-  if (delta.reset) {
-    const auto value = static_cast<int>(*delta.reset);
-    if (value != 0 && value != 1) reject(OverlayProperty::ResetPersistentState, "Invalid reset selector");
-    (void)observed(baseline.resetPersistentState, OverlayProperty::ResetPersistentState);
-  }
-  if (plan.requiresOverlayFlagObservation()) {
-    const auto initial = observed(baseline.next.flags, OverlayProperty::NextOverlayFlags).raw;
-    const auto initialType = observed(baseline.next.overlayType, OverlayProperty::NextOverlayType);
+  if (plan.changes.setOverlay.type || plan.maintenance.storageVolume) {
+    const auto initialType = requireObserved(baseline.next.overlayType, OverlayProperty::NextOverlayType);
     const auto targetType = static_cast<std::int64_t>(target.overlay.type);
     const auto overlayType = core::overlayTypeFromValue(targetType);
     if (overlayType == core::OverlayType::Unknown) reject(OverlayProperty::NextOverlayType, "Unknown target overlay type");
-    if (targetType != initialType || plan.maintenance.storageVolume) {
-      if (overlayType == core::OverlayType::Disk && (initial & OverlayFlags::ReadOnlyMedia) != 0) {
+    if ((targetType != initialType || plan.maintenance.storageVolume) && overlayType == core::OverlayType::Disk) {
+      const auto initial = requireObserved(baseline.next.flags, OverlayProperty::NextOverlayFlags).raw;
+      if ((initial & OverlayFlags::ReadOnlyMedia) != 0) {
         before.readOnlyMedia = false;
         after.readOnlyMedia.reset();
       }
     }
   }
-  if (delta.reset == PersistentReset::Preserve && baseline.resetMode() == PersistentReset::Clear) {
-    phases.emplace_back(ConfigurationOverlayPolicyPhase{{.reset = PersistentReset::Preserve}});
+  if (delta.reset == PersistentReset::Preserve && baseline.resetMode() == PersistentReset::Clear && settings.setFilterEnabled != false) {
+    phases.emplace_back(ConfigurationOverlayPolicyPhase{{.reset = PersistentReset::Preserve}, OverlayPolicyPhaseOrder::BeforeSettings});
     after.reset.reset();
   }
-  if (!before.empty()) phases.emplace_back(ConfigurationOverlayPolicyPhase{before});
+  if (!before.empty()) phases.emplace_back(ConfigurationOverlayPolicyPhase{before, OverlayPolicyPhaseOrder::BeforeSettings});
   // Storage is a compound RAM -> host markers -> Disk transition. Prepare its
   // capacity first, retain a separate explicit type receipt, then apply flags.
   const auto explicitType = plan.maintenance.storageVolume ? std::exchange(settings.setOverlay.type, {}) : std::nullopt;
+  // Both enabling and disabling UWF while the filter is inactive force Disk
+  // Passthrough on. Isolate FilterEnable/FilterDisable into its own phase
+  // immediately followed by Passthrough=off restoration so a failing sibling
+  // setting cannot leave Passthrough enabled.
+  const bool filterEnableForcesDiskPassthrough =
+      settings.setFilterEnabled == true && baseline.current.filterEnabled.observedValue() != true && target.overlay.type == core::OverlayType::Disk;
+  const bool preservesPassthroughOff = preservesDiskPassthroughOffOnFilterChange(plan, baseline);
+  const bool filterDisableOnExistingDisk = settings.setFilterEnabled == false && baseline.current.filterEnabled.observedValue() != true &&
+                                           !plan.maintenance.storageVolume &&
+                                           (!plan.changes.setOverlay.type || *plan.changes.setOverlay.type == core::OverlayType::Disk) &&
+                                           core::overlayTypeFromValue(baseline.next.overlayType.observedValue()) == core::OverlayType::Disk;
+  const bool isolateFilterDisablePassthrough = filterDisableOnExistingDisk && (preservesPassthroughOff || after.passthrough == false);
+  OverlayPolicyDelta postFilter;
+  if (filterEnableForcesDiskPassthrough && (after.passthrough == false || preservesPassthroughOff)) {
+    postFilter.passthrough = false;
+    after.passthrough.reset();
+  }
+  const bool deferFilterEnable = settings.setFilterEnabled == true && (plan.maintenance.storageVolume.has_value() || !after.empty() || !postFilter.empty() ||
+                                                                       plan.maintenance.allVolumesProtected.has_value());
+  if (deferFilterEnable || isolateFilterDisablePassthrough) settings.setFilterEnabled.reset();
+  if (isolateFilterDisablePassthrough) {
+    after.passthrough.reset();
+    core::PendingChanges filterDisable;
+    filterDisable.setFilterEnabled = false;
+    phases.emplace_back(ConfigurationSettingsPhase{.settings = std::move(filterDisable)});
+    phases.emplace_back(ConfigurationOverlayPolicyPhase{{.passthrough = false}, OverlayPolicyPhaseOrder::AfterSettings});
+  }
   appendSettings();
   if (plan.maintenance.storageVolume) {
     appendBulkAndVolumes();
@@ -205,42 +254,56 @@ std::vector<ConfigurationPhase> configurationPhases(const ConfigurationPlan& pla
   }
   if (!after.empty()) phases.emplace_back(ConfigurationOverlayPolicyPhase{after});
   if (!plan.maintenance.storageVolume) appendBulkAndVolumes();
+  appendDeferredFilterEnable(deferFilterEnable);
+  if (!postFilter.empty()) phases.emplace_back(ConfigurationOverlayPolicyPhase{postFilter, OverlayPolicyPhaseOrder::AfterFilterEnable});
   appendRemainingMaintenance();
   return phases;
 }
 
 void validateOverlayMaintenancePlan(const ConfigurationPlan& plan) {
+  validateOverlayMaintenancePlan(plan,
+                                 {plan.maintenanceSnapshot ? &*plan.maintenanceSnapshot : nullptr, plan.policySnapshot.current, reviewedMode(plan).runtime});
+}
+void validateOverlayMaintenancePlan(const ConfigurationPlan& plan, const MaintenanceValidationContext& context) {
   const auto& changes = plan.maintenance;
+  const auto& current = context.current;
+  const auto& runtime = context.runtime;
   const auto invalid = [](const MaintenanceValidationIssue issue) { throw MaintenanceValidationError(issue); };
-  if (plan.maintenanceSnapshot && plan.maintenanceSnapshot->hormEnabled == true) {
-    const bool hormOnly = changes.hormEnabled.has_value() && !changes.storageVolume && !changes.fullCommit && !changes.allVolumesProtected &&
-                          plan.changes.empty() && plan.overlayPolicy.empty() && !plan.hasStagingChanges();
-    if (!hormOnly) invalid(MaintenancePlanIssue::HormActive);
-  }
+  if (runtime.hormEnabled == true && (changes.storageVolume || changes.fullCommit || changes.allVolumesProtected || !plan.changes.empty() ||
+                                      !plan.overlayPolicy.empty() || plan.hasStagingChanges()))
+    throw MaintenanceValidationError(MaintenancePlanIssue::HormActive, std::errc::permission_denied);
   if (changes.empty()) return;
-  if (changes.allVolumesProtected == false && changes.hormEnabled == true) invalid(MaintenancePlanIssue::UnprotectAndHormConflict);
+  if (changes.hormEnabled == true &&
+      (changes.allVolumesProtected == false || std::ranges::any_of(plan.changes.volumeProtect, [](const auto& entry) { return !entry.second; })))
+    invalid(MaintenancePlanIssue::UnprotectAndHormConflict);
   if (changes.fullCommit && changes.hormEnabled == true) invalid(MaintenancePlanIssue::FullCommitAndHormConflict);
   if (changes.storageVolume && changes.hormEnabled == true) invalid(MaintenancePlanIssue::StorageAndHormConflict);
   if (changes.storageVolume && changes.fullCommit) invalid(MaintenancePlanIssue::StorageAndFullCommitConflict);
   if (changes.storageVolume && changes.storageVolume->isEmpty()) invalid(MaintenancePlanIssue::StorageVolumeRequired);
   if (changes.storageVolume && plan.changes.setOverlay.type == core::OverlayType::RAM) invalid(MaintenancePlanIssue::StorageAndRamConflict);
-  if (!plan.maintenanceSnapshot) return;
-  const auto& state = *plan.maintenanceSnapshot;
-  if (changes.allVolumesProtected && !(*changes.allVolumesProtected ? state.protectAllCapability : state.unprotectAllCapability).canAttempt())
+  const bool filterChanged = filterChangeRequested(plan);
+  if (changes.fullCommit && filterChanged) invalid(MaintenancePlanIssue::FullCommitAndFilterChangeConflict);
+  if (changes.hormEnabled == true && runtime.hormEnabled != true && filterChanged) invalid(MaintenancePlanIssue::HormAndFilterChangeConflict);
+  if (changes.fullCommit && runtime.romDisposition && *runtime.romDisposition != 0 && (*runtime.romDisposition & compat::disposition::fullCommit) == 0) {
+    if ((*runtime.romDisposition & compat::disposition::horm) != 0) invalid(MaintenancePlanIssue::FullCommitRequiresHormDisabled);
+    if ((*runtime.romDisposition & compat::disposition::filterChange) != 0) invalid(MaintenancePlanIssue::FullCommitFilterChange);
+    invalid(MaintenancePlanIssue::FullCommitRequiresReadOnlyMedia);
+  }
+  if (!context.observed) return;
+  const auto& state = *context.observed;
+  if (changes.allVolumesProtected && !(*changes.allVolumesProtected ? state.capabilities.protectAll : state.capabilities.unprotectAll).canAttempt())
     invalid(MaintenancePlanIssue::BatchProtectionUnsupported);
   if (changes.storageVolume) {
-    if (!state.swapCapability.canAttempt()) invalid(MaintenancePlanIssue::StorageUnsupported);
-    if (state.filterEnabled == true) invalid(MaintenancePlanIssue::StorageRequiresFilterDisabled);
+    if (!state.capabilities.swap.canAttempt()) invalid(MaintenancePlanIssue::StorageUnsupported);
+    if (current.filterEnabled.observedValue() == true) invalid(MaintenancePlanIssue::StorageRequiresFilterDisabled);
   }
   if (changes.fullCommit) {
-    if (!state.fullCommitCapability.canAttempt()) invalid(MaintenancePlanIssue::FullCommitUnsupported);
-    if (state.filterEnabled == false || (state.currentFlags && !state.currentFlags->readOnlyMedia()))
+    if (!state.capabilities.fullCommit.canAttempt()) invalid(MaintenancePlanIssue::FullCommitUnsupported);
+    if (current.filterEnabled.observedValue() == false || runtime.overlayFlags.hasBit(core::OverlayFlags::ReadOnlyMedia) == false)
       invalid(MaintenancePlanIssue::FullCommitRequiresReadOnlyMedia);
-    if (plan.changes.setFilterEnabled && *plan.changes.setFilterEnabled != plan.snapshot.next.filter.enabled)
-      invalid(MaintenancePlanIssue::FullCommitFilterChange);
   }
   if (changes.hormEnabled) {
-    const auto eligibility = evaluateHormEligibility(state, *changes.hormEnabled);
+    const auto eligibility = evaluateHormEligibility(state, current, runtime, *changes.hormEnabled);
     if (!eligibility.allowed()) invalid(eligibility.issue);
   }
 }

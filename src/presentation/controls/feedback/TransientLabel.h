@@ -47,6 +47,7 @@ class TransientLabel : public QObject {
   QString m_current;  // Avoids repeated layout and document measurement for unchanged text.
   QTimer* m_timer;
   bool m_showing = false;
+  bool m_initialized = false;
 };
 
 }  // namespace uwf::ui

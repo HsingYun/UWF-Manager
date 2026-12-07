@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Режим симуляции · Изменения UWF сохраняются только в памяти</translation></message>
     <message><source>Access denied</source><translation>Доступ запрещён</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Текст и сценарии (*.txt *.bat *.ps1 *.cmd);;Текстовые файлы (*.txt);;Все файлы (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>Не удалось завершить операцию</translation></message>
     <message><source>Select files</source><translation>Выбрать файлы</translation></message>
     <message><source>Open configuration file</source><translation>Открыть файл конфигурации</translation></message>
     <message><source>Committed to disk</source><translation>Сохранено на диске</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>Экспорт завершён</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>Ошибка: Открытие файла (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>Ошибка: Запись файла (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>Сохранено записей: %1. Путь:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>Нельзя исключить том целиком (%1).</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>Файлы подкачки, swap и гибернации нельзя добавлять в исключения.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>Нельзя исключить каталог целиком: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>Один из компонентов ключа реестра слишком длинный.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>Путь реестра превышает допустимую глубину вложенности UWF.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>Добавить файл или папку в список исключений.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>Выбрать файл для добавления · Исключения файлов.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>Выбрать папку для добавления · Исключения файлов. Включая все вложенные папки.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>Введите путь ключа реестра для исключения.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>Введите путь ключа реестра для исключения. / Сохранение между сеансами.</translation></message>
     <message><source>Registry key…</source><translation>Реестр · Ключ…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>Зафиксировать изменения папки из оверлея на диске…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>Зафиксировать изменения файла из оверлея на диске…</translation></message>
     <message><source>Copied to clipboard</source><translation>Скопировано в буфер обмена</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>Выбрать файл для добавления · Исключения файлов. Можно выбрать несколько файлов.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>Выбрать папку для добавления · Исключения файлов</translation></message>
     <message><source>Add registry exclusion</source><translation>Добавление исключения реестра</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>Путь %1 не на томе %2; его нельзя добавить в исключения этого тома.</translation></message>
     <message><source>Path is not on this volume</source><translation>Путь не на этом томе</translation></message>
@@ -257,7 +249,6 @@ Next session: %2</source><translation>Текущий сеанс: %1
     <message><source>✓ Filter: %1</source><translation>✓ Фильтр: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ Задание порога предупреждения: %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ Задание критического порога: %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ Тип / максимальная ёмкость не применены: UWF включён. Сначала отключите UWF и перезапустите устройство.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ Задание типа оверлея: %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ Максимальная ёмкость оверлея установлена: %1 МБ</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ Том %1 · Защита UWF: %2</translation></message>
@@ -320,9 +311,18 @@ Exclusion: %1</source><translation>Ключ находится в исключе
     <message><source>No current-session registry filter record found.</source><translation>Нет записи фильтра реестра для текущего сеанса.</translation></message>
 
     <message><source>Export commands to file</source><translation>Экспортировать команды в файл</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>Экспорт в файл… · Команда: %1
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>Экспортирована %n команда в:
+%1</numerusform>
+            <numerusform>Экспортированы %n команды в:
+%1</numerusform>
+            <numerusform>Экспортировано %n команд в:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>Импорт</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>Импортировать команды uwfmgr в черновик. Изменения записываются только после подтверждения в разделе «Проверка и применение».</translation></message>
     <message><source>Load from file…</source><translation>Загрузить из файла…</translation></message>
@@ -375,6 +375,7 @@ Exclusion: %1</source><translation>Ключ находится в исключе
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>Текстовые файлы (*.txt *.cmd);;Все файлы (*)</translation></message>
     <message><source>Status</source><translation>Состояние</translation></message>
     <message><source>Import failed</source><translation>Ошибка импорта</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>Конфигурация изменилась. Проверьте текущие значения и повторите попытку.</translation></message>
     <message><source>Command import is not ready.</source><translation>Импорт команд не готов.</translation></message>
     <message><source>Nothing to import</source><translation>Нет команд для импорта</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>Во вводе не найдены команды uwfmgr.</translation></message>
@@ -387,19 +388,24 @@ Exclusion: %1</source><translation>Ключ находится в исключе
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>Файл %1 больше 5 MB и не разобран. Сначала вручную отфильтруйте содержимое.</translation></message>
     <message><source>Cannot read file</source><translation>Не удалось прочитать файл</translation></message>
     <message><source>Could not open file %1: %2</source><translation>Ошибка: Открытие файла (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>Файл %1 не является допустимым текстом UTF-8 и не может быть импортирован.</translation></message>
     <message><source>Discard pending changes?</source><translation>Отбросить ожидающие изменения?</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>Изменений не применено: %1.
+Discard them and continue?</source><translation><numerusform>Не применено %n изменение.
 
-Отбросить их и продолжить?</translation></message>
+Отбросить его и продолжить?</numerusform><numerusform>Не применено %n изменения.
+
+Отбросить их и продолжить?</numerusform><numerusform>Не применено %n изменений.
+
+Отбросить их и продолжить?</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>Неполная команда uwfmgr</translation></message>
     <message><source>Missing size argument (MB)</source><translation>Отсутствует аргумент: Размер (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>Размер должен быть неотрицательным целым числом (МБ)</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>Введите целое число от 0 до %1 МБ. Максимальный размер наложения должен быть не менее 1 МБ.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>Отсутствует аргумент: Оверлей · Тип (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>Недопустимое значение: Оверлей · Тип: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>Отсутствует аргумент: Том (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>Том должен быть буквой диска, например C:</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>Укажите букву диска (%1), путь к тому с идентификатором GUID (%2) или путь к устройству (%3).</translation></message>
     <message><source>Missing path argument</source><translation>Отсутствует аргумент: Путь</translation></message>
     <message><source>Missing registry key argument</source><translation>Отсутствует аргумент: Реестр · Ключ</translation></message>
     <message><source>Unclosed double quote in command</source><translation>Незакрытая двойная кавычка в команде</translation></message>
@@ -419,7 +425,6 @@ Discard them and continue?</source><translation>Изменений не прим
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>Том %1: UWF Не поддерживается</translation></message>
     <message><source>file exclusion</source><translation>Исключения файлов</translation></message>
     <message><source>registry exclusion</source><translation>Исключения реестра</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>Вкладка реестра отсутствует; исключения реестра недоступны</translation></message>
     <message><source>Unsupported command</source><translation>Команда: Не поддерживается</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>Показать или скрыть виджет оверлея.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: Включено</translation></message>
@@ -517,17 +522,24 @@ Discard them and continue?</source><translation>Изменений не прим
     <message><source>Clear…</source><translation>Очистить…</translation></message>
     <message><source>Committing</source><translation>Фиксация</translation></message>
     <message><source> · %1 selected</source><translation> · Выбрано: %1</translation></message>
-    <message><source>%1 changes</source><translation>Изменений: %1</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n изменение</numerusform><numerusform>%n изменения</numerusform><numerusform>%n изменений</numerusform></translation></message>
     <message><source>%1 commands</source><translation>Команд: %1</translation></message>
-    <message><source>%1 items</source><translation>Элементов: %1</translation></message>
-    <message><source>%1 items · %2</source><translation>Элементов: %1 · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>Ожидающих изменений: %1</translation></message>
-    <message><source>%1 records</source><translation>Записей: %1</translation></message>
-    <message><source>%1 records · %2 total</source><translation>Записей: %1 · всего %2</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n элемент</numerusform><numerusform>%n элемента</numerusform><numerusform>%n элементов</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n элемент · %1</numerusform><numerusform>%n элемента · %1</numerusform><numerusform>%n элементов · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n ожидающее изменение</numerusform><numerusform>%n ожидающих изменения</numerusform><numerusform>%n ожидающих изменений</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n запись</numerusform><numerusform>%n записи</numerusform><numerusform>%n записей</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n запись · всего %1</numerusform><numerusform>%n записи · всего %1</numerusform><numerusform>%n записей · всего %1</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>Выбрано: %1</translation></message>
-    <message><source>/ %1 files</source><translation>/ файлов: %1</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln файл</numerusform>
+            <numerusform>/ %Ln файла</numerusform>
+            <numerusform>/ %Ln файлов</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32-разрядная</translation></message>
     <message><source>64-bit</source><translation>64-разрядная</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;Распространяется на условиях &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Полные условия приведены в файле LICENSE, включённом в приложение.&lt;/p&gt;&lt;p&gt;Вы можете распространять и изменять программу на условиях GPL v3. Программа предоставляется как есть, без каких-либо гарантий.&lt;/p&gt;</translation></message>
@@ -672,7 +684,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Line</source><translation>Строка</translation></message>
     <message><source>Local disk (%1)</source><translation>Локальный диск (%1)</translation></message>
     <message><source>Log level</source><translation>Уровень журнала</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>Не удалось прочитать журнал. Повторите попытку или проверьте доступ к файлу журнала.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>Не удалось прочитать журнал. Повторите чтение или проверьте сведения об ошибке ниже.</translation></message>
     <message><source>Maximize</source><translation>Развернуть окно</translation></message>
     <message><source>Message details</source><translation>Подробности сообщения</translation></message>
     <message><source>Minimize</source><translation>Свернуть окно</translation></message>
@@ -841,7 +853,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Try another search term.</source><translation>Попробуйте другой поисковый запрос.</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>Перед изменением типа или максимальной ёмкости оверлея отключите UWF и перезапустите устройство.</translation></message>
     <message><source>UI agent</source><translation>Агент интерфейса</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · строк: %1</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n строка</numerusform><numerusform>UTF-8 · %n строки</numerusform><numerusform>UTF-8 · %n строк</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>Не удалось прочитать конфигурацию UWF. Убедитесь, что Unified Write Filter установлен в Windows, и прочитайте снова.</translation></message>
     <message><source>UWF feature</source><translation>Компонент UWF</translation></message>
     <message><source>UWF filter</source><translation>Фильтр UWF</translation></message>
@@ -897,10 +909,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Command processing result</source><translation>Результат обработки команды</translation></message>
     <message><source>Copy command</source><translation>Копировать команду</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · Не удалось прочитать ветвей: %1</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>Не удалось прочитать ветвей: %1. Продолжите с найденным содержимым или повторите только неудачные операции чтения.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>Файлов: %1 · папок: %2</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>Значений: %1 · ключей: %2</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · Не удалось прочитать %n ветвь</numerusform><numerusform> · Не удалось прочитать %n ветви</numerusform><numerusform> · Не удалось прочитать %n ветвей</numerusform></translation></message>
     <message><source>Attempts</source><translation>Попытки</translation></message>
     <message><source>Cancel remaining tasks</source><translation>Отменить оставшиеся задачи</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>Зафиксировать только успешно просмотренное содержимое. Непрочитанные ветви останутся без изменений.</translation></message>
@@ -949,8 +958,7 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>No operations succeeded</source><translation>Ни одна операция не выполнена успешно</translation></message>
     <message><source>No targets to process</source><translation>Нет объектов для обработки</translation></message>
     <message><source>Commit interrupted</source><translation>Фиксация прервана</translation></message>
-    <message><source>%1 items were not processed.</source><translation>Не обработано элементов: %1.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>Не удалось выполнить операций с реестром: %1.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>Не обработан %n элемент.</numerusform><numerusform>Не обработано %n элемента.</numerusform><numerusform>Не обработано %n элементов.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>Папка не существует.</translation></message>
     <message><source>Access denied.</source><translation>Доступ запрещён.</translation></message>
     <message><source>An item with this name already exists.</source><translation>Элемент с таким именем уже существует.</translation></message>
@@ -1105,6 +1113,10 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>Вступит в силу при следующем запуске после применения.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>Использовать сохранённый режим</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1340,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>Путь исключения содержит символы, не поддерживаемые UWF.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>Путь исключения превышает допустимую длину UWF.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>При активном HORM фиксация изменений файлов и реестра недоступна.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>При активном HORM запись в реестр недоступна.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>В режиме носителя только для чтения изменения реестра невозможно сохранить постоянно.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>В режиме носителя только для чтения фиксация изменений файлов и реестра недоступна.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>Перехватывает запись на физический носитель, включая метаданные. Исключения не обходят защиту. Фиксация отдельных изменений файлов и реестра недоступна; Full Commit — отдельная глобальная операция.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>При активном HORM изменение настроек UWF недоступно.</translation></message>
@@ -1424,7 +1434,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>Успешно сохранённые изменения уже нельзя отменить перезапуском.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>Успешно сохранённые изменения останутся</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>Состояние HORM неизвестно. Прочитайте состояние снова перед продолжением.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>Состояние HORM неизвестно. Обновите его перед продолжением.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>Состояние фиксации или HORM неизвестно. Обновите его перед продолжением.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>Не удалось прочитать текущее состояние UWF. Обновите его перед продолжением.</translation></message>
@@ -1535,7 +1544,6 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>Для настройки места хранения и полной фиксации томов требуются разные текущие режимы UWF.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>Выберите том для хранения перед применением изменений.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>Настройка места хранения на диске конфликтует с запрошенным наложением в RAM.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>Примените изменение фильтра и перезагрузите компьютер перед запросом полной фиксации томов.</translation></message>
     <message><source>Canceled</source><translation>Отменено</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>Проверенный том для хранения больше недоступен. Вернитесь к редактированию и выберите другой том.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>Этот том нельзя зарегистрировать в UWF, поскольку его шина хранения не поддерживается.</translation></message>
@@ -1546,7 +1554,9 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>Приостановленные элементы: %1 · Приостановленные файлы: %2</translation></message>
     <message><source>Read-only ROM</source><translation>ROM только для чтения</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 изменений · %2 команд</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n команда</numerusform><numerusform>%n команды</numerusform><numerusform>%n команд</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>Не удалось определить файловую систему. Исключения файлов и пофайловая фиксация временно недоступны.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>Изменения реестра по-прежнему можно зафиксировать. Пофайловая фиксация недоступна, поскольку не удалось определить файловую систему.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>Файловая система %1: исключения файлов и пофайловая фиксация не поддерживаются.</translation></message>
     <message><source>Applying changes</source><translation>Применение изменений</translation></message>
     <message><source>Automatic commits paused</source><translation>Автоматическая фиксация приостановлена</translation></message>
@@ -1564,8 +1574,228 @@ Manage volume protection, overlay, exclusions, and staged files.</source><transl
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>Изменение порогов требует фиксации реестра, недоступной в режиме ROM только для чтения.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Ожидание завершения операции Windows. Это может занять некоторое время.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM отключён. Автоматическая фиксация подготовленных файлов приостановлена до перезагрузки. Ручные операции зависят от текущих возможностей UWF.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>Этот снимок конфигурации содержит параметры, требующие отключения UWF в текущем сеансе. Отключите UWF и перезагрузите компьютер перед его выполнением.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>Действия текущего сеанса (HORM, FullCommit и сброс постоянного наложения; экспортируйте их из раздела «Ожидающие изменения»)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>Массовое снятие защиты требует подтверждения полного списка томов следующего сеанса.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>На этом узле невозможно проверить режим носителя только для чтения, поэтому обычные настройки UWF могут не сохраняться постоянно на защищённом системном томе. Отключите UWF и перезагрузите систему перед их изменением.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>Список томов следующего сеанса неполон; автономные или не перечисленные тома могут отсутствовать.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>Не удалось подтвердить конфигурацию тома для следующего сеанса. Обновите состояние перед удалением исключений.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>Не удалось подтвердить текущее состояние защиты тома. Обновите состояние перед просмотром оверлея.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>Не удалось подтвердить текущее состояние защиты тома. Обновите состояние перед фиксацией изменений.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>Невозможно подтвердить постоянное сохранение записей для исключений, если текущие флаги наложения не поддерживаются.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>Система приняла запрос на удаление, но не удалось проверить состояние объекта: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>Запрошено удаление службы расширенного режима, но не удалось проверить её конечное состояние.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>Запрошено удаление службы расширенного режима, но остатки службы или конфигурации всё ещё присутствуют.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>Последнее зафиксированное использование</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>Ошибка обновления данных об использовании</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>Не удалось подтвердить со службой расширенного режима пропуск автоматической фиксации файлов. Прямое действие питания отменено.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>Несколько записей в этом каталоге различаются только регистром символов (%1 и %2) и не могут быть однозначно зафиксированы UWF.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · Сохранена %n родительская папка или раздел</numerusform>
+            <numerusform> · Сохранены %n родительские папки или раздела</numerusform>
+            <numerusform> · Сохранено %n родительских папок или разделов</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>Не удалось прочитать %n ветвь. Продолжите с найденным содержимым или повторите только неудачные операции чтения.</numerusform>
+            <numerusform>Не удалось прочитать %n ветви. Продолжите с найденным содержимым или повторите только неудачные операции чтения.</numerusform>
+            <numerusform>Не удалось прочитать %n ветвей. Продолжите с найденным содержимым или повторите только неудачные операции чтения.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n файл</numerusform>
+            <numerusform>%n файла</numerusform>
+            <numerusform>%n файлов</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n папка</numerusform>
+            <numerusform>%n папки</numerusform>
+            <numerusform>%n папок</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n элемент уже есть в списке исключений.</numerusform>
+            <numerusform>%n элемента уже есть в списке исключений.</numerusform>
+            <numerusform>%n элементов уже есть в списке исключений.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n раздел</numerusform>
+            <numerusform>%n раздела</numerusform>
+            <numerusform>%n разделов</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>Не удалось выполнить %n операцию с реестром.</numerusform>
+            <numerusform>Не удалось выполнить %n операции с реестром.</numerusform>
+            <numerusform>Не удалось выполнить %n операций с реестром.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n параметр</numerusform>
+            <numerusform>%n параметра</numerusform>
+            <numerusform>%n параметров</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>Сохранена %n запись в:
+%1</numerusform>
+            <numerusform>Сохранены %n записи в:
+%1</numerusform>
+            <numerusform>Сохранено %n записей в:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>Корневой каталог тома нельзя удалить.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>Уже в списке исключений: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>Удалить и зафиксировать только доступные для обработки объекты. Пропущенные элементы и их родительские папки или разделы будут сохранены.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>Удалить и зафиксировать изменения реестра в активном кусте. Это действие нельзя отменить.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Расположение хранилища оверлея Disk</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Достигнут критический порог оверлея. Перезапуск сохраняет данные постоянного оверлея; очистите постоянный оверлей или измените его настройки.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Достигнут порог предупреждения оверлея. Перезапуск сохраняет данные постоянного оверлея; очистите постоянный оверлей или измените его настройки.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>Раздел реестра не найден: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>Выберите подпапку вместо корневого каталога тома.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>Часть изменений, возможно, уже записана. Состояние системы обновляется автоматически; снова откройте «Проверка и применение», чтобы повторить оставшиеся изменения.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>Некоторые родительские папки или разделы будут сохранены</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>Ранее выбранный раздел реестра больше недоступен.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>Ранее выбранный параметр реестра больше недоступен.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>Этот раздел реестра нельзя выбрать в текущем режиме: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1 (уже настроено)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>Настроенный порог предупреждения или критический порог равен максимальной ёмкости наложения или превышает её и может не сработать до его заполнения.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>Корень тома отображается только для диагностики и не может быть зафиксирован.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>Отменить очистку постоянных данных при следующем запуске</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>Отменяет запланированный запрос очистки. Поскольку UWF отключён для следующего запуска, постоянное наложение загружено не будет.</translation></message>
+    <message><source>Critical Off</source><translation>Критический порог Выкл.</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>Отключает UWF при следующем запуске и немедленно снимает текущие ограничения режима носителя только для чтения.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>Отключение UWF немедленно снимает ограничения фиксации режима носителя только для чтения до конца текущего запуска и блокирует полную фиксацию томов и HORM до перезагрузки.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>Включение HORM и изменение защиты UWF нельзя применить одновременно.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>Полную фиксацию томов и изменение защиты UWF нельзя применить одновременно. Сначала примените полную фиксацию томов, затем измените защиту UWF.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>Полная фиксация томов ожидает в черновике и ещё не началась. Подтверждение удалит её из черновика.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>Активен режим полной фиксации томов; индивидуальная фиксация файлов и реестра недоступна.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>Активен режим полной фиксации томов; новые изменения сохраняются напрямую. Доступно только удаление записей реестра.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>Режим HORM ещё не включён. Подтверждение удалит запланированное включение из черновика без изменения системы.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>Режим HORM всё ещё активен в текущем сеансе. Подтверждение удалит запланированное отключение из черновика без изменения системы.</translation></message>
+    <message><source>Last refresh error</source><translation>Последняя ошибка обновления</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>Следующий сеанс: всё ещё покрывается правилом %1</translation></message>
+    <message><source>Not processed</source><translation>Не обработано</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>Не обработано, так как операция была отменена.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>Не обработано, так как операция была прервана.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>Режим носителя только для чтения требует наложение в ОЗУ. Отключите его в дополнительных параметрах наложения перед применением.</translation></message>
+    <message><source>Remove from draft</source><translation>Удалить из черновика</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>Удалить запланированное отключение HORM из черновика?</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>Удалить запланированное включение HORM из черновика?</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>Удалить запланированную полную фиксацию томов из черновика?</translation></message>
+    <message><source>Restore for next session</source><translation>Восстановить для следующего сеанса</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>Сохраняется явно (переопределяет поведение дискового наложения по умолчанию). Вступает в силу при следующем запуске после применения.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>Запущено в режиме совместимости. Эта редакция Windows может не поддерживать единый фильтр записи; проверьте доступность или повторите чтение.</translation></message>
+    <message><source>Suppressed until restart</source><translation>Подавлено до перезагрузки</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>Состояние фильтра UWF уже изменилось в течение этого запуска. Перезагрузите компьютер перед использованием полной фиксации томов.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>Этот снимок конфигурации содержит параметры, требующие отключения UWF в текущем сеансе. Отключите UWF и перезагрузите компьютер перед его выполнением. Исключения файлов и реестра в этом скрипте добавляются к существующим и не удаляют их.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>Эта папка находится на томе, защищённом UWF, поэтому файл UWF.ini был записан в оверлей. Зафиксируйте UWF.ini на диске, чтобы сохранить его после перезагрузки (добавление исключения файла вступает в силу только после перезагрузки).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>Этот путь подпадает под исключение файлов текущего сеанса и не может быть зафиксирован.
+Исключение: %1</translation></message>
+    <message><source>Warning Off</source><translation>Порог предупреждения Выкл.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>Этот снимок конфигурации содержит параметры, требующие отключения UWF в текущем сеансе. Отключите UWF и перезагрузите компьютер перед его выполнением. Этот скрипт включает явное удаление исключений из ожидающих изменений; остальные существующие исключения файлов и реестра сохраняются.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>Эта папка находится на томе, защищённом UWF, поэтому файл UWF.ini был записан в оверлей и будет утерян после перезагрузки. Выборочная фиксация файлов недоступна для этого расположения; скопируйте UWF.ini на незащищённый том перед перезагрузкой.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>Не удалось получить доступ к разделу реестра %1: %2</translation></message>
+    <message><source>Files or folders…</source><translation>Файлы или папки…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>Выберите файлы или папки для добавления в список исключений.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>Выберите ключ реестра для добавления в список исключений.</translation></message>
+    <message><source>Enter path…</source><translation>Ввести путь…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>Введите путь к файлу или папке для добавления в список исключений.</translation></message>
+    <message><source>Add file exclusion</source><translation>Добавление исключения файла</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>Введите путь к файлу или папке на этом томе. Допускаются ещё не существующие пути.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>Введите путь ключа реестра в HKEY_LOCAL_MACHINE. Допускаются ещё не существующие ключи.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>Допускается полный путь на %1 или путь относительно тома, начинающийся с \.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>Введите путь относительно тома, начинающийся с \.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>Введите путь на этом томе.</translation></message>
+    <message><source>Example: %1</source><translation>Пример: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>Пути с обратной косой чертой в конце не исключают файлы внутри папки. Удалите её, чтобы исключить папку вместе с содержимым.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>Ключи с обратной косой чертой в конце не исключают подразделы и параметры. Удалите её, чтобы исключить ключ вместе с подразделами.</translation></message>
+    <message><source>Will be added as</source><translation>Будет добавлено как</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>Для обзора требуется буква диска. Введите вместо этого путь относительно тома.</translation></message>
 </context>
 </TS>

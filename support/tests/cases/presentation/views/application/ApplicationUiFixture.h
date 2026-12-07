@@ -16,10 +16,10 @@ using uwf::simulation::FileDialogStub;
 class CapturingWindowWorkflows final : public ui::WindowWorkflowFactory {
  public:
   explicit CapturingWindowWorkflows(std::shared_ptr<ui::WindowWorkflowFactory> delegate);
-  std::unique_ptr<presentation::MainWindowViewModel> mainWindow(std::shared_ptr<presentation::ViewModelFactory> models, app::UwfCapability capability,
-                                                                QWidget* parent) override;
-  std::unique_ptr<ui::CommitDispatcher> commit(ui::CommitDispatcher::PauseObservation pause, ui::CommitDispatcher::ActivityChanged activityChanged,
-                                               QWidget* parent) override;
+  std::unique_ptr<presentation::MainWindowViewModel> mainWindow(std::shared_ptr<presentation::ViewModelFactory> models, uint32_t totalRamMb,
+                                                                QString systemDrive, QWidget* parent) override;
+  std::unique_ptr<presentation::CommitDispatcher> commit(std::function<void()> onCommitExecuted,
+                                                         presentation::CommitDispatcher::ActivityChanged activityChanged, QWidget* parent) override;
   QPointer<presentation::MainWindowViewModel> observed;
 
  private:

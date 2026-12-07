@@ -8,8 +8,10 @@ namespace uwf::presentation {
 OverlaySettingsEditViewModel::OverlaySettingsEditViewModel(std::shared_ptr<OverlayAdvancedViewModel> policy,
                                                            std::shared_ptr<OverlayMaintenanceViewModel> maintenance)
     : m_policy(std::move(policy)), m_session(m_policy ? m_policy->editor() : nullptr, maintenance ? maintenance->editor() : nullptr) {
-  if (maintenance)
-    m_maintenance = std::make_shared<OverlayMaintenanceViewModel>(m_session.maintenance(), std::move(maintenance), m_policy->editor());
+  if (maintenance) {
+    m_maintenance = OverlayMaintenanceViewModel::editDraft(std::move(maintenance), m_session.maintenance(), m_policy ? m_policy->editor() : nullptr);
+    connect(m_maintenance.get(), &OverlayMaintenanceViewModel::busyChanged, this, &OverlaySettingsEditViewModel::stateChanged);
+  }
   connect(&m_session, &app::OverlaySettingsEditSession::stateChanged, this, &OverlaySettingsEditViewModel::stateChanged);
 }
 QStringList OverlaySettingsEditViewModel::conflicts() const {

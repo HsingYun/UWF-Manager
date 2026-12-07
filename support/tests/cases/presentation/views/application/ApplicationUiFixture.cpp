@@ -7,18 +7,20 @@
 #include <utility>
 
 #include "presentation/appearance/I18n.h"
+#include "presentation/design/theme/DesignProperties.h"
 
 namespace uwf::test::application {
 CapturingWindowWorkflows::CapturingWindowWorkflows(std::shared_ptr<ui::WindowWorkflowFactory> delegate) : m_delegate(std::move(delegate)) {}
 std::unique_ptr<presentation::MainWindowViewModel> CapturingWindowWorkflows::mainWindow(std::shared_ptr<presentation::ViewModelFactory> models,
-                                                                                        app::UwfCapability capability, QWidget* parent) {
-  auto result = m_delegate->mainWindow(std::move(models), capability, parent);
+                                                                                        uint32_t totalRamMb, QString systemDrive, QWidget* parent) {
+  auto result = m_delegate->mainWindow(std::move(models), totalRamMb, std::move(systemDrive), parent);
   observed = result.get();
   return result;
 }
-std::unique_ptr<ui::CommitDispatcher> CapturingWindowWorkflows::commit(ui::CommitDispatcher::PauseObservation pause,
-                                                                       ui::CommitDispatcher::ActivityChanged activityChanged, QWidget* parent) {
-  return m_delegate->commit(std::move(pause), std::move(activityChanged), parent);
+std::unique_ptr<presentation::CommitDispatcher> CapturingWindowWorkflows::commit(std::function<void()> onCommitExecuted,
+                                                                                 presentation::CommitDispatcher::ActivityChanged activityChanged,
+                                                                                 QWidget* parent) {
+  return m_delegate->commit(std::move(onCommitExecuted), std::move(activityChanged), parent);
 }
 
 bool refreshCompleted(QWidget& window) {
@@ -43,7 +45,7 @@ void addLocaleThemeRows() {
 
 QPushButton* buttonWithText(QWidget* root, const QString& text) {
   for (auto buttons = root->findChildren<QPushButton*>(); auto* button : std::as_const(buttons)) {
-    if (button->text() == text || button->property("accessibleName").toString() == text) return button;
+    if (button->text() == text || ui::accessibleLabel(button) == text) return button;
   }
   return nullptr;
 }

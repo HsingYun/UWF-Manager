@@ -6,6 +6,39 @@
 #include <cstdint>
 
 namespace uwf {
+namespace {
+std::optional<std::uint32_t> decodeUtf8Scalar(const std::string_view text, std::size_t& offset) noexcept {
+  const auto first = static_cast<unsigned char>(text[offset++]);
+  if (first < 0x80) return first;
+  std::uint32_t scalar;
+  std::uint32_t minimum;
+  std::size_t remaining;
+  if (first >= 0xc2 && first <= 0xdf) {
+    scalar = first & 0x1f;
+    minimum = 0x80;
+    remaining = 1;
+  } else if (first >= 0xe0 && first <= 0xef) {
+    scalar = first & 0x0f;
+    minimum = 0x800;
+    remaining = 2;
+  } else if (first >= 0xf0 && first <= 0xf4) {
+    scalar = first & 0x07;
+    minimum = 0x10000;
+    remaining = 3;
+  } else {
+    return std::nullopt;
+  }
+  if (text.size() - offset < remaining) return std::nullopt;
+  for (std::size_t index = 0; index < remaining; ++index) {
+    const auto next = static_cast<unsigned char>(text[offset++]);
+    if ((next & 0xc0) != 0x80) return std::nullopt;
+    scalar = (scalar << 6) | (next & 0x3f);
+  }
+  if (scalar < minimum || scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) return std::nullopt;
+  return scalar;
+}
+}  // namespace
+
 bool isValidUtf16(const std::u16string_view text) noexcept {
   for (std::size_t index = 0; index < text.size(); ++index) {
     const auto unit = text[index];
@@ -18,40 +51,20 @@ bool isValidUtf16(const std::u16string_view text) noexcept {
   return true;
 }
 
+bool isValidUtf8(const std::string_view text) noexcept {
+  for (std::size_t offset = 0; offset < text.size();) {
+    if (!decodeUtf8Scalar(text, offset)) return false;
+  }
+  return true;
+}
+
 std::optional<std::u16string> utf8ToUtf16(const std::string_view text) {
   std::u16string result;
   result.reserve(text.size());
   for (std::size_t offset = 0; offset < text.size();) {
-    const auto first = static_cast<unsigned char>(text[offset++]);
-    if (first < 0x80) {
-      result.push_back(static_cast<char16_t>(first));
-      continue;
-    }
-    std::uint32_t scalar;
-    std::uint32_t minimum;
-    std::size_t remaining;
-    if (first >= 0xc2 && first <= 0xdf) {
-      scalar = first & 0x1f;
-      minimum = 0x80;
-      remaining = 1;
-    } else if (first >= 0xe0 && first <= 0xef) {
-      scalar = first & 0x0f;
-      minimum = 0x800;
-      remaining = 2;
-    } else if (first >= 0xf0 && first <= 0xf4) {
-      scalar = first & 0x07;
-      minimum = 0x10000;
-      remaining = 3;
-    } else {
-      return std::nullopt;
-    }
-    if (text.size() - offset < remaining) return std::nullopt;
-    for (std::size_t index = 0; index < remaining; ++index) {
-      const auto next = static_cast<unsigned char>(text[offset++]);
-      if ((next & 0xc0) != 0x80) return std::nullopt;
-      scalar = (scalar << 6) | (next & 0x3f);
-    }
-    if (scalar < minimum || scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff)) return std::nullopt;
+    const auto decoded = decodeUtf8Scalar(text, offset);
+    if (!decoded) return std::nullopt;
+    std::uint32_t scalar = *decoded;
     if (scalar <= 0xffff) {
       result.push_back(static_cast<char16_t>(scalar));
     } else {

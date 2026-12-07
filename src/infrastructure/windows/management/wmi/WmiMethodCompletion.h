@@ -10,30 +10,31 @@
 #include "infrastructure/windows/management/wmi/WmiException.h"
 #include "infrastructure/windows/resources/ComPtr.h"
 
-namespace uwf::windows {
+namespace uwf::windows::wmi {
 
 // Connection recovery and completion evidence have different policies. Keep
 // the existing reconnectable-transport predicate shared by both boundaries.
 [[nodiscard]] inline bool isWmiConnectionFailure(const int32_t hresult) noexcept {
   const auto hr = static_cast<HRESULT>(hresult);
-  return hr == RPC_E_DISCONNECTED || hr == RPC_E_SERVER_DIED || hr == RPC_E_SERVER_DIED_DNE || hr == CO_E_SERVER_STOPPING || hr == CO_E_OBJNOTCONNECTED ||
-         hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) || hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED) || hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE) ||
+  return hr == RPC_E_DISCONNECTED || hr == RPC_E_SERVER_DIED || hr == RPC_E_SERVER_DIED_DNE || hr == RPC_E_CONNECTION_TERMINATED || hr == RPC_E_CLIENT_DIED ||
+         hr == RPC_E_FAULT || hr == CO_E_SERVER_STOPPING || hr == CO_E_OBJNOTCONNECTED || hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) ||
+         hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED) || hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE) || hr == HRESULT_FROM_WIN32(RPC_S_COMM_FAILURE) ||
          hr == static_cast<HRESULT>(WBEM_E_TRANSPORT_FAILURE) || hr == static_cast<HRESULT>(WBEM_E_FATAL_TRANSPORT_ERROR) ||
          hr == static_cast<HRESULT>(WBEM_E_CONNECTION_FAILED) || hr == static_cast<HRESULT>(WBEM_E_SHUTTING_DOWN);
 }
 
 // WBEM_STATUS_COMPLETE can report a failed operation. Ordinary terminal errors
-// establish completion; client cancellation and loss of the observation channel
-// do not establish that the provider stopped. Positive timeout/pending statuses
-// also cannot be accepted as successful method completion.
+// (including RPC_E_SERVERFAULT, where the server caught an exception and ended
+// the call) establish completion; client cancellation and loss of the
+// observation channel do not establish that the provider stopped. Positive
+// timeout/pending statuses also cannot be accepted as successful method completion.
 [[nodiscard]] inline bool isWmiReadCompletionUnknown(const HRESULT hr) noexcept {
   return isWmiConnectionFailure(static_cast<int32_t>(hr)) || hr == E_ABORT || hr == RPC_E_CALL_CANCELED || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
          hr == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) || hr == HRESULT_FROM_WIN32(RPC_S_CALL_CANCELLED) ||
          hr == static_cast<HRESULT>(WBEM_E_CALL_CANCELLED) || hr == static_cast<HRESULT>(WBEM_S_OPERATION_CANCELLED) || hr == RPC_E_TIMEOUT ||
          hr == HRESULT_FROM_WIN32(ERROR_TIMEOUT) || hr == HRESULT_FROM_WIN32(WAIT_TIMEOUT) || hr == HRESULT_FROM_WIN32(ERROR_SEM_TIMEOUT) ||
          hr == static_cast<HRESULT>(WBEM_E_TIMED_OUT) || hr == static_cast<HRESULT>(WBEM_E_PROVIDER_TIMED_OUT) || hr == static_cast<HRESULT>(WBEM_S_TIMEDOUT) ||
-         hr == static_cast<HRESULT>(WBEM_S_PENDING) || hr == E_PENDING || hr == RPC_E_CONNECTION_TERMINATED || hr == RPC_E_CLIENT_DIED || hr == RPC_E_FAULT ||
-         hr == RPC_E_SERVERFAULT || hr == HRESULT_FROM_WIN32(RPC_S_COMM_FAILURE) || hr == static_cast<HRESULT>(WBEM_E_INVALID_STREAM);
+         hr == static_cast<HRESULT>(WBEM_S_PENDING) || hr == E_PENDING || hr == static_cast<HRESULT>(WBEM_E_INVALID_STREAM);
 }
 
 class SrwExclusiveLock final {
@@ -46,10 +47,13 @@ class SrwExclusiveLock final {
   SrwExclusiveLock& operator=(const SrwExclusiveLock&) = delete;
 
   void unlock() noexcept {
+    if (!m_lock) return;
     ReleaseSRWLockExclusive(m_lock);
     m_lock = nullptr;
   }
   void lock(SRWLOCK& value) noexcept {
+    if (m_lock == &value) return;
+    if (m_lock) ReleaseSRWLockExclusive(m_lock);
     AcquireSRWLockExclusive(&value);
     m_lock = &value;
   }
@@ -113,4 +117,4 @@ struct WmiMethodCompletion {
   }
 };
 
-}  // namespace uwf::windows
+}  // namespace uwf::windows::wmi

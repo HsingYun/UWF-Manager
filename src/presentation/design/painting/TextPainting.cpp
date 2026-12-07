@@ -2,14 +2,18 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/design/painting/TextPainting.h"
 
+#include <QApplicationStatic>
+#include <QCoreApplication>
 #include <QFontMetricsF>
 #include <QGlyphRun>
+#include <QHash>
 #include <QImage>
 #include <QPainter>
 #include <QRawFont>
 #include <QStyle>
 #include <QTextLayout>
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "presentation/design/painting/RasterInkBounds.h"
@@ -44,6 +48,63 @@ QTextLine createLine(QTextLayout& layout, const qreal width, const Qt::Alignment
   layout.endLayout();
   return line;
 }
+
+struct RasterCacheKey {
+  QString text;
+  QFont font;
+  int direction = 0;
+  int scaleXMilli = 1000;
+  int scaleYMilli = 1000;
+  int subpixelYPhase = 0;
+  bool operator==(const RasterCacheKey&) const = default;
+};
+
+size_t qHash(const RasterCacheKey& key, const size_t seed = 0) noexcept {
+  return qHashMulti(seed, key.text, key.font, key.direction, key.scaleXMilli, key.scaleYMilli, key.subpixelYPhase);
+}
+
+struct CachedRasterMetrics {
+  qreal relLeft = 0;
+  qreal relTop = 0;
+  qreal width = 0;
+  qreal height = 0;
+  bool valid = false;
+};
+
+struct TextRasterCache {
+  static constexpr qsizetype kMaxEntries = 512;
+  QHash<RasterCacheKey, CachedRasterMetrics> entries;
+};
+Q_APPLICATION_STATIC(TextRasterCache, textRasterCache)
+
+QRectF textRasterBoundsWithInk(const QTextLayout& layout, const QRectF& inkBounds, const QPointF& position, const QRectF& clip, const QTransform& device) {
+  if (clip.isEmpty() || inkBounds.isEmpty()) return {};
+  if (device.type() > QTransform::TxScale || !device.isInvertible()) return inkBounds.translated(position).intersected(clip);
+  const QRectF tightClip = inkBounds.translated(position).adjusted(-2.0, -2.0, 2.0, 2.0).intersected(clip);
+  if (tightClip.isEmpty()) return {};
+  const QRect pixels = device.mapRect(tightClip).toAlignedRect();
+  if (pixels.isEmpty()) return {};
+  QImage mask(pixels.size(), QImage::Format_ARGB32_Premultiplied);
+  mask.fill(Qt::transparent);
+  {
+    QPainter painter(&mask);
+    auto transform = device;
+    transform.setMatrix(transform.m11(), transform.m12(), transform.m13(), transform.m21(), transform.m22(), transform.m23(), transform.dx() - pixels.left(),
+                        transform.dy() - pixels.top(), transform.m33());
+    painter.setTransform(transform);
+    painter.setClipRect(clip);
+    // Keep the already shaped fallback glyphs; format overrides can alter them.
+    for (auto runs = layout.glyphRuns(); const auto& source : std::as_const(runs)) {
+      auto glyphs = source;
+      glyphs.setUnderline(false);
+      glyphs.setStrikeOut(false);
+      glyphs.setOverline(false);
+      painter.drawGlyphRun(position, glyphs);
+    }
+  }
+  const auto ink = rasterInkBounds(mask);
+  return ink.isEmpty() ? QRectF{} : device.inverted().mapRect(QRectF(ink.translated(pixels.topLeft())));
+}
 }  // namespace
 QRectF textInkBounds(const QTextLayout& layout, const int from, const int length) {
   QRectF bounds;
@@ -69,29 +130,7 @@ QRectF textCapBounds(const QTextLayout& layout, const bool firstLineOnly) {
 }
 QRectF textRasterBounds(const QTextLayout& layout, const QPointF& position, const QRectF& clip, const QTransform& device) {
   if (clip.isEmpty()) return {};
-  if (device.type() > QTransform::TxScale || !device.isInvertible()) return textInkBounds(layout).translated(position).intersected(clip);
-  const QRect pixels = device.mapRect(clip).toAlignedRect();
-  if (pixels.isEmpty()) return {};
-  QImage mask(pixels.size(), QImage::Format_ARGB32_Premultiplied);
-  mask.fill(Qt::transparent);
-  {
-    QPainter painter(&mask);
-    auto transform = device;
-    transform.setMatrix(transform.m11(), transform.m12(), transform.m13(), transform.m21(), transform.m22(), transform.m23(), transform.dx() - pixels.left(),
-                        transform.dy() - pixels.top(), transform.m33());
-    painter.setTransform(transform);
-    painter.setClipRect(clip);
-    // Keep the already shaped fallback glyphs; format overrides can alter them.
-    for (auto runs = layout.glyphRuns(); const auto& source : std::as_const(runs)) {
-      auto glyphs = source;
-      glyphs.setUnderline(false);
-      glyphs.setStrikeOut(false);
-      glyphs.setOverline(false);
-      painter.drawGlyphRun(position, glyphs);
-    }
-  }
-  const auto ink = rasterInkBounds(mask);
-  return ink.isEmpty() ? QRectF{} : device.inverted().mapRect(QRectF(ink.translated(pixels.topLeft())));
+  return textRasterBoundsWithInk(layout, textInkBounds(layout), position, clip, device);
 }
 QSizeF textLineSize(const QString& text, const QFont& font, const bool mnemonic) {
   if (text.isEmpty()) return {0, 0};
@@ -109,7 +148,8 @@ QRectF paintTextLine(QPainter& painter, const QRectF& bounds, const QString& tex
                      const TextVerticalReference verticalReference) {
   if (text.isEmpty() || bounds.isEmpty()) return {};
   const auto resolvedFont = font.resolve(DesignSystem::defaultFont());
-  QTextLayout layout(displayText(text, mnemonic), resolvedFont);
+  const QString shown = displayText(text, mnemonic);
+  QTextLayout layout(shown, resolvedFont);
   const auto line = createLine(layout, bounds.width(), alignment, painter.layoutDirection());
   if (!line.isValid()) return {};
   const auto ink = textInkBounds(layout);
@@ -125,14 +165,45 @@ QRectF paintTextLine(QPainter& painter, const QRectF& bounds, const QString& tex
     }
   } else if (alignment.testFlag(Qt::AlignBottom))
     top += bounds.height() - line.height();
+  const auto device = painter.deviceTransform();
   // Keep the chosen baseline on a physical pixel so small horizontal strokes
   // remain sharp on fractionally scaled displays.
-  top = snapTextBaseline(top + line.ascent(), painter.deviceTransform()) - line.ascent();
-  auto raster = verticalReference == TextVerticalReference::GlyphBounds
-                    ? textRasterBounds(layout, QPointF(bounds.left(), top), bounds, painter.deviceTransform())
-                    : QRectF{};
+  top = snapTextBaseline(top + line.ascent(), device) - line.ascent();
+  QRectF raster;
+  if (verticalReference == TextVerticalReference::GlyphBounds && !ink.isEmpty()) {
+    const QRectF placedInk = ink.translated(bounds.left(), top);
+    const bool unclipped = placedInk.left() >= bounds.left() - 0.5 && placedInk.right() <= bounds.right() + 0.5 && placedInk.top() >= bounds.top() - 0.5 &&
+                           placedInk.bottom() <= bounds.bottom() + 0.5;
+    const bool cacheable =
+        QCoreApplication::instance() && !QCoreApplication::closingDown() && device.type() <= QTransform::TxScale && device.isInvertible() && unclipped;
+    if (cacheable) {
+      auto& cache = *textRasterCache;
+      const qreal devY = device.m22() * top + device.dy();
+      const qreal fracY = devY - std::floor(devY);
+      const RasterCacheKey key{shown,
+                               resolvedFont,
+                               static_cast<int>(painter.layoutDirection()),
+                               qRound(device.m11() * 1000.0),
+                               qRound(device.m22() * 1000.0),
+                               qRound(fracY * 64.0) & 63};
+      const qreal anchorX = bounds.left() + line.naturalTextRect().left();
+      if (const auto found = cache.entries.constFind(key); found != cache.entries.cend()) {
+        if (found->valid) raster = QRectF(anchorX + found->relLeft, top + found->relTop, found->width, found->height);
+      } else {
+        const QRectF sampleClip = placedInk.adjusted(-2.0, -2.0, 2.0, 2.0);
+        raster = textRasterBoundsWithInk(layout, ink, QPointF(bounds.left(), top), sampleClip, device);
+        if (cache.entries.size() >= TextRasterCache::kMaxEntries) cache.entries.clear();
+        if (raster.isEmpty())
+          cache.entries.insert(key, {});
+        else
+          cache.entries.insert(key, {raster.left() - anchorX, raster.top() - top, raster.width(), raster.height(), true});
+      }
+    } else {
+      raster = textRasterBoundsWithInk(layout, ink, QPointF(bounds.left(), top), bounds, device);
+    }
+  }
   if (alignment.testFlag(Qt::AlignVCenter) && verticalReference == TextVerticalReference::GlyphBounds && !raster.isEmpty()) {
-    const qreal aligned = snapTextBaseline(top + bounds.center().y() - raster.center().y() + line.ascent(), painter.deviceTransform()) - line.ascent();
+    const qreal aligned = snapTextBaseline(top + bounds.center().y() - raster.center().y() + line.ascent(), device) - line.ascent();
     raster.translate(0, aligned - top);
     top = aligned;
   }

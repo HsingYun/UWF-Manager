@@ -3,14 +3,16 @@
 #include "presentation/views/commit/CommitOperationDialog.h"
 
 #include <QDialogButtonBox>
+#include <QIcon>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/BusyIndicator.h"
+#include "presentation/controls/inputs/LinkButton.h"
 #include "presentation/controls/layout/AlignedGraphic.h"
 #include "presentation/controls/layout/Surface.h"
 #include "presentation/controls/text/IconView.h"
@@ -89,14 +91,8 @@ CommitOperationDialog::CommitOperationDialog(presentation::CommitOperationViewMo
   m_count->setLineHeight(1.7);
   m_count->setVerticalReference(TextVerticalReference::FontMetrics);
   countRow->addWidget(m_count, 1);
-  m_export = new QPushButton(this);
-  m_export->setProperty("designRole", "link");
+  m_export = createLinkButton({}, {}, this, {.iconSize = 0, .fixedHeight = 20});
   m_export->setObjectName(QStringLiteral("commitTraversalExport"));
-  m_export->setProperty("designPaddingX", 0);
-  m_export->setFixedHeight(20);
-  auto exportFont = m_export->font();
-  exportFont.setPixelSize(12);
-  m_export->setFont(exportFont);
   countRow->addWidget(m_export);
   body->addLayout(countRow);
   m_details = new QStackedWidget(this);
@@ -160,17 +156,16 @@ CommitOperationDialog::CommitOperationDialog(presentation::CommitOperationViewMo
   connect(m_close, &QPushButton::clicked, this, &CommitOperationDialog::reject);
   connect(m_report, &QPushButton::clicked, this, [this] { showCommitReport(this, m_model.rows(), m_model.request().operation, m_model.completion()); });
   connect(m_export, &QPushButton::clicked, this, [this, &files, writer = std::move(writer)] {
+    const QPointer self(this);
     const auto path = files.saveFile(
         this, {I18n::tr("Export traversal records"), QStringLiteral("uwf-traversal-records.txt"), I18n::tr("Text files (*.txt);;All files (*)")});
-    if (!path.isEmpty()) m_model.exportRecords(path, writer);
+    if (self && !path.isEmpty()) m_model.exportRecords(path, writer);
   });
   connect(&model, &presentation::CommitOperationViewModel::exportFinished, this, [this](const QString& error) {
     if (!error.isEmpty()) dialogs::warning(this, I18n::tr("Export failed"), error);
   });
   connect(&model, &presentation::CommitOperationViewModel::stateChanged, this, &CommitOperationDialog::render);
   I18n::bind(this, [this] { render(); });
-  connect(&ThemeManager::instance(), &ThemeManager::themeChanged, this, [this] { render(); });
-  render();
 }
 void CommitOperationDialog::render() {
   const auto view = m_model.text();
@@ -184,7 +179,7 @@ void CommitOperationDialog::render() {
   m_detail->setText(view.detail);
   m_path->setText(m_model.progress().path);
   m_path->setToolTip(m_path->text());
-  m_icon->setIcon(ThemeManager::instance().icon(view.icon));
+  m_icon->setIcon(QIcon(view.icon));
   m_icon->setColorRole(view.error     ? design::Color::Danger
                        : view.warning ? design::Color::Warning
                        : view.success ? design::Color::Success
@@ -196,14 +191,12 @@ void CommitOperationDialog::render() {
   m_progress->setVisible(view.busy || view.writing);
   m_note->setText(view.note);
   m_note->setToolTip(view.note);
-  m_noteIcon->setIcon(ThemeManager::instance().icon(view.writing || view.showReport ? QStringLiteral(":/icons/info.svg") : QStringLiteral(":/icons/lock.svg")));
+  m_noteIcon->setIcon(QIcon(view.writing || view.showReport ? QStringLiteral(":/icons/info.svg") : QStringLiteral(":/icons/lock.svg")));
   m_noteContainer->setVisible(!view.retryVisible || !view.primaryVisible);
   m_primary->setText(view.primary);
   m_primary->setVisible(view.primaryVisible);
   m_primary->setEnabled(view.primaryEnabled);
-  m_primary->setIcon(view.retryVisible
-                         ? QIcon{}
-                         : ThemeManager::instance().icon(view.destructive ? QStringLiteral(":/icons/trash.svg") : QStringLiteral(":/icons/apply.svg")));
+  m_primary->setIcon(view.retryVisible ? QIcon{} : QIcon(view.destructive ? QStringLiteral(":/icons/trash.svg") : QStringLiteral(":/icons/apply.svg")));
   setDialogAction(m_primary, view.destructive ? DialogAction::Destructive : DialogAction::Primary);
   m_retry->setText(view.retry);
   m_retry->setVisible(view.retryVisible);

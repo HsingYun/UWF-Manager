@@ -11,20 +11,29 @@ void PageProxyModel::setSourceModel(QAbstractItemModel* source) {
   ++m_navigationGeneration;
   for (const auto& connection : std::as_const(m_sourceConnections)) disconnect(connection);
   m_sourceConnections.clear();
+  if (source) {
+    // Clamp the active page before QSortFilterProxyModel's own reset handler
+    // queries filterAcceptsRow(), avoiding an intermediate empty-page pass.
+    m_sourceConnections.append(connect(source, &QAbstractItemModel::modelReset, this, [this] { m_pager.clamp(totalRows()); }));
+  }
   QSortFilterProxyModel::setSourceModel(source);
   if (source) {
-    m_sourceConnections = {connect(source, &QAbstractItemModel::modelReset, this, &PageProxyModel::refresh),
-                           connect(source, &QAbstractItemModel::rowsInserted, this, &PageProxyModel::refresh),
-                           connect(source, &QAbstractItemModel::rowsRemoved, this, &PageProxyModel::refresh),
-                           connect(source, &QObject::destroyed, this, [this] {
-                             ++m_navigationGeneration;
-                             m_pager.clamp(0);
-                             // A common parent may already be destroying its views.
-                             // Notify only if the proxy survives that destruction.
-                             QMetaObject::invokeMethod(this, &PageProxyModel::refresh, Qt::QueuedConnection);
-                           })};
+    // QSortFilterProxyModel::_q_sourceReset already re-filters with the clamped page.
+    m_sourceConnections.append(connect(source, &QAbstractItemModel::modelReset, this, [this] {
+      ++m_navigationGeneration;
+      emit pageChanged();
+    }));
+    m_sourceConnections.append(connect(source, &QAbstractItemModel::rowsInserted, this, &PageProxyModel::refresh));
+    m_sourceConnections.append(connect(source, &QAbstractItemModel::rowsRemoved, this, &PageProxyModel::refresh));
+    m_sourceConnections.append(connect(source, &QObject::destroyed, this, [this] {
+      ++m_navigationGeneration;
+      m_pager.clamp(0);
+      // A common parent may already be destroying its views.
+      // Notify only if the proxy survives that destruction.
+      QMetaObject::invokeMethod(this, &PageProxyModel::refresh, Qt::QueuedConnection);
+    }));
   }
-  refresh();
+  selectPage(m_pager.currentPage);
 }
 int PageProxyModel::totalRows() const { return sourceModel() ? sourceModel()->rowCount() : 0; }
 bool PageProxyModel::filterAcceptsRow(int row, const QModelIndex& parent) const {
@@ -33,19 +42,14 @@ bool PageProxyModel::filterAcceptsRow(int row, const QModelIndex& parent) const 
 void PageProxyModel::setContinuous(const bool continuous) {
   if (m_continuous == continuous) return;
   ++m_navigationGeneration;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
   beginFilterChange();
-#endif
   m_continuous = continuous;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
   endFilterChange(Direction::Rows);
-#else
-  invalidateRowsFilter();
-#endif
   emit pageChanged();
 }
 void PageProxyModel::syncScrollPosition(const int firstRow, const bool atEnd) {
-  const int page = atEnd ? std::max(0, m_pager.pageCount(totalRows()) - 1) : std::max(0, firstRow) / m_pager.pageSize;
+  const int lastPage = std::max(0, m_pager.pageCount(totalRows()) - 1);
+  const int page = atEnd ? lastPage : std::clamp(std::max(0, firstRow) / m_pager.pageSize, 0, lastPage);
   if (m_pager.currentPage == page) return;
   ++m_navigationGeneration;
   m_pager.currentPage = page;
@@ -63,19 +67,21 @@ void PageProxyModel::selectPage(int page) {
     if (self && m_navigationGeneration == generation && m_continuous) emit pageNavigationRequested(m_pager.pageStart());
     return;
   }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
   beginFilterChange();
-#endif
   m_pager.currentPage = page;
   m_pager.clamp(totalRows());
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
   endFilterChange(Direction::Rows);
-#else
-  invalidateRowsFilter();
-#endif
   emit pageChanged();
 }
-void PageProxyModel::refresh() { selectPage(m_pager.currentPage); }
+void PageProxyModel::refresh() {
+  if (m_continuous) {
+    ++m_navigationGeneration;
+    m_pager.clamp(totalRows());
+    emit pageChanged();
+    return;
+  }
+  selectPage(m_pager.currentPage);
+}
 void PageProxyModel::setPageSize(int size) {
   if (m_pager.pageSize == std::max(1, size)) return;
   if (m_continuous) {
@@ -84,22 +90,17 @@ void PageProxyModel::setPageSize(int size) {
     emit pageChanged();
     return;
   }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
   beginFilterChange();
-#endif
   m_pager.setPageSize(size);
   m_pager.clamp(totalRows());
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
   endFilterChange(Direction::Rows);
-#else
-  invalidateRowsFilter();
-#endif
   emit pageChanged();
 }
 void PageProxyModel::goFirst() { selectPage(0); }
 void PageProxyModel::goPrevious() { selectPage(std::max(0, m_pager.currentPage - 1)); }
 void PageProxyModel::goNext() { selectPage(m_pager.currentPage + 1); }
 void PageProxyModel::goLast() { selectPage(m_pager.pageCount(totalRows()) - 1); }
+void PageProxyModel::goToPage(const int page) { selectPage(page); }
 }  // namespace uwf::presentation
 
 #include "moc_PageProxyModel.cpp"

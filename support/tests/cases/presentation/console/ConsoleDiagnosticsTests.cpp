@@ -69,12 +69,11 @@ class ConsoleDiagnosticsTests final : public QObject {
     QFETCH(bool, withCode);
     const auto original = providerFailure(static_cast<compat::Effect>(effect), withCode);
     app::ConsoleCommandResult result;
-    result.failure = original;
+    result.failure = app::ConsoleFailureSummary{original, {{"GetOverlayFlags", original}}, {}};
     result.effect = original.effect;
     result.exitCode = 5;
-    result.failedReads = 1;
-    result.successfulReads = 2;
-    result.failures.push_back({"GetOverlayFlags", original});
+    result.reads.failed = 1;
+    result.reads.succeeded = 2;
     result.attempts.push_back({"runtime-fixture", {compat::Support::Supported, "original capability"}, original});
 
     const auto text = console::renderConsoleResult(result);
@@ -114,10 +113,10 @@ class ConsoleDiagnosticsTests final : public QObject {
 #else
     QVERIFY(debug.empty());
 #endif
-    compareFailure(*result.failure, original);
-    QCOMPARE(result.failures.size(), std::size_t{1});
-    QCOMPARE(result.failures.front().operation, std::string("GetOverlayFlags"));
-    compareFailure(result.failures.front().failure, original);
+    compareFailure(result.failure->primary, original);
+    QCOMPARE(result.failure->details.size(), std::size_t{1});
+    QCOMPARE(result.failure->details.front().operation, std::string("GetOverlayFlags"));
+    compareFailure(result.failure->details.front().failure, original);
     QCOMPARE(result.attempts.size(), std::size_t{1});
     QCOMPARE(result.attempts.front().backend, std::string("runtime-fixture"));
     QCOMPARE(result.attempts.front().capability.support, compat::Support::Supported);
@@ -133,11 +132,10 @@ class ConsoleDiagnosticsTests final : public QObject {
     second.diagnostics.front().backend = "CSP";
     second.diagnostics.front().operation = "SecondProviderRead";
     app::ConsoleCommandResult result;
-    result.failure = first;
+    result.failure = app::ConsoleFailureSummary{first, {{"GetFilterEnabled", first}, {"GetOverlayFlags", second}}, {}};
     result.effect = compat::Effect::Uncertain;
     result.exitCode = 5;
-    result.failedReads = 2;
-    result.failures = {{"GetFilterEnabled", first}, {"GetOverlayFlags", second}};
+    result.reads.failed = 2;
     console::logConsoleResult(result);
     const auto errors = commandLogs('E');
     QCOMPARE(errors.size(), std::size_t{1});
@@ -156,15 +154,15 @@ class ConsoleDiagnosticsTests final : public QObject {
     QVERIFY(debug.empty());
 #endif
     for (const auto& line : recentLogLines()) QVERIFY(!has(line, "ConsoleCommand"));
-    compareFailure(*result.failure, first);
-    compareFailure(result.failures[0].failure, first);
-    compareFailure(result.failures[1].failure, second);
+    compareFailure(result.failure->primary, first);
+    compareFailure(result.failure->details[0].failure, first);
+    compareFailure(result.failure->details[1].failure, second);
   }
 
   void primaryFailureWithoutReadEntriesRetainsOnlyItsRealDiagnosticSource() {
     const auto original = providerFailure(compat::Effect::None, true);
     app::ConsoleCommandResult result;
-    result.failure = original;
+    result.failure = app::ConsoleFailureSummary{original};
     result.exitCode = 5;
     console::logConsoleResult(result);
     QCOMPARE(commandLogs('E').size(), std::size_t{1});
@@ -178,8 +176,8 @@ class ConsoleDiagnosticsTests final : public QObject {
 #else
     QVERIFY(debug.empty());
 #endif
-    compareFailure(*result.failure, original);
-    QVERIFY(result.failures.empty());
+    compareFailure(result.failure->primary, original);
+    QVERIFY(result.failure->details.empty());
   }
 
   void streamFailuresKeepTheirRealOperationWithoutInventingBackendCodes_data() {

@@ -33,30 +33,53 @@ enum class EnhancedModeAgentState {
   Connected,
 };
 
-struct EnhancedModeStatus {
-  EnhancedModeState state = EnhancedModeState::Disabled;
-  bool serviceExists = false;
+struct EnhancedModeServiceConfig {
   bool ownProcess = false;
   bool automaticStart = false;
   bool startupDisabled = false;
   bool localSystemAccount = false;
-  bool running = false;
   bool executableMatches = false;
   bool preshutdownTimeoutConfigured = false;
   bool requiredPrivilegesConfigured = false;
+
+  [[nodiscard]] bool installationSatisfied() const noexcept {
+    return ownProcess && localSystemAccount && executableMatches && preshutdownTimeoutConfigured && requiredPrivilegesConfigured;
+  }
+  [[nodiscard]] bool configurationSatisfied() const noexcept { return installationSatisfied() && automaticStart; }
+};
+
+struct EnhancedModeServiceRuntime {
+  bool running = false;
   bool preshutdownAccepted = false;
-  bool serviceRegistryPresent = false;
+};
+
+struct EnhancedModeServiceObservation {
+  bool exists = false;
+  bool registryPresent = false;
+  EnhancedModeServiceConfig config{};
+  EnhancedModeServiceRuntime runtime{};
+  QString serviceName;
+  QString executablePath;
+
+  [[nodiscard]] bool hasRemnants() const noexcept { return exists || registryPresent; }
+  [[nodiscard]] bool installationSatisfied() const noexcept { return exists && config.installationSatisfied(); }
+  [[nodiscard]] bool configurationSatisfied() const noexcept { return exists && config.configurationSatisfied(); }
+  [[nodiscard]] bool contractSatisfied() const noexcept { return configurationSatisfied() && runtime.running && runtime.preshutdownAccepted; }
+};
+
+struct EnhancedModeStatus {
+  EnhancedModeState state = EnhancedModeState::Disabled;
+  std::optional<EnhancedModeServiceObservation> service{};
   // Only the interactive client observes its agent connection. Connected means
   // mutual authentication completed; CLI service control leaves this Unobserved.
   EnhancedModeAgentState agentState = EnhancedModeAgentState::Unobserved;
-  QString detail;
+  QString statusReadError;
 
-  [[nodiscard]] bool hasRemnants() const { return serviceExists || serviceRegistryPresent; }
-  [[nodiscard]] bool serviceInstallationSatisfied() const {
-    return serviceExists && ownProcess && localSystemAccount && executableMatches && preshutdownTimeoutConfigured && requiredPrivilegesConfigured;
-  }
-  [[nodiscard]] bool serviceConfigurationSatisfied() const { return serviceInstallationSatisfied() && automaticStart; }
-  [[nodiscard]] bool serviceContractSatisfied() const { return serviceConfigurationSatisfied() && running && preshutdownAccepted; }
+  [[nodiscard]] bool serviceObserved() const noexcept { return service.has_value(); }
+  [[nodiscard]] bool hasRemnants() const noexcept { return service && service->hasRemnants(); }
+  [[nodiscard]] bool serviceInstallationSatisfied() const noexcept { return service && service->installationSatisfied(); }
+  [[nodiscard]] bool serviceConfigurationSatisfied() const noexcept { return service && service->configurationSatisfied(); }
+  [[nodiscard]] bool serviceContractSatisfied() const noexcept { return service && service->contractSatisfied(); }
   [[nodiscard]] EnhancedModeAction availableAction() const {
     switch (state) {
       case EnhancedModeState::Disabled:
@@ -73,10 +96,13 @@ struct EnhancedModeStatus {
 };
 
 struct EnhancedModeChangeResult {
-  EnhancedModeStatus status;
-  QString persistenceWarning;
+  std::optional<EnhancedModeStatus> status{};
   std::optional<RegistryCommitResult> persistence{};
   std::optional<OperationFailure> persistenceFailure{};
+  QString persistenceError{};
+  QString statusReadError{};
+
+  [[nodiscard]] bool hasPersistenceIssue() const noexcept { return persistenceFailure.has_value() || (persistence && !persistence->succeeded()); }
 };
 
 }  // namespace uwf::app

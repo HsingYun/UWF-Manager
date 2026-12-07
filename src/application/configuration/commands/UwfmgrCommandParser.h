@@ -29,7 +29,7 @@ struct UwfmgrCommandDescriptor {
 [[nodiscard]] UwfmgrCommand parseUwfmgrArguments(const std::vector<std::string>& arguments);
 [[nodiscard]] bool isUwfmgrConfigurationCommand(UwfmgrKind kind);
 // The root page is the public parameter overview. Family pages retain the
-// captured Usage descriptions, commands, parameters and examples in English.
+// standard CLI descriptions, commands, parameters and examples in English.
 [[nodiscard]] std::string uwfmgrHelpText(std::string_view family = {});
 [[nodiscard]] std::string uwfmgrParseErrorText(const UwfmgrCommand& command);
 

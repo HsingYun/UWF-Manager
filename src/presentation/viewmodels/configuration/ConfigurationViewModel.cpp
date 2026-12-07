@@ -18,10 +18,11 @@ ConfigurationViewModel::ConfigurationViewModel(const uint32_t totalRamMb, std::f
   connect(&m_edit, &app::ConfigurationEditSession::pendingChanged, this, &ConfigurationViewModel::pendingChanged);
 }
 
-std::shared_ptr<VolumeConfigurationViewModel> ConfigurationViewModel::addVolume(const core::VolumeInfo& volume, const bool hostsRegistry) {
-  auto model = std::make_shared<VolumeConfigurationViewModel>(m_edit.editVolume(volume, hostsRegistry));
+std::shared_ptr<VolumeConfigurationViewModel> ConfigurationViewModel::addVolume(const core::VolumeInfo& volume, const bool hostsRegistry,
+                                                                                std::shared_ptr<OverlayMaintenanceViewModel> maintenance) {
+  auto model = std::make_shared<VolumeConfigurationViewModel>(m_edit.editVolume(volume, hostsRegistry), std::move(maintenance));
   model->fileConflicts().setStagedEntries(m_stagedEntries);
-  model->setCommitContext(m_commitsAllowed, m_commitRestriction);
+  model->setCommitContext(m_commitContext);
   m_volumes.push_back(model);
   ++m_volumeGeneration;
   return model;
@@ -29,43 +30,49 @@ std::shared_ptr<VolumeConfigurationViewModel> ConfigurationViewModel::addVolume(
 
 void ConfigurationViewModel::clearVolumes() {
   ++m_volumeGeneration;
-  const auto volumes = std::exchange(m_volumes, {});
-  for (const auto& volume : volumes) disconnect(volume.get(), nullptr, this, nullptr);
+  m_volumes.clear();
   m_edit.clearVolumes();
 }
-void ConfigurationViewModel::resetSnapshot(const core::UwfSnapshot& snapshot, const app::OverlayPolicySnapshot& policy, const std::optional<bool> hormEnabled) {
-  updateDraft([self = QPointer(this), edit = &m_edit, global = m_global, snapshot, policy, hormEnabled] {
-    edit->resetSnapshot(snapshot, policy, hormEnabled);
-    if (self && snapshot.uwfAvailable) global->setCurrentSession(snapshot.current, snapshot.runtime);
+void ConfigurationViewModel::resetSnapshot(const core::UwfSnapshot& snapshot, const app::OverlayPolicySnapshot& policy,
+                                           const app::ConfigurationEditSession::SnapshotMode mode, const SnapshotUsage& usage) {
+  updateDraft([&] {
+    const bool preservesOverlayData = policy.preservesOverlayData();
+    m_edit.resetSnapshot(snapshot, policy, mode, [global = m_global, usage, preservesOverlayData](const core::UwfSnapshot& current) {
+      if (usage.project)
+        global->setCurrentSession(current, usage.sampled, usage.error, preservesOverlayData);
+      else
+        global->setSessionContext(current, preservesOverlayData);
+    });
   });
 }
 
-void ConfigurationViewModel::discardChanges(const core::UwfSnapshot& snapshot, const app::OverlayPolicySnapshot& policy,
-                                            const std::optional<bool> hormEnabled) {
-  updateDraft([self = QPointer(this), edit = &m_edit, global = m_global, snapshot, policy, hormEnabled] {
-    edit->discardChanges(snapshot, policy, hormEnabled);
-    if (self && snapshot.uwfAvailable) global->setCurrentSession(snapshot.current, snapshot.runtime);
-  });
-}
-
-void ConfigurationViewModel::setCommitContext(const bool allowed, QString restriction) {
-  m_commitsAllowed = allowed;
-  m_commitRestriction = std::move(restriction);
+void ConfigurationViewModel::setCommitContext(VolumeConfigurationViewModel::CommitContext context) {
+  if (m_commitContext == context) return;
+  m_commitContext = context;
   const auto volumes = m_volumes;
-  const auto generation = m_volumeGeneration;
-  const auto reason = m_commitRestriction;
+  const auto generation = ++m_volumeGeneration;
   const QPointer self(this);
   for (const auto& volume : volumes) {
     if (!self || generation != m_volumeGeneration) return;
-    volume->setCommitContext(allowed, reason);
+    volume->setCommitContext(context);
   }
 }
 
-std::shared_ptr<VolumeConfigurationViewModel> ConfigurationViewModel::volume(const QString& driveLetter) const {
-  if (driveLetter.isEmpty()) return {};
+void ConfigurationViewModel::retranslate() {
+  const auto volumes = m_volumes;
+  const auto generation = ++m_volumeGeneration;
+  const QPointer self(this);
+  for (const auto& volume : volumes) {
+    if (!self || generation != m_volumeGeneration) return;
+    volume->retranslate();
+  }
+}
+
+std::shared_ptr<VolumeConfigurationViewModel> ConfigurationViewModel::volume(const QString& volumeKey) const {
+  if (volumeKey.isEmpty()) return {};
   for (const auto& model : m_volumes)
-    if (model->volumeIdentity().compare(driveLetter, Qt::CaseInsensitive) == 0 ||
-        (!model->driveLetter().isEmpty() && model->driveLetter().compare(driveLetter, Qt::CaseInsensitive) == 0))
+    if (model->volumeIdentity().compare(volumeKey, Qt::CaseInsensitive) == 0 ||
+        (!model->driveLetter().isEmpty() && model->driveLetter().compare(volumeKey, Qt::CaseInsensitive) == 0))
       return model;
   return {};
 }
@@ -97,10 +104,6 @@ void ConfigurationViewModel::updateDraft(std::function<void()> work) {
   blockSignals(previouslyBlocked);
   emit pendingChanged();
 }
-
-core::PendingChanges ConfigurationViewModel::pendingChanges() const { return m_edit.pendingChanges(); }
-
-QList<app::ImportResult> ConfigurationViewModel::importCommands(const QList<app::UwfmgrCommand>& commands) { return m_edit.importCommands(commands); }
 
 }  // namespace uwf::presentation
 

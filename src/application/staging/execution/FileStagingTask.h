@@ -10,7 +10,6 @@
 #include "application/commit/contracts/CommitTraversalSource.h"
 #include "application/execution/BackgroundWork.h"
 #include "application/staging/execution/FileStagingCommitter.h"
-#include "application/uwf/contracts/UwfCapability.h"
 #include "application/uwf/contracts/UwfMaintenanceRepository.h"
 
 namespace uwf::app {
@@ -25,8 +24,7 @@ struct FileStagingTaskProgress {
 // without waiting for I/O or accessing the destroyed owner.
 class FileStagingTask final {
  public:
-  FileStagingTask(std::shared_ptr<UwfMaintenanceRepository> repository, QList<FileStagingEntry> entries, UwfCapability capability,
-                  std::shared_ptr<const CommitTraversalSource> source);
+  FileStagingTask(std::shared_ptr<UwfMaintenanceRepository> repository, QList<FileStagingEntry> entries, std::shared_ptr<const CommitTraversalSource> source);
   ~FileStagingTask();
   FileStagingTask(const FileStagingTask&) = delete;
   FileStagingTask& operator=(const FileStagingTask&) = delete;
@@ -45,7 +43,8 @@ class FileStagingTask final {
   // Starts or polls execution; never blocks on a provider call.
   [[nodiscard]] FileStagingTaskProgress advance();
   [[nodiscard]] const FileStagingCommitResult& result() const;
-  // Only non-UI callers may wait instead of polling (for example the service).
+  // Run the same saved-list workflow directly on an existing background worker.
+  [[nodiscard]] static FileStagingCommitResult run(const FileStagingCommitter& committer, const QList<FileStagingEntry>& entries, std::stop_token stop);
   void waitForWorker();
 
  private:
@@ -53,16 +52,16 @@ class FileStagingTask final {
   enum class State { NotStarted, Preparing, Ready, Committing, Completed };
   struct Preparation {
     std::shared_ptr<FileStagingCommitOperation> operation;
-    std::optional<FileStagingCommitPlan> plan;
-    FileStagingCommitResult terminal;
+    FileStagingCommitPlan plan;
   };
   struct Progress {
     std::mutex mutex;
     FileStagingTaskProgress value;
   };
+  static Preparation prepare(const FileStagingCommitter& committer, const QList<FileStagingEntry>& entries, std::stop_token stop);
+  static FileStagingCommitResult commit(FileStagingCommitOperation& operation, std::stop_token stop, Progress* progress = nullptr);
   QList<FileStagingEntry> m_entries;
   std::shared_ptr<UwfMaintenanceRepository> m_repository;
-  UwfCapability m_capability;
   std::shared_ptr<const CommitTraversalSource> m_source;
   State m_state = State::NotStarted;
   bool m_executionStarted = false;

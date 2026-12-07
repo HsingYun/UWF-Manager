@@ -29,8 +29,7 @@ class OverlayAdvancedDetailsDialog final : public InformationDialog {
   enum class Purpose { Feature, Restriction, Conflicts };
   Q_ENUM(Purpose)
   explicit OverlayAdvancedDetailsDialog(std::shared_ptr<Model> model, const Edit& edit, Purpose purpose, Field field = Field::Passthrough,
-                                        QWidget* parent = nullptr);
-  explicit OverlayAdvancedDetailsDialog(std::shared_ptr<presentation::OverlaySettingsEditViewModel> session, QWidget* parent = nullptr);
+                                        QWidget* parent = nullptr, std::shared_ptr<presentation::OverlaySettingsEditViewModel> session = {});
 
  protected:
   void resizeEvent(QResizeEvent* event) override;

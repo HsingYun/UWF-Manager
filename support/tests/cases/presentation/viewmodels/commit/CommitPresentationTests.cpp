@@ -50,7 +50,10 @@ void CommitPresentationTests::commitBatchesKeepCallbacksLazyAndObserveTheOrigina
     calls.append(QStringLiteral("display:") + value);
     return value;
   };
-  auto commit = [&](const QString& value) { calls.append(QStringLiteral("commit:") + value); };
+  auto commit = [&](const QString& value) {
+    calls.append(QStringLiteral("commit:") + value);
+    return app::WriteEffect::Confirmed;
+  };
   auto exists = nullptr;
   const auto request = test::makeCommitBatchRequest(app::CommitOperation::Persist, targets, display, commit, exists);
   QCOMPARE(request.total, 2);

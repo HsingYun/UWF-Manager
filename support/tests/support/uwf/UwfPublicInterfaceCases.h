@@ -22,14 +22,14 @@ struct UwfPublicInterfaceCase {
   bool write;
 };
 
-inline constexpr std::size_t publicInterfaceSlotCount = 62;
-inline constexpr std::size_t publicInterfaceSignatureCount = 85;
-inline constexpr std::size_t publicReadSignatureCount = 48;
-inline constexpr std::size_t publicWriteSignatureCount = 37;
+inline constexpr std::size_t publicInterfaceSlotCount = 67;
+inline constexpr std::size_t publicInterfaceSignatureCount = 91;
+inline constexpr std::size_t publicReadSignatureCount = 52;
+inline constexpr std::size_t publicWriteSignatureCount = 39;
 inline constexpr auto publicInterfaceVolume = "11111111-2222-3333-4444-555555555555";
 inline constexpr auto publicInterfaceRegistryKey = "HKEY_LOCAL_MACHINE\\Software\\InterfaceWitness";
 
-static_assert(std::variant_size_v<compat::Request> == 27);
+static_assert(std::variant_size_v<compat::Request> == 32);
 static_assert(static_cast<int>(compat::BooleanProperty::Count) == 8);
 static_assert(static_cast<int>(compat::NumberProperty::Count) == 7);
 static_assert(static_cast<int>(compat::VolumeProperty::Count) == 2);
@@ -92,6 +92,12 @@ inline const auto uwfPublicInterfaceCases = [] {
       {"GetOverlayUsage", "implicit", GetOverlayUsage{}, false},
       {"GetVolumes", "Current", GetVolumes{Session::Current}, false},
       {"GetVolumes", "Next", GetVolumes{Session::Next}, false},
+      {"GetVolume", "Current", GetVolume{publicInterfaceVolume, Session::Current}, false},
+      {"GetVolume", "Next", GetVolume{publicInterfaceVolume, Session::Next}, false},
+      {"GetAllProtected", "implicit", GetAllProtected{}, false},
+      {"GetAllUnprotected", "implicit", GetAllUnprotected{}, false},
+      {"ProtectAll", "implicit", ProtectAll{}, true},
+      {"UnprotectAll", "implicit", UnprotectAll{}, true},
       {"AddVolume", "implicit", AddVolume{publicInterfaceVolume, "C:"}, true},
       {"RemoveVolume", "implicit", RemoveVolume{publicInterfaceVolume}, true},
       {"SetVolume.Protected", "implicit", SetVolume{publicInterfaceVolume, VolumeProperty::Protected, true}, true},

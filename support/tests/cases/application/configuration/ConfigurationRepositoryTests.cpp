@@ -6,10 +6,9 @@
 #include <exception>
 #include <memory>
 
-#include "application/configuration/execution/CompositeConfigurationRepository.h"
 #include "application/configuration/execution/ConfigurationExecutor.h"
 #include "application/configuration/execution/ConfigurationResult.h"
-#include "domain/uwf/policies/OverlayWritePlan.h"
+#include "domain/uwf/policies/OverlayPolicy.h"
 #include "foundation/logging/Log.h"
 
 namespace {
@@ -18,8 +17,6 @@ using namespace uwf::app;
 
 struct State {
   core::UwfSnapshot settings;
-  bool failSnapshot = false;
-  int snapshotReads = 0;
   OverlayPolicySnapshot policy;
   std::vector<ConfigurationPhase> writes;
   std::vector<OverlayPolicySnapshot> writeBaselines;
@@ -31,80 +28,70 @@ struct State {
     settings.uwfAvailable = settings.elevated = true;
     settings.next.overlay = {.type = core::OverlayType::RAM, .maximumSizeMb = 2048, .warningThresholdMb = 512, .criticalThresholdMb = 1024};
     policy.transportAvailable = true;
-    policy.current.filterEnabled = {PolicyObservationStatus::Available, false};
-    policy.current.overlayType = {PolicyObservationStatus::Available, 0};
-    policy.current.flags = {PolicyObservationStatus::Available, OverlayFlags{0}};
+    policy.current.filterEnabled.setValue(false);
+    policy.current.overlayType.setValue(0);
+    policy.current.flags.setValue(OverlayFlags{0});
     policy.next = policy.current;
-    policy.resetPersistentState = {PolicyObservationStatus::Available, 0};
+    policy.resetPersistentState.setValue(0);
   }
 };
 
 // Repository fixture for application-level plans and receipts.
 class MemoryRepository final : public ConfigurationRepository {
  public:
-  explicit MemoryRepository(std::shared_ptr<State> state, ConfigurationArea area) : state(std::move(state)), area(area) {}
+  explicit MemoryRepository(std::shared_ptr<State> state) : state(std::move(state)) {}
   std::shared_ptr<State> state;
-  ConfigurationArea area;
-  bool supports(ConfigurationArea requested) const override { return requested == area; }
-  OverlayPolicySnapshot snapshot() const override {
-    ++state->snapshotReads;
-    if (state->failSnapshot) throw std::runtime_error("Published policy is unavailable");
-    return state->policy;
-  }
-  WriteOperation prepareWrite(const ConfigurationPhase& phase, const ConfigurationPlan& plan) override {
-    return [state = state, phase, plan](const OverlayPolicySnapshot& baseline) {
-      state->writeBaselines.push_back(baseline);
-      state->writes.push_back(phase);
-      if (state->writeFailure && (state->failingWrite == 0 || state->failingWrite == state->writes.size())) std::rethrow_exception(state->writeFailure);
-      auto applied = plan;
-      applied.changes = {};
-      applied.overlayPolicy = {};
-      applied.maintenance = {};
-      applied.staging.reset();
-      if (const auto* settings = std::get_if<ConfigurationSettingsPhase>(&phase)) {
-        applied.changes = settings->settings;
-        applied.staging = settings->staging;
-        if (settings->settings.setOverlay.type) {
-          const auto before = state->settings.next.overlay.type;
-          state->settings.next.overlay.type = *settings->settings.setOverlay.type;
-          state->policy.next.overlayType.value = static_cast<std::int64_t>(*settings->settings.setOverlay.type);
-          if (state->policy.next.flags.value)
-            state->policy.next.flags.value->raw =
-                core::overlayFlagsAfterTypeChange(before, *settings->settings.setOverlay.type, state->policy.next.flags.value->raw);
-        }
-        if (settings->settings.setOverlay.warningThresholdMb)
-          state->settings.current.overlay.warningThresholdMb = state->settings.next.overlay.warningThresholdMb =
-              *settings->settings.setOverlay.warningThresholdMb;
-        if (settings->settings.setOverlay.criticalThresholdMb)
-          state->settings.current.overlay.criticalThresholdMb = state->settings.next.overlay.criticalThresholdMb =
-              *settings->settings.setOverlay.criticalThresholdMb;
-      } else if (const auto* policy = std::get_if<ConfigurationOverlayPolicyPhase>(&phase)) {
-        applied.overlayPolicy = policy->changes;
-        if (!baseline.next.flags.value || baseline.next.flags.value != state->policy.next.flags.value)
-          throw std::runtime_error("repository received a stale write baseline");
-        state->policy.next.flags.value = OverlayFlags{policy->changes.applyFlags(state->policy.next.flags.value->raw)};
-        if (policy->changes.reset) state->policy.resetPersistentState.value = static_cast<std::int64_t>(*policy->changes.reset);
-      } else {
-        throw std::logic_error("Unexpected bulk phase");
+  OverlayPolicySnapshot publishedOverlayPolicy() const override { return state->policy; }
+  SettingsWrite prepareSettings(const ConfigurationSettingsPhase& settings, const std::vector<core::VolumeRecord>&) override {
+    return [state = state, settings] {
+      beginWrite(*state, settings, state->policy);
+      if (settings.settings.setOverlay.type) {
+        const auto before = state->settings.next.overlay.type;
+        state->settings.next.overlay.type = *settings.settings.setOverlay.type;
+        state->policy.next.overlayType.setValue(static_cast<std::int64_t>(*settings.settings.setOverlay.type));
+        if (const auto* flags = state->policy.next.flags.valuePtr())
+          state->policy.next.flags.setValue(OverlayFlags{core::overlayFlagsAfterTypeChange(before, *settings.settings.setOverlay.type, flags->raw)});
       }
-      if (state->afterWrite) state->afterWrite(phase);
-      ConfigurationApplyResult result;
-      for (const auto& operation : applied.operations()) {
-        result.steps.push_back({"confirmed", ConfigurationStepOutcome::Succeeded, WriteEffect::Confirmed, operation});
-      }
-      result.observedOverlayPolicy = state->policy;
-      if (state->decorateResult) state->decorateResult(phase, result);
-      return result;
+      if (settings.settings.setOverlay.warningThresholdMb)
+        state->settings.current.overlay.warningThresholdMb = state->settings.next.overlay.warningThresholdMb = *settings.settings.setOverlay.warningThresholdMb;
+      if (settings.settings.setOverlay.criticalThresholdMb)
+        state->settings.current.overlay.criticalThresholdMb = state->settings.next.overlay.criticalThresholdMb = *settings.settings.setOverlay.criticalThresholdMb;
+      return finishWrite(*state, settings, settings.operations());
     };
+  }
+  ConfigurationApplyResult applyOverlayPolicy(const OverlayPolicyDelta& changes, const OverlayPolicySnapshot& baseline) override {
+    const ConfigurationOverlayPolicyPhase phase{changes};
+    beginWrite(*state, phase, baseline);
+    if (!baseline.next.flags.valuePtr() || baseline.next.flags.observedValue() != state->policy.next.flags.observedValue())
+      throw std::runtime_error("repository received a stale write baseline");
+    state->policy.next.flags.setValue(OverlayFlags{changes.applyFlags(state->policy.next.flags.valuePtr()->raw)});
+    if (changes.reset) state->policy.resetPersistentState.setValue(static_cast<std::int64_t>(*changes.reset));
+    ConfigurationPlan plan;
+    plan.overlayPolicy = changes;
+    return finishWrite(*state, phase, plan.operations());
+  }
+
+ private:
+  static void beginWrite(State& state, const ConfigurationPhase& phase, const OverlayPolicySnapshot& baseline) {
+    state.writeBaselines.push_back(baseline);
+    state.writes.push_back(phase);
+    if (state.writeFailure && (state.failingWrite == 0 || state.failingWrite == state.writes.size())) std::rethrow_exception(state.writeFailure);
+  }
+  static ConfigurationApplyResult finishWrite(State& state, const ConfigurationPhase& phase, const std::vector<ConfigurationOperation>& operations) {
+    if (state.afterWrite) state.afterWrite(phase);
+    ConfigurationApplyResult result;
+    for (const auto& operation : operations)
+      result.steps.push_back({"confirmed", ConfigurationStepOutcome::Succeeded, WriteEffect::Confirmed, operation});
+    result.observedOverlayPolicy = state.policy;
+    if (state.decorateResult) state.decorateResult(phase, result);
+    return result;
   }
 };
 
 struct Fixture {
   std::shared_ptr<State> state = std::make_shared<State>();
-  std::shared_ptr<ConfigurationRepository> settings = std::make_shared<MemoryRepository>(state, ConfigurationArea::Settings);
-  std::shared_ptr<ConfigurationRepository> policy = std::make_shared<MemoryRepository>(state, ConfigurationArea::OverlayPolicy);
-  std::shared_ptr<CompositeConfigurationRepository> repository = std::make_shared<CompositeConfigurationRepository>(std::vector{settings, policy});
-  ConfigurationPlan plan(ConfigurationChanges changes) const { return planApplicationConfiguration(std::move(changes), state->settings, state->policy); }
+  std::shared_ptr<MemoryRepository> repository = std::make_shared<MemoryRepository>(state);
+  ConfigurationPlan plan(ConfigurationChanges changes) const { return planApplicationConfiguration({std::move(changes), state->settings, state->policy}); }
 };
 
 QStringList records(const char level) {
@@ -137,7 +124,7 @@ class ConfigurationRepositoryTests final : public QObject {
     changes.overlayPolicy.passthrough = true;
     const auto plan = fixture.plan(changes);
     if (failureBoundary == 1)
-      fixture.state->policy.next.flags.value = OverlayFlags{OverlayFlags::Persistent};
+      fixture.state->policy.next.flags.setValue(OverlayFlags{OverlayFlags::Passthrough});
     else if (failureBoundary > 1) {
       fixture.state->failingWrite = static_cast<std::size_t>(failureBoundary - 1);
       fixture.state->writeFailure = std::make_exception_ptr(OperationError(std::make_error_code(std::errc::io_error), "phase rejected", failureEffect));
@@ -169,9 +156,9 @@ class ConfigurationRepositoryTests final : public QObject {
       const bool settings = std::holds_alternative<ConfigurationSettingsPhase>(phase);
       result.steps.back().description = settings ? "Settings applied" : "Policy applied";
       ConfigurationMaintenanceDetail maintenance;
-      maintenance.snapshot.maximumOverlaySize = settings ? 1024 : 2048;
+      maintenance.snapshot.storage.maximumOverlaySize = settings ? 1024 : 2048;
       result.observedOverlayMaintenance = maintenance.snapshot;
-      result.steps.back().maintenance = maintenance;
+      result.steps.back().detail = maintenance;
     };
     ConfigurationChanges changes;
     changes.settings.setOverlay.warningThresholdMb = 640;
@@ -182,11 +169,11 @@ class ConfigurationRepositoryTests final : public QObject {
     QCOMPARE(result.steps.size(), std::size_t{2});
     QCOMPARE(result.steps.front().description, std::string{"Settings applied"});
     QCOMPARE(result.steps.back().description, std::string{"Policy applied"});
-    QCOMPARE(result.steps.front().maintenance->snapshot.maximumOverlaySize, std::optional<std::uint32_t>{1024});
-    QCOMPARE(result.steps.back().maintenance->snapshot.maximumOverlaySize, std::optional<std::uint32_t>{2048});
+    QCOMPARE(result.steps.front().maintenanceDetail()->snapshot.storage.maximumOverlaySize, std::optional<std::uint32_t>{1024});
+    QCOMPARE(result.steps.back().maintenanceDetail()->snapshot.storage.maximumOverlaySize, std::optional<std::uint32_t>{2048});
     QVERIFY(result.observedOverlayMaintenance);
-    QCOMPARE(result.observedOverlayMaintenance->maximumOverlaySize, std::optional<std::uint32_t>{2048});
-    QCOMPARE(result.observedOverlayPolicy->next.flags.value->raw, OverlayFlags::Passthrough);
+    QCOMPARE(result.observedOverlayMaintenance->storage.maximumOverlaySize, std::optional<std::uint32_t>{2048});
+    QCOMPARE(result.observedOverlayPolicy->next.flags.valuePtr()->raw, OverlayFlags::Passthrough);
   }
   void receiptCategoriesRetainEffectsWithoutCountingSkippedOperationsAsFailures() {
     ConfigurationApplyResult result;
@@ -222,11 +209,11 @@ class ConfigurationRepositoryTests final : public QObject {
     ConfigurationApplyResult phase;
     phase.steps.push_back(
         {"Staging saved", ConfigurationStepOutcome::Succeeded, WriteEffect::Confirmed, ConfigurationOperation{ConfigurationOperationKind::Staging, {}}});
-    phase.steps.back().staging = FileStagingWriteResult{QList<FileStagingEntry>{{FileStagingKind::File, QStringLiteral("C:\\saved.txt")}}, {}, true};
+    phase.steps.back().detail = FileStagingWriteResult{QList<FileStagingEntry>{{FileStagingKind::File, QStringLiteral("C:\\saved.txt")}}, {}, true};
     ConfigurationApplyResult result;
     mergeConfigurationResult(result, std::move(phase));
     QVERIFY(result.staging() && result.staging()->attempted && result.staging()->observed);
-    QCOMPARE(result.staging(), &*result.steps.front().staging);
+    QCOMPARE(result.staging(), result.steps.front().stagingResult());
     QCOMPARE(result.staging()->observed->front().path, QStringLiteral("C:\\saved.txt"));
     result.steps.clear();
     QVERIFY(!result.staging());
@@ -234,14 +221,14 @@ class ConfigurationRepositoryTests final : public QObject {
   }
   void plannerAssignsStagingAndItsDependenciesToOneSettingsPhase() {
     Fixture fixture;
-    fixture.state->policy.next.flags.value = OverlayFlags{OverlayFlags::ReadOnlyMedia};
+    fixture.state->policy.next.flags.setValue(OverlayFlags{OverlayFlags::ReadOnlyMedia});
     ConfigurationChanges changes;
     changes.settings.setOverlay.type = core::OverlayType::Disk;
     changes.settings.volumeProtect["C:"] = false;
     changes.overlayPolicy = {.persistent = true, .readOnlyMedia = false};
     changes.maintenance.allVolumesProtected = true;
     const FileStagingChanges staging{{}, {{FileStagingKind::File, QStringLiteral("C:\\saved.txt")}}, false};
-    const auto plan = planApplicationConfiguration(changes, fixture.state->settings, fixture.state->policy, staging);
+    const auto plan = planApplicationConfiguration({changes, fixture.state->settings, fixture.state->policy, staging});
     const auto phases = configurationPhases(plan);
     QCOMPARE(phases.size(), std::size_t{5});
     QCOMPARE(std::get<ConfigurationOverlayPolicyPhase>(phases[0]).changes.readOnlyMedia, std::optional<bool>{false});
@@ -264,31 +251,6 @@ class ConfigurationRepositoryTests final : public QObject {
                                    }),
              std::ptrdiff_t{1});
   }
-  void nestedRepositoriesExposeOnlyTheirPublishedPolicy() {
-    Fixture f;
-    CompositeConfigurationRepository nested({f.repository});
-    QCOMPARE(nested.snapshot().next.flags.value->raw, 0u);
-    f.state->policy.next.flags.value = OverlayFlags{OverlayFlags::Persistent};
-    QCOMPARE(nested.snapshot().next.flags.value->raw, OverlayFlags::Persistent);
-  }
-  void declaredPolicyOwnerDoesNotFallBackToAnotherRepository() {
-    Fixture first, second;
-    first.state->failSnapshot = true;
-    CompositeConfigurationRepository repository({first.policy, second.policy});
-    QVERIFY_THROWS_EXCEPTION(std::runtime_error, (void)repository.snapshot());
-    QCOMPARE(first.state->snapshotReads, 1);
-    QCOMPARE(second.state->snapshotReads, 0);
-  }
-  void standalonePolicyRepositoryExecutesWithoutStandardStorage() {
-    Fixture f;
-    ConfigurationChanges changes;
-    changes.overlayPolicy.passthrough = true;
-    ConfigurationExecutor executor(f.policy);
-    const auto result = executor.apply(f.plan(changes));
-    QCOMPARE(result.failedOperations(), 0);
-
-    QCOMPARE(result.observedOverlayPolicy->next.flags.value->raw, 1u);
-  }
   void unknownTypeSideEffectsAreObserved_data() {
     QTest::addColumn<std::uint32_t>("returnedFlags");
     for (const auto flags : {0x80u, 0x81u, 0x100u, 0x101u}) QTest::newRow(qPrintable(QString::number(flags))) << flags;
@@ -299,7 +261,7 @@ class ConfigurationRepositoryTests final : public QObject {
     ConfigurationChanges changes;
     changes.settings.setOverlay.type = core::OverlayType::Disk;
     const auto plan = f.plan(changes);
-    f.state->afterWrite = [&](const auto&) { f.state->policy.next.flags.value = OverlayFlags{returnedFlags}; };
+    f.state->afterWrite = [&](const auto&) { f.state->policy.next.flags.setValue(OverlayFlags{returnedFlags}); };
     ConfigurationExecutor executor(f.repository);
     const auto result = executor.apply(plan);
     QCOMPARE(result.failedOperations(), 0);
@@ -311,8 +273,8 @@ class ConfigurationRepositoryTests final : public QObject {
              normalized ? std::ptrdiff_t{0} : std::ptrdiff_t{1});
     QCOMPARE(f.state->writes.size(), std::size_t{1});
     QVERIFY(std::holds_alternative<ConfigurationSettingsPhase>(f.state->writes[0]));
-    QCOMPARE(result.observedOverlayPolicy->next.flags.value->raw, returnedFlags);
-    QCOMPARE(f.state->policy.next.flags.value->raw, returnedFlags);
+    QCOMPARE(result.observedOverlayPolicy->next.flags.valuePtr()->raw, returnedFlags);
+    QCOMPARE(f.state->policy.next.flags.valuePtr()->raw, returnedFlags);
   }
   void laterExplicitWriteUsesTheActualPrecedingObservation() {
     Fixture f;
@@ -322,13 +284,13 @@ class ConfigurationRepositoryTests final : public QObject {
     const auto plan = f.plan(changes);
     f.state->afterWrite = [&](const auto& phase) {
       if (const auto* settings = std::get_if<ConfigurationSettingsPhase>(&phase); settings && settings->settings.setOverlay.type)
-        f.state->policy.next.flags.value = OverlayFlags{0x181};
+        f.state->policy.next.flags.setValue(OverlayFlags{0x181});
     };
     const auto result = ConfigurationExecutor(f.repository).apply(plan);
     QCOMPARE(result.failedOperations(), 0);
     QCOMPARE(f.state->writes.size(), std::size_t{2});
-    QCOMPARE(f.state->writeBaselines[1].next.flags.value->raw, 0x181u);
-    QCOMPARE(result.observedOverlayPolicy->next.flags.value->raw, 0x183u);
+    QCOMPARE(f.state->writeBaselines[1].next.flags.valuePtr()->raw, 0x181u);
+    QCOMPARE(result.observedOverlayPolicy->next.flags.valuePtr()->raw, 0x183u);
     QVERIFY(!std::get<ConfigurationOverlayPolicyPhase>(f.state->writes[1]).changes.passthrough.has_value());
   }
   void receiptDrivenPhasesDoNotRequireRepositoryReads() {
@@ -351,7 +313,7 @@ class ConfigurationRepositoryTests final : public QObject {
     ConfigurationChanges changes;
     changes.overlayPolicy.passthrough = true;
     const auto plan = f.plan(changes);
-    f.state->policy.next.flags.value = OverlayFlags{0x80};
+    f.state->policy.next.flags.setValue(OverlayFlags{OverlayFlags::Passthrough});
     const auto result = ConfigurationExecutor(f.repository).apply(plan);
     QVERIFY(result.failed());
     QVERIFY(!result.reconciliationRequired());
@@ -372,8 +334,9 @@ class ConfigurationRepositoryTests final : public QObject {
     QFETCH(bool, enable);
     Fixture f;
     const auto bit = persistent ? OverlayFlags::Persistent : OverlayFlags::Passthrough;
-    f.state->policy.next.flags.value = OverlayFlags{enable ? 0u : bit};
-    f.state->policy.current.overlayType.value = f.state->policy.next.overlayType.value = 1;
+    f.state->policy.next.flags.setValue(OverlayFlags{enable ? 0u : bit});
+    f.state->policy.current.overlayType.setValue(1);
+    f.state->policy.next.overlayType.setValue(1);
     f.state->settings.next.overlay.type = core::OverlayType::Disk;
     ConfigurationChanges changes;
     changes.settings.setOverlay.warningThresholdMb = 640;
@@ -382,7 +345,7 @@ class ConfigurationRepositoryTests final : public QObject {
     else
       changes.overlayPolicy.passthrough = enable;
     const auto plan = f.plan(changes);
-    f.state->policy.current.filterEnabled.value = true;  // Fresh observation, not the reviewed snapshot.
+    f.state->policy.current.filterEnabled.setValue(true);  // Fresh observation, not the reviewed snapshot.
     f.state->settings.current.filter.enabled = true;
     clearLogLines();
     const auto result = ConfigurationExecutor(f.repository).apply(plan);
@@ -404,22 +367,24 @@ class ConfigurationRepositoryTests final : public QObject {
     ConfigurationChanges changes;
     changes.settings.setOverlay.warningThresholdMb = 640;
     if (kind == 1) {
-      f.state->policy.current.overlayType.value = f.state->policy.next.overlayType.value = 1;
+      f.state->policy.current.overlayType.setValue(1);
+      f.state->policy.next.overlayType.setValue(1);
       f.state->settings.next.overlay.type = core::OverlayType::Disk;
       f.state->settings.current.overlay.type = core::OverlayType::Disk;
       f.state->settings.current.filter.enabled = true;
-      f.state->policy.current.filterEnabled.value = true;
-      f.state->policy.current.flags.value = f.state->policy.next.flags.value = OverlayFlags{OverlayFlags::Persistent};
-      f.state->policy.resetPersistentState.value = 1;
+      f.state->policy.current.filterEnabled.setValue(true);
+      f.state->policy.current.flags.setValue(OverlayFlags{OverlayFlags::Persistent});
+      f.state->policy.next.flags.setValue(OverlayFlags{OverlayFlags::Persistent});
+      f.state->policy.resetPersistentState.setValue(1);
       changes.overlayPolicy.reset = PersistentReset::Preserve;
     }
     const auto plan = f.plan(changes);
-    f.state->policy.current.filterEnabled.value = true;
+    f.state->policy.current.filterEnabled.setValue(true);
     f.state->settings.current.filter.enabled = true;
     const auto result = ConfigurationExecutor(f.repository).apply(plan);
     QCOMPARE(result.failedOperations(), 0);
     QVERIFY(!f.state->writes.empty());
-    if (kind == 1) QCOMPARE(f.state->policy.resetPersistentState.value, std::optional<std::int64_t>{0});
+    if (kind == 1) QCOMPARE(f.state->policy.resetPersistentState.observedValue(), std::optional<std::int64_t>{0});
   }
   void explicitSameValueFlagStillBlocksUnrelatedSettingsOnAnActiveFilter_data() {
     QTest::addColumn<bool>("persistent");
@@ -436,7 +401,7 @@ class ConfigurationRepositoryTests final : public QObject {
     else
       changes.overlayPolicy.passthrough = false;
     const auto plan = fixture.plan(changes);
-    fixture.state->policy.current.filterEnabled.value = true;
+    fixture.state->policy.current.filterEnabled.setValue(true);
     fixture.state->settings.current.filter.enabled = true;
     const auto result = ConfigurationExecutor(fixture.repository).apply(plan);
     QVERIFY(result.failed());
@@ -477,14 +442,14 @@ class ConfigurationRepositoryTests final : public QObject {
   }
   void laterConflictingObservationRetainsAcknowledgedRequestsAndFailsFinalVerification() {
     Fixture f;
-    f.state->policy.next.flags.value = OverlayFlags{4};
+    f.state->policy.next.flags.setValue(OverlayFlags{4});
     ConfigurationChanges changes;
     changes.settings.setOverlay.type = core::OverlayType::Disk;
     changes.overlayPolicy.readOnlyMedia = false;
     const auto plan = f.plan(changes);
     f.state->afterWrite = [&](const auto& phase) {
       if (const auto* settings = std::get_if<ConfigurationSettingsPhase>(&phase); settings && settings->settings.setOverlay.type)
-        f.state->policy.next.flags.value = OverlayFlags{5};
+        f.state->policy.next.flags.setValue(OverlayFlags{5});
     };
     const auto result = ConfigurationExecutor(f.repository).apply(plan);
     QVERIFY(result.failed());
@@ -499,8 +464,8 @@ class ConfigurationRepositoryTests final : public QObject {
                std::ptrdiff_t{1});
     QVERIFY(result.reconciliationRequired());
     QCOMPARE(f.state->writes.size(), std::size_t{2});
-    QCOMPARE(result.observedOverlayPolicy->next.flags.value->raw, 5u);
-    QCOMPARE(f.state->policy.next.flags.value->raw, 5u);
+    QCOMPARE(result.observedOverlayPolicy->next.flags.valuePtr()->raw, 5u);
+    QCOMPARE(f.state->policy.next.flags.valuePtr()->raw, 5u);
   }
 };
 }  // namespace

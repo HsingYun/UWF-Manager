@@ -17,6 +17,7 @@
 #include "application/uwf/UwfRequestPrecheck.h"
 #include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
 #include "foundation/logging/Log.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 #include "support/app/OperationFailureFixture.h"
 #include "support/app/UwfMaintenanceFixture.h"
@@ -29,7 +30,7 @@ using Fixture = test::application::UwfMaintenanceFixture;
 uwf::simulation::FakeUwfBackend::State protectedRegistryState() {
   uwf::simulation::FakeUwfBackend::State state;
   state.current.filterEnabled = true;
-  state.runtime.systemVolumeId = Fixture::volumeId;
+  state.runtime.host.systemVolumeId = Fixture::volumeId;
   uwf::simulation::FakeUwfBackend::VolumeConfiguration volume;
   volume.volume = {Fixture::volumeId, "C:", true, false, false};
   state.current.volumes.emplace(Fixture::volumeId, std::move(volume));
@@ -76,8 +77,9 @@ class RegistryBatchCommitterTests final : public QObject {
     if (admission == 2) initial.current.volumes.at(Fixture::volumeId).volume.protectedVolume = false;
     initial.next = initial.current;
     const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+    const auto system = uwf::simulation::makeSimulatedUwf(backend);
 
-    const app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(backend));
+    const app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(system));
     auto invalid = app::RegistryCommitTarget{key, "named"};
     auto& field = keyField ? invalid.key : invalid.valueName;
     field.append(malformed.constData(), static_cast<std::size_t>(malformed.size()));
@@ -239,6 +241,7 @@ class RegistryBatchCommitterTests final : public QObject {
   void independentExclusionProofDoesNotDependOnListOrderOrEnvironment();
   void unprotectedSystemVolumeNeedsNoRegistryPersistence_data();
   void unprotectedSystemVolumeNeedsNoRegistryPersistence();
+  void unsupportedOverlayFlagsDoesNotSkipExcludedRegistryTargets();
 };
 
 void RegistryBatchCommitterTests::fullCommitDoesNotConfirmHistoricalRegistryPlans_data() {
@@ -253,8 +256,9 @@ void RegistryBatchCommitterTests::fullCommitDoesNotConfirmHistoricalRegistryPlan
   auto initial = protectedRegistryState();
   initial.current.overlayFlags = compat::flags::readOnlyMedia;
   initial.next = initial.current;
-  initial.runtime.fullCommitCopyFails = true;
+  initial.runtime.horm.fullCommitCopyFails = true;
   const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   const std::string key = "HKEY_LOCAL_MACHINE\\SOFTWARE\\HistoricalRegistryPlan";
   const std::string name = "Setting";
   backend->seedRegistryValue(key, name, "base");
@@ -264,10 +268,10 @@ void RegistryBatchCommitterTests::fullCommitDoesNotConfirmHistoricalRegistryPlan
     backend->deleteRegistryValue(key, name);
   else
     backend->deleteRegistryKey(key);
-  QVERIFY(backend->execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true}).succeeded());
+  QVERIFY(system->execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true}).succeeded());
   QCOMPARE(backend->readRegistryValue(key, name), std::optional<std::string>{"base"});
-  const auto repository = app::uwfMaintenanceRepository(backend);
-  QCOMPARE(repository->registryWriteRequirement(), app::CommitRequirement::AlreadyPersistent);
+  const auto repository = app::uwfMaintenanceRepository(system);
+  QCOMPARE(repository->registryWriteRequirement(), app::CommitRequirement::alreadyPersistent());
   backend->writeRegistryValue(key, "Future", "new-direct-write");
   QCOMPARE(backend->readRegistryValue(key, "Future"), std::optional<std::string>{"new-direct-write"});
   const app::RegistryBatchCommitter committer(repository);
@@ -307,9 +311,10 @@ void RegistryBatchCommitterTests::unprotectedSystemVolumeNeedsNoRegistryPersiste
   data.volume = {dataVolume, "D:", true, false, false};
   initial.current.volumes.emplace(dataVolume, std::move(data));
   if (rom) initial.current.overlayFlags = compat::flags::readOnlyMedia;
-  initial.runtime.hormEnabled = horm;
+  initial.runtime.horm.enabled = horm;
   initial.next = initial.current;
   const auto backend = std::make_shared<Fake>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   const std::string key = "HKLM\\SOFTWARE\\AlreadyDurable\\Entry";
   const std::string sibling = "HKLM\\SOFTWARE\\AlreadyDurable\\Sibling";
   const std::string name = "Named";
@@ -329,7 +334,7 @@ void RegistryBatchCommitterTests::unprotectedSystemVolumeNeedsNoRegistryPersiste
   const auto before = backend->snapshot();
   backend->clearTrace();
 
-  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(backend));
+  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(system));
   const std::vector<app::RegistryCommitTarget> targets{operation == MaintenanceOperation::PersistKeyDeletion ? app::RegistryCommitTarget::wholeKey(key)
                                                                                                              : app::RegistryCommitTarget{key, name}};
   const auto result = operation == MaintenanceOperation::CommitValue ? committer.commit(targets) : committer.persistDeletions(targets);
@@ -390,21 +395,23 @@ void RegistryBatchCommitterTests::independentExclusionProofDoesNotDependOnListOr
   const std::string value = "Named";
   Fake::State initial;
   initial.current.filterEnabled = false;
-  initial.runtime.currentControlSet = 1;
-  Fake::VolumeConfiguration system;
-  system.volume = {Fixture::volumeId, "C:", true, false, false};
-  initial.current.volumes.emplace(Fixture::volumeId, std::move(system));
-  initial.runtime.systemVolumeId = Fixture::volumeId;
+  initial.runtime.host.currentControlSet = 1;
+  Fake::VolumeConfiguration systemVolume;
+  systemVolume.volume = {Fixture::volumeId, "C:", true, false, false};
+  initial.current.volumes.emplace(Fixture::volumeId, std::move(systemVolume));
+  initial.runtime.host.systemVolumeId = Fixture::volumeId;
   std::vector<std::string> patterns{pending};
   if (knownProof) patterns.push_back(targetRoot);
   if (reverse) std::reverse(patterns.begin(), patterns.end());
   initial.next = initial.current;
   const auto backend = std::make_shared<Fake>(std::move(initial));
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   // Establish simultaneous CSS/concrete exclusions through public Add and restart operations.
-  for (const auto& pattern : patterns) (void)compat::call(*backend, compat::EditRegistryExclusion{pattern, compat::ExclusionAction::Add});
-  (void)compat::call(*backend, compat::SetBoolean{compat::BooleanProperty::FilterEnabled, true});
+  for (const auto& pattern : patterns) (void)compat::call(*system, compat::EditRegistryExclusion{pattern, compat::ExclusionAction::Add});
+  (void)compat::call(*system, compat::SetBoolean{compat::BooleanProperty::FilterEnabled, true});
   backend->simulateRestart();
-  (void)compat::call(*backend, compat::EditRegistryExclusion{{}, compat::ExclusionAction::Clear});
+  QVERIFY(system->refreshState().succeeded());
+  (void)compat::call(*system, compat::EditRegistryExclusion{{}, compat::ExclusionAction::Clear});
   QCOMPARE(backend->snapshot().current.registryExclusions, patterns);
   QVERIFY(backend->snapshot().next.registryExclusions.empty());
   backend->seedRegistryValue(key, value, "before");
@@ -422,11 +429,10 @@ void RegistryBatchCommitterTests::independentExclusionProofDoesNotDependOnListOr
   // The simulated driver bypasses these writes; application admission must independently establish their durability.
   QCOMPARE(backend->readRegistryValue(key, value).has_value(), operation == MaintenanceOperation::CommitValue);
 
-  const auto checkedSystem = std::make_shared<app::PrecheckedUwf>(backend);
-  auto published = backend->state();
+  auto published = system->state();
   if (observation != ControlSetObservation::Available) published.runtime.currentControlSet = {};
-  checkedSystem->updateState(std::move(published));
-  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(checkedSystem));
+  system->updateState(std::move(published));
+  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(system));
   const auto before = backend->snapshot();
   backend->clearTrace();
   const std::vector<app::RegistryCommitTarget> targets{operation == MaintenanceOperation::PersistKeyDeletion ? app::RegistryCommitTarget::wholeKey(key)
@@ -747,22 +753,24 @@ void RegistryBatchCommitterTests::currentExclusionCoveragePreservesRegistryDurab
   using uwf::simulation::FakeUwfBackend;
   uwf::simulation::FakeUwfBackend::State initial;
   initial.current.filterEnabled = true;
-  initial.runtime.currentControlSet = selectedControlSet;
+  initial.runtime.host.currentControlSet = selectedControlSet;
   uwf::simulation::FakeUwfBackend::VolumeConfiguration systemVolume;
   systemVolume.volume = {Fixture::volumeId, "C:", true, false, false};
   initial.current.volumes.emplace(Fixture::volumeId, std::move(systemVolume));
-  initial.runtime.systemVolumeId = Fixture::volumeId;
+  initial.runtime.host.systemVolumeId = Fixture::volumeId;
   initial.current.registryExclusions = {pattern.toStdString()};
   initial.next = initial.current;
   // Next deliberately suggests the opposite answer. Durability concerns the
   // running driver and must never be inferred from a future exclusion list.
   initial.next.registryExclusions = driverBypassesWrites ? std::vector<std::string>{} : std::vector<std::string>{"HKLM\\SOFTWARE\\CoverageFixtures"};
   const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(std::move(initial));
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  backend->clearTrace();
   const auto target = key.toStdString();
   const std::string name = "Named";
   backend->seedRegistryValue(target, name, "before");
 
-  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(backend));
+  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(system));
   std::vector<app::RegistryCommitTarget> targets;
   if (deletion) {
     // Model enhanced-mode removal: ordinary host deletion precedes the persistence batch.
@@ -816,7 +824,7 @@ void RegistryBatchCommitterTests::currentExclusionCoveragePreservesRegistryDurab
     }
   QCOMPARE(currentExclusionReads, std::size_t{0});
 
-  if (controlSetRequired) QCOMPARE(backend->state().runtime.currentControlSet.value, std::optional{selectedControlSet});
+  if (controlSetRequired) QCOMPARE(system->state().runtime.currentControlSet, std::optional{selectedControlSet});
   backend->simulateRestart();
   if (deletion) {
     QCOMPARE(backend->visibleRegistryValue(target, name).has_value(), !persisted);
@@ -849,9 +857,10 @@ void RegistryBatchCommitterTests::controlSetReadFailuresCannotBecomeDurabilityPr
   QFETCH(bool, deletion);
   auto initial = protectedRegistryState();
   initial.current.registryExclusions = {root.toStdString()};
-  initial.runtime.currentControlSet = 2;
+  initial.runtime.host.currentControlSet = 2;
   initial.next = initial.current;
   const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
   const auto key = (targetRoot + QStringLiteral("\\Child")).toStdString();
   const std::string value = "Named";
   backend->seedRegistryValue(key, value, "before");
@@ -860,11 +869,10 @@ void RegistryBatchCommitterTests::controlSetReadFailuresCannotBecomeDurabilityPr
   else
     backend->writeRegistryValue(key, value, "after");
 
-  const auto checkedSystem = std::make_shared<app::PrecheckedUwf>(backend);
-  auto published = backend->state();
+  auto published = system->state();
   published.runtime.currentControlSet = {};
-  checkedSystem->updateState(std::move(published));
-  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(checkedSystem));
+  system->updateState(std::move(published));
+  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(system));
   const auto before = backend->snapshot();
   backend->clearTrace();
   const std::vector<app::RegistryCommitTarget> targets{{key, value}};
@@ -909,17 +917,18 @@ void RegistryBatchCommitterTests::controlSetNumericFormatGovernsEnvironmentReads
   const auto target = (QStringLiteral("HKLM\\SYSTEM\\") + targetComponent + QStringLiteral("\\FormatFixture\\Child")).toStdString();
   auto initial = protectedRegistryState();
   initial.current.registryExclusions = {pattern.toStdString()};
-  initial.runtime.currentControlSet = 2;
+  initial.runtime.host.currentControlSet = 2;
   initial.next = initial.current;
   const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  backend->clearTrace();
   backend->seedRegistryValue(target, "Named", "before");
   backend->writeRegistryValue(target, "Named", "changed");
 
-  const auto checkedSystem = std::make_shared<app::PrecheckedUwf>(backend);
-  auto published = backend->state();
+  auto published = system->state();
   published.runtime.currentControlSet = {};
-  checkedSystem->updateState(std::move(published));
-  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(checkedSystem));
+  system->updateState(std::move(published));
+  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(system));
   const auto before = backend->snapshot();
   const auto result = committer.commit({{target, "Named"}});
   QCOMPARE(result.succeeded(), !required);
@@ -937,6 +946,47 @@ void RegistryBatchCommitterTests::controlSetNumericFormatGovernsEnvironmentReads
   }
   const auto trace = backend->trace();
   QCOMPARE(std::ranges::count_if(trace, [](const auto& entry) { return std::holds_alternative<compat::CommitRegistry>(entry.request); }), required ? 0 : 1);
+}
+
+void RegistryBatchCommitterTests::unsupportedOverlayFlagsDoesNotSkipExcludedRegistryTargets() {
+  const std::string excludedKey = "HKEY_LOCAL_MACHINE\\SOFTWARE\\ExcludedUnderWmiOnly";
+  const std::string unexcludedKey = "HKEY_LOCAL_MACHINE\\SOFTWARE\\ExplicitUnderWmiOnly";
+  auto initial = protectedRegistryState();
+  initial.current.registryExclusions = {excludedKey};
+  initial.next = initial.current;
+  const auto backend = std::make_shared<uwf::simulation::FakeUwfBackend>(initial);
+  const auto system = uwf::simulation::makeSimulatedUwf(backend);
+  auto published = system->state();
+  published.current.overlayFlags = compat::ObservedBitFacts::unsupported();
+  published.runtime.horm = false;
+  published.runtime.romDisposition = compat::BitFacts::known(0);
+  published.runtime.fullCommit.reset();
+  system->updateState(std::move(published));
+
+  backend->seedRegistryValue(excludedKey, "Val", "base-ex");
+  backend->writeRegistryValue(excludedKey, "Val", "dirty-ex");
+  backend->seedRegistryValue(unexcludedKey, "Val", "base-ok");
+  backend->writeRegistryValue(unexcludedKey, "Val", "dirty-ok");
+  backend->clearTrace();
+
+  app::RegistryBatchCommitter committer(app::uwfMaintenanceRepository(system));
+  // Excluded target cannot certify direct writes under Unsupported OverlayFlags:
+  // fails instead of counting as committed.
+  const auto excludedResult = committer.commit({{excludedKey, "Val"}});
+  QVERIFY(!excludedResult.succeeded());
+  QCOMPARE(excludedResult.committed, std::size_t{0});
+  QCOMPARE(excludedResult.failures.size(), std::size_t{1});
+  QCOMPARE(excludedResult.writeEffect(), app::WriteEffect::None);
+  QVERIFY(backend->trace().empty());
+
+  // Unexcluded target still dispatches explicit CommitRegistry and survives restart.
+  const auto unexcludedResult = committer.commit({{unexcludedKey, "Val"}});
+  QVERIFY(unexcludedResult.succeeded());
+  QCOMPARE(unexcludedResult.committed, std::size_t{1});
+  QCOMPARE(unexcludedResult.writeEffect(), app::WriteEffect::Confirmed);
+  QCOMPARE(std::ranges::count_if(backend->trace(), [](const auto& entry) { return std::holds_alternative<compat::CommitRegistry>(entry.request); }), 1);
+  backend->simulateRestart();
+  QCOMPARE(backend->visibleRegistryValue(unexcludedKey, "Val"), std::optional<std::string>{"dirty-ok"});
 }
 
 }  // namespace

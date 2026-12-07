@@ -3,15 +3,14 @@
 #include "presentation/views/configuration/overlay/OverlayAdvancedDetailsDialog.h"
 
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
 #include <QVBoxLayout>
-#include <QVariant>
 #include <utility>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/layout/AlignedGraphic.h"
 #include "presentation/controls/layout/Surface.h"
 #include "presentation/controls/text/IconView.h"
@@ -47,10 +46,9 @@ void notesDivider(QVBoxLayout* layout, QWidget* owner) {
 }  // namespace
 
 OverlayAdvancedDetailsDialog::OverlayAdvancedDetailsDialog(std::shared_ptr<Model> model, const Edit& edit, const Purpose purpose, const Field field,
-                                                           QWidget* parent)
-    : InformationDialog(parent), m_model(std::move(model)), m_edit(edit), m_purpose(purpose), m_field(field) {
+                                                           QWidget* parent, std::shared_ptr<presentation::OverlaySettingsEditViewModel> session)
+    : InformationDialog(parent), m_model(std::move(model)), m_session(std::move(session)), m_edit(edit), m_purpose(purpose), m_field(field) {
   setObjectName(QStringLiteral("overlayAdvancedDetailsDialog"));
-  setProperty("purpose", QVariant::fromValue(purpose));
   setHeaderStyle(HeaderStyle::Message);
   setWindowModality(Qt::WindowModal);
   setHeaderMetrics({QMargins(metrics::padding, 28, metrics::padding, 20), 20, 1.5});
@@ -124,18 +122,15 @@ OverlayAdvancedDetailsDialog::OverlayAdvancedDetailsDialog(std::shared_ptr<Model
   closeButton()->setDefault(false);
   m_back->setDefault(true);
   m_back->setFocus(Qt::OtherFocusReason);
-  m_frame->setActions(m_back, static_cast<QWidget*>(nullptr));
+  m_frame->setActions(m_back);
   connect(m_back, &QPushButton::clicked, this, &QDialog::reject);
-  connect(m_model.get(), &Model::stateChanged, this, &OverlayAdvancedDetailsDialog::render);
+  if (m_session)
+    connect(m_session.get(), &presentation::OverlaySettingsEditViewModel::stateChanged, this, &OverlayAdvancedDetailsDialog::render);
+  else
+    connect(m_model.get(), &Model::stateChanged, this, &OverlayAdvancedDetailsDialog::render);
   I18n::bind(this, [this] { render(); });
 }
 
-OverlayAdvancedDetailsDialog::OverlayAdvancedDetailsDialog(std::shared_ptr<presentation::OverlaySettingsEditViewModel> session, QWidget* parent)
-    : OverlayAdvancedDetailsDialog(session->policyModel(), session->policyEdit(), Purpose::Conflicts, Field::Passthrough, parent) {
-  m_session = std::move(session);
-  connect(m_session.get(), &presentation::OverlaySettingsEditViewModel::stateChanged, this, &OverlayAdvancedDetailsDialog::render);
-  render();
-}
 void OverlayAdvancedDetailsDialog::render() {
   const auto details = Model::featureDetails(m_field);
   const bool conflict = m_purpose == Purpose::Conflicts;
@@ -149,9 +144,9 @@ void OverlayAdvancedDetailsDialog::render() {
   const auto icon = conflict      ? QStringLiteral(":/icons/status_warning.svg")
                     : restriction ? QStringLiteral(":/icons/lock.svg")
                                   : QStringLiteral(":/icons/info.svg");
-  m_icon->setIcon(ThemeManager::instance().icon(icon));
+  m_icon->setIcon(QIcon(icon));
   if (m_description) m_description->setText(details.description);
-  if (m_reason) m_reason->setText(m_model->disabledReason(m_edit, m_field));
+  if (m_reason) m_reason->setText(m_model->disabledReason(m_session ? m_session->policyEdit() : m_edit, m_field));
   if (m_featureHeading) m_featureHeading->setText(I18n::tr("Feature details"));
   for (qsizetype index = 0; index < m_conditions.size(); ++index) {
     m_conditions[index].title->setText(details.conditions[index].title);
@@ -194,7 +189,7 @@ void OverlayAdvancedDetailsDialog::resizeEvent(QResizeEvent* event) {
   if (m_frame) updateResponsiveLayout();
 }
 void OverlayAdvancedDetailsDialog::updateResponsiveLayout() {
-  const bool narrow = width() < metrics::width || screen()->availableGeometry().width() <= metrics::narrowScreenWidth;
+  const bool narrow = width() < metrics::width || (screen() && screen()->availableGeometry().width() <= metrics::narrowScreenWidth);
   const int profile = narrow ? 1 : 0;
   if (m_layoutProfile == profile) return;
   m_layoutProfile = profile;

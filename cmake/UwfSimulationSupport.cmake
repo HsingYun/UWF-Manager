@@ -4,12 +4,14 @@ include_guard(GLOBAL)
 add_library(UwfSimulationBackend STATIC
     "${PROJECT_SOURCE_DIR}/support/simulation/uwf/FakeUwfBackend.cpp"
     "${PROJECT_SOURCE_DIR}/support/simulation/uwf/FakeUwfBackend.h"
+    "${PROJECT_SOURCE_DIR}/support/simulation/uwf/FakeUwfSystem.cpp"
+    "${PROJECT_SOURCE_DIR}/support/simulation/uwf/FakeUwfSystem.h"
 )
-set_target_properties(UwfSimulationBackend PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+set_target_properties(UwfSimulationBackend PROPERTIES AUTOMOC OFF)
 target_include_directories(UwfSimulationBackend PUBLIC "${PROJECT_SOURCE_DIR}/support")
-target_link_libraries(UwfSimulationBackend PUBLIC UwfCompatibilityRuntime UwfObjectNameComparison UwfOperationExecution)
+target_link_libraries(UwfSimulationBackend PUBLIC UwfCompatibilityRuntime)
 uwf_configure_cpp_target(UwfSimulationBackend)
-uwf_assert_backend_independent(UwfSimulationBackend)
+uwf_assert_link_independence(UwfSimulationBackend UwfContractSolvers UwfRequestPrecheck UwfApplication)
 
 add_library(UwfSimulationApplication STATIC
     "${PROJECT_SOURCE_DIR}/support/simulation/app/ConfigurationState.cpp"
@@ -18,10 +20,12 @@ add_library(UwfSimulationApplication STATIC
     "${PROJECT_SOURCE_DIR}/support/simulation/app/EnhancedMode.h"
     "${PROJECT_SOURCE_DIR}/support/simulation/app/MemoryFileStagingStore.h"
     "${PROJECT_SOURCE_DIR}/support/simulation/app/OverlayPolicy.h"
+    "${PROJECT_SOURCE_DIR}/support/simulation/app/SimulatedUwf.cpp"
+    "${PROJECT_SOURCE_DIR}/support/simulation/app/SimulatedUwf.h"
 )
-set_target_properties(UwfSimulationApplication PROPERTIES AUTOMOC OFF AUTOUIC OFF)
+set_target_properties(UwfSimulationApplication PROPERTIES AUTOMOC OFF)
 target_include_directories(UwfSimulationApplication PUBLIC "${PROJECT_SOURCE_DIR}/support")
-target_link_libraries(UwfSimulationApplication PUBLIC UwfApplication)
+target_link_libraries(UwfSimulationApplication PUBLIC UwfApplication UwfSimulationBackend PRIVATE UwfSessionComposition)
 uwf_configure_cpp_target(UwfSimulationApplication)
 
 add_library(UwfSimulationUi INTERFACE)

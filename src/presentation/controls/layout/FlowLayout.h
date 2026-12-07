@@ -10,6 +10,7 @@ namespace uwf::ui {
 
 // Wraps intact control groups and reports their height through heightForWidth().
 class FlowLayout final : public QLayout {
+  Q_OBJECT
  public:
   explicit FlowLayout(QWidget* parent = nullptr);
   ~FlowLayout() override;

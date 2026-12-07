@@ -2,37 +2,33 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/appearance/I18n.h"
 
+#include <QApplicationStatic>
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QLocale>
 #include <QTranslator>
 #include <algorithm>
 
-#include "presentation/appearance/AppearanceTransition.h"
 #include "foundation/logging/Log.h"
+#include "presentation/appearance/AppearanceTransition.h"
 
 namespace uwf::ui {
 
+namespace detail {
+struct I18nHolder {
+  I18n instance;
+};
+}  // namespace detail
+
 namespace {
-
 using Lang = I18n::Lang;
-using namespace Qt::Literals::StringLiterals;
+}  // namespace
 
-// Installed translators remain owned by this module.
-QTranslator& translator() {
-  static QTranslator t;
-  return t;
-}
+Q_APPLICATION_STATIC(detail::I18nHolder, i18nHolder)
 
-// Standard editor menus use a separate Qt translation catalog.
-QTranslator& qtBaseTranslator() {
-  static QTranslator t;
-  return t;
-}
-
-Lang applyLang(const Lang requested) {
-  auto& t = translator();
-  auto& qt = qtBaseTranslator();
+I18n::Lang I18n::applyLang(const Lang requested) {
+  auto& t = m_translator;
+  auto& qt = m_qtBaseTranslator;
   QCoreApplication::removeTranslator(&t);
   QCoreApplication::removeTranslator(&qt);
   const auto language = std::ranges::find(app::languages(), requested, &I18n::Language::id);
@@ -47,20 +43,17 @@ Lang applyLang(const Lang requested) {
       UWF_LOG_W("i18n") << "language catalog unavailable: language=" << code.toStdString();
     }
   }
+  if (actual == Lang::En && t.load(QStringLiteral(":/i18n/en.qm"))) QCoreApplication::installTranslator(&t);
   QGuiApplication::setLayoutDirection(actual == Lang::Ar ? Qt::RightToLeft : Qt::LeftToRight);
   return actual;
 }
 
-}  // namespace
-
-I18n& I18n::instance() {
-  static I18n inst;
-  return inst;
-}
+I18n& I18n::instance() { return i18nHolder->instance; }
 
 LanguageEvents& I18n::events() {
-  static LanguageEvents events;
-  return events;
+  auto& i18n = instance();
+  i18n.ensureApplied();
+  return i18n.m_events;
 }
 
 void I18n::bind(QObject* owner, std::function<void()> render) {
@@ -70,7 +63,7 @@ void I18n::bind(QObject* owner, std::function<void()> render) {
 
 QString I18n::applicationTitle() { return tr("Unified Write Filter (UWF) Manager"); }
 
-I18n::I18n() : m_lang(applyLang(detectSystemLang())) {}
+I18n::Lang I18n::lang() const { return m_lang.value_or(detectSystemLang()); }
 
 std::span<const I18n::Language> I18n::languages() { return app::languages(); }
 
@@ -84,17 +77,30 @@ I18n::Lang I18n::detectSystemLang() {
   return matchLanguage(preferred.isEmpty() ? QStringList{locale.name()} : preferred);
 }
 
+void I18n::ensureApplied() {
+  if (m_lang) return;
+  m_lang = applyLang(detectSystemLang());
+}
+
 void I18n::setLang(const Lang l) {
-  if (m_lang == l) return;
-  m_lang = applyLang(l);
-  emit events().changed();
+  const bool changed = m_lang != l;
+  if (changed) m_lang = applyLang(l);
+  m_override = lang();
+  if (changed) emit m_events.changed();
 }
 
 void I18n::requestLang(const Lang l) {
+  ensureApplied();
   AppearanceTransition::request(&events(), [this, l] { setLang(l); }, [this, l] { return m_lang != l; });
 }
 
-void I18n::applyStartupLanguage(const std::optional<Lang> overrideLanguage) { setLang(overrideLanguage ? *overrideLanguage : detectSystemLang()); }
+void I18n::applyStartupLanguage(const std::optional<Lang> overrideLanguage) {
+  const Lang target = overrideLanguage ? *overrideLanguage : detectSystemLang();
+  const bool changed = m_lang != target;
+  if (changed) m_lang = applyLang(target);
+  m_override = overrideLanguage ? std::optional{lang()} : std::nullopt;
+  if (changed) emit m_events.changed();
+}
 
 }  // namespace uwf::ui
 #include "moc_I18n.cpp"

@@ -75,6 +75,9 @@ class UwfmgrCommandCodecTests final : public QObject {
   void hiddenCommandsAndPrivateStartupFlagsAreRejected();
   void configurationTextKeepsItsDraftOnlyScope();
   void maintenanceCommandsUseNativeSyntaxAndPreserveDraftDependencies();
+  void uwfExecutablePrefixIsAcceptedInTextImport();
+  void guardedScriptPreservesInvalidCommandLineAndError();
+  void fileGetExclusionsSingleScopeArgumentNormalizesToAll();
 };
 
 void UwfmgrCommandCodecTests::publicCommandMatrixCoversEveryHelpCapability_data() {
@@ -232,7 +235,7 @@ void UwfmgrCommandCodecTests::knownFamilyEntriesShareHelpSemantics() {
   QVERIFY(!isUwfmgrConfigurationCommand(parsed.kind));
   const auto help = uwfmgrHelpText(parsed.args.front());
   QVERIFY(help.find("Usage: UWF.exe " + expectedFamily.toUtf8().toStdString()) != std::string::npos);
-  // Family help accepts these spellings even when its captured Usage omits a help row.
+  // Family help accepts these spellings even when its Usage block omits a help row.
   QVERIFY(!helpSection(text(help), QStringLiteral("Commands:")).trimmed().isEmpty());
 
   // Import requires command framing and rejects help as non-configuration input.
@@ -414,6 +417,8 @@ void UwfmgrCommandCodecTests::publicCommandsValidateArityAndScalarBoundaries() {
       {{"volume", "protect"}, ParseError::MissingVolumeArg},
       {{"volume", "protect", "C:\\Data"}, ParseError::InvalidVolume},
       {{"volume", "protect", "  C:"}, ParseError::InvalidVolume},
+      {{"volume", "protect", R"(\\?\C)"}, ParseError::InvalidVolume},
+      {{"volume", "protect", R"(\\.\C)"}, ParseError::InvalidVolume},
       {{"volume", "create-swapfile", "all"}, ParseError::Unsupported},
       {{"volume", "get-config", "all", "current"}, ParseError::UnexpectedArgument},
       {{"volume", "protect", "C:", "-driveletter"}, ParseError::UnexpectedArgument},
@@ -494,7 +499,7 @@ void UwfmgrCommandCodecTests::maintenanceCommandsUseNativeSyntaxAndPreserveDraft
       {UwfmgrKind::VolumeCreateSwapfile, {"E:"}, "uwfmgr.exe volume create-swapfile E:"},
       {UwfmgrKind::VolumeCreateSwapfile,
        {R"(\\?\Volume{11111111-2222-3333-4444-555555555555}\)"},
-       R"(uwfmgr.exe volume create-swapfile "\\?\Volume{11111111-2222-3333-4444-555555555555}\\")"},
+       R"(uwfmgr.exe volume create-swapfile "\\?\Volume{11111111-2222-3333-4444-555555555555}")"},
   };
   std::vector<UwfmgrCommand> commands;
   // These are independent syntax cases, not a claim that conflicting runtime
@@ -518,6 +523,21 @@ void UwfmgrCommandCodecTests::maintenanceCommandsUseNativeSyntaxAndPreserveDraft
   }
   // The native storage command selects a host; it has no capacity operand.
   QCOMPARE(parseUwfmgrText("uwfmgr volume create-swapfile E: 1024").front().parseError, ParseError::UnexpectedArgument);
+}
+
+void UwfmgrCommandCodecTests::uwfExecutablePrefixIsAcceptedInTextImport() {
+  using namespace uwf::app;
+  const auto commands = parseUwfmgrText(
+      "UWF.exe filter enable\r\n"
+      "uwf filter disable\n"
+      "UWF.EXE volume protect c:\n");
+  QCOMPARE(commands.size(), std::size_t{3});
+  for (const auto& command : commands) QCOMPARE(command.parseError, ParseError::None);
+  QCOMPARE(commands[0].kind, UwfmgrKind::FilterEnable);
+  QCOMPARE(commands[1].kind, UwfmgrKind::FilterDisable);
+  QCOMPARE(commands[2].kind, UwfmgrKind::VolumeProtect);
+  QCOMPARE(commands[2].args, std::vector<std::string>{"C:"});
+  QCOMPARE(parseUwfmgrArguments({"UWF.exe", "filter", "enable"}).parseError, ParseError::Unsupported);
 }
 
 void UwfmgrCommandCodecTests::commandRenderersRejectControlCharacters_data() {
@@ -705,6 +725,10 @@ void UwfmgrCommandCodecTests::guardedScriptDamageCannotRemoveDependenciesAndLega
 void UwfmgrCommandCodecTests::scriptMarkerDiscoveryHandlesBomWithoutDemotingWhitespaceFraming() {
   using namespace uwf::app;
   const std::string bom = "\xEF\xBB\xBF";
+  const auto plain = parseUwfmgrText(bom + "uwfmgr filter disable");
+  QCOMPARE(plain.size(), std::size_t{1});
+  QCOMPARE(plain.front().parseError, ParseError::None);
+  QCOMPARE(plain.front().kind, UwfmgrKind::FilterDisable);
   QVERIFY(isUwfmgrScriptMarker(kUwfmgrScriptMarker));
   QVERIFY(isUwfmgrScriptMarker(" \t" + std::string(kUwfmgrScriptMarker) + "\r "));
   QVERIFY(isUwfmgrScriptMarker(bom + std::string(kUwfmgrScriptMarker)));
@@ -799,16 +823,19 @@ void UwfmgrCommandCodecTests::bulkProtectionAndGuidTargetsFollowTheNativeCliSynt
   QVERIFY(parsed[0].args.empty());
   QCOMPARE(parsed[1].parseError, app::ParseError::Unsupported);
   const std::string id = "11111111-2222-3333-4444-555555555555";
-  app::UwfmgrCommand target;
-  target.kind = app::UwfmgrKind::VolumeUnprotect;
-  target.args = {compat::volumePath(id)};
-  const auto text = app::renderUwfmgrCommand(target);
-  const auto roundTrip = app::parseUwfmgrText(text);
-  QCOMPARE(roundTrip.size(), std::size_t{1});
-  QCOMPARE(roundTrip[0].parseError, app::ParseError::None);
-  QCOMPARE(roundTrip[0].args, target.args);
-  QVERIFY(text.starts_with("uwfmgr.exe volume unprotect \"\\\\?\\Volume{"));
-  // Native CVolumeCommand's GUID branch requires the complete Win32 prefix.
+  for (const auto* verb : {"protect", "unprotect", "create-swapfile"}) {
+    const auto prefix = std::string("uwfmgr.exe volume ") + verb + ' ';
+    const auto native = prefix + R"("\\?\Volume{11111111-2222-3333-4444-555555555555}")";
+    const auto legacy = prefix + R"("\\?\Volume{11111111-2222-3333-4444-555555555555}\\")";
+    for (const auto& line : {native, legacy}) {
+      const auto commands = app::parseUwfmgrText(line);
+      QCOMPARE(commands.size(), std::size_t{1});
+      QCOMPARE(commands.front().parseError, app::ParseError::None);
+      QCOMPARE(commands.front().args, std::vector<std::string>{compat::volumePath(id)});
+      QCOMPARE(app::renderUwfmgrCommand(commands.front()), native);
+    }
+  }
+  // Volume GUID arguments require the complete Win32 \\?\Volume{...}\ prefix.
   QCOMPARE(app::parseUwfmgrText("uwfmgr volume unprotect {" + id + "}")[0].parseError, app::ParseError::InvalidVolume);
   QCOMPARE(app::parseUwfmgrText("uwfmgr volume unprotect " + id)[0].parseError, app::ParseError::InvalidVolume);
 }
@@ -957,7 +984,7 @@ void UwfmgrCommandCodecTests::uwfmgrParserHandlesDeterministicAdversarialInput()
         break;
       case 6:
         input += "unknown-" + std::to_string(mixed);
-        expected.push_back({uwf::app::UwfmgrKind::Unknown, uwf::app::ParseError::Incomplete, {}});
+        expected.push_back({uwf::app::UwfmgrKind::Unknown, uwf::app::ParseError::Unsupported, {}});
         break;
       default:
         input.append(static_cast<std::size_t>(index % 17), ' ');
@@ -982,6 +1009,107 @@ void UwfmgrCommandCodecTests::uwfmgrParserHandlesDeterministicAdversarialInput()
     QCOMPARE(first[index].parseError, second[index].parseError);
     QCOMPARE(first[index].parseErrorContext, second[index].parseErrorContext);
   }
+
+  // Single-token read-only commands classify as Unsupported (not Incomplete),
+  // and shared import line recognition matches paste support for UWF.exe and prefixless lines.
+  for (const char* sample : {"uwfmgr get-config", "get-config", "uwfmgr.exe get-config current", "UWF.exe get-config"}) {
+    const auto parsedGetConfig = uwf::app::parseUwfmgrText(sample);
+    QCOMPARE(parsedGetConfig.size(), std::size_t{1});
+    QCOMPARE(parsedGetConfig.front().kind, uwf::app::UwfmgrKind::GetConfig);
+    QCOMPARE(parsedGetConfig.front().parseError, uwf::app::ParseError::Unsupported);
+    QVERIFY(uwf::app::isImportableUwfmgrLine(sample));
+  }
+  QVERIFY(uwf::app::isImportableUwfmgrLine("UWF.exe filter enable"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("uwf volume protect C:"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("@uwfmgr.exe volume protect C:"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("@ uwf.exe filter enable"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("@\"uwfmgr.exe\" overlay set-size 2048"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("@@uwfmgr filter disable"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("uwfmgr.exe filter enable && @uwfmgr.exe volume protect C:"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("@uwfmgr.exe filter bogus"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine(R"(C:\Windows\System32\uwfmgr.exe volume protect C:)"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine(R"("C:\Windows\System32\uwfmgr.exe" filter enable)"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine(R"(%SystemRoot%\System32\uwfmgr.exe filter disable)"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine(R"(@C:\Windows\System32\uwfmgr.exe volume protect D:)"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine(R"("C:\Program Files\UWF Manager\UWF.exe" overlay set-size 2048)"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine(R"(.\uwfmgr filter enable)"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("filter enable"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("volume protect C:"));
+  QVERIFY(uwf::app::isImportableUwfmgrLine("overlay set-size 1024"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine(R"(C:\Windows\System32\notepad.exe filter enable)"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine(R"(C:\Windows\System32\ filter enable)"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine("echo/uwfmgr"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine("@echo off"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine("@rem uwfmgr.exe filter enable"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine("@"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine("unrelated prose line"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine("file not found"));
+  QVERIFY(!uwf::app::isImportableUwfmgrLine("# uwfmgr filter enable"));
+
+  const auto absolutePaths = uwf::app::parseUwfmgrText(
+      "C:\\Windows\\System32\\uwfmgr.exe volume protect C:\n"
+      "\"C:\\Windows\\System32\\uwfmgr.exe\" filter enable\n"
+      "%SystemRoot%\\System32\\uwfmgr.exe filter disable\n"
+      "@C:\\Windows\\System32\\uwfmgr.exe overlay set-size 2048\n");
+  QCOMPARE(absolutePaths.size(), std::size_t{4});
+  for (const auto& cmd : absolutePaths) QCOMPARE(cmd.parseError, uwf::app::ParseError::None);
+  QCOMPARE(absolutePaths[0].kind, uwf::app::UwfmgrKind::VolumeProtect);
+  QCOMPARE(absolutePaths[0].args, std::vector<std::string>{"C:"});
+  QCOMPARE(absolutePaths[1].kind, uwf::app::UwfmgrKind::FilterEnable);
+  QCOMPARE(absolutePaths[2].kind, uwf::app::UwfmgrKind::FilterDisable);
+  QCOMPARE(absolutePaths[3].kind, uwf::app::UwfmgrKind::OverlaySetSize);
+  QCOMPARE(absolutePaths[3].args, std::vector<std::string>{"2048"});
+
+  const auto atPrefixed = uwf::app::parseUwfmgrText(
+      "@echo off\n"
+      "@uwfmgr.exe volume protect C:\n"
+      "@ uwf.exe filter enable\n"
+      "@\"uwfmgr.exe\" overlay set-size 2048\n"
+      "uwfmgr.exe filter enable && @uwfmgr.exe volume protect D:\n");
+  QCOMPARE(atPrefixed.size(), std::size_t{6});
+  QCOMPARE(atPrefixed[0].parseError, uwf::app::ParseError::Unsupported);
+  QCOMPARE(atPrefixed[1].parseError, uwf::app::ParseError::None);
+  QCOMPARE(atPrefixed[1].kind, uwf::app::UwfmgrKind::VolumeProtect);
+  QCOMPARE(atPrefixed[1].args, std::vector<std::string>{"C:"});
+  QCOMPARE(atPrefixed[2].parseError, uwf::app::ParseError::None);
+  QCOMPARE(atPrefixed[2].kind, uwf::app::UwfmgrKind::FilterEnable);
+  QCOMPARE(atPrefixed[3].parseError, uwf::app::ParseError::None);
+  QCOMPARE(atPrefixed[3].kind, uwf::app::UwfmgrKind::OverlaySetSize);
+  QCOMPARE(atPrefixed[3].args, std::vector<std::string>{"2048"});
+  QCOMPARE(atPrefixed[4].parseError, uwf::app::ParseError::None);
+  QCOMPARE(atPrefixed[4].kind, uwf::app::UwfmgrKind::FilterEnable);
+  QCOMPARE(atPrefixed[5].parseError, uwf::app::ParseError::None);
+  QCOMPARE(atPrefixed[5].kind, uwf::app::UwfmgrKind::VolumeProtect);
+  QCOMPARE(atPrefixed[5].args, std::vector<std::string>{"D:"});
+  QVERIFY(atPrefixed[5].requiresPrevious);
+}
+
+void UwfmgrCommandCodecTests::guardedScriptPreservesInvalidCommandLineAndError() {
+  using namespace uwf::app;
+  UwfmgrCommand first, second;
+  first.kind = UwfmgrKind::FilterDisable;
+  second.kind = UwfmgrKind::OverlaySetSize;
+  second.args = {"4096"};
+  second.requiresPrevious = true;
+  auto script = renderUwfmgrCommandScript({first, second});
+  const auto pos = script.find("uwfmgr.exe overlay set-size 4096");
+  QVERIFY(pos != std::string::npos);
+  script.replace(pos, std::string("uwfmgr.exe overlay set-size 4096").size(), "uwfmgr.exe overlay set-size 0");
+  const auto parsed = parseUwfmgrText(script);
+  QCOMPARE(parsed.size(), std::size_t{1});
+  QCOMPARE(parsed[0].parseError, ParseError::InvalidSize);
+  QCOMPARE(parsed[0].sourceLineNo, 9);
+}
+
+void UwfmgrCommandCodecTests::fileGetExclusionsSingleScopeArgumentNormalizesToAll() {
+  using namespace uwf::app;
+  for (const auto* scope : {"current", "next"}) {
+    const auto parsed = parseUwfmgrArguments({"file", "get-exclusions", scope});
+    QCOMPARE(parsed.parseError, ParseError::None);
+    QCOMPARE(parsed.kind, UwfmgrKind::FileGetExclusions);
+    QCOMPARE(parsed.args, (std::vector<std::string>{"all", scope}));
+  }
+  QVERIFY(uwfmgrHelpText("file").find("current|next") != std::string::npos);
 }
 
 }  // namespace

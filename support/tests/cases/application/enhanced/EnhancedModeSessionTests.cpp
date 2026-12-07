@@ -8,6 +8,7 @@
 #include <string_view>
 #include <utility>
 
+#include "application/enhanced/contracts/EnhancedModeActions.h"
 #include "application/enhanced/EnhancedModeSession.h"
 #include "simulation/app/EnhancedMode.h"
 
@@ -19,14 +20,15 @@ class MemoryActions final : public EnhancedModeActions {
   EnhancedModeStatus current;
   bool readFails = false;
   std::function<void()> beforeRead;
-  mutable int reads = 0;
-  EnhancedModeStatus status() const override {
+  int reads = 0;
+  void requestRefresh() override {
     ++reads;
-    const auto result = current;
     const auto read = beforeRead;
     if (read) read();
-    if (readFails) throw std::runtime_error("SCM unavailable");
-    return result;
+    if (readFails)
+      emit refreshFailed(std::make_exception_ptr(std::runtime_error("SCM unavailable")));
+    else
+      emit statusChanged(current);
   }
   void setAgentState(const EnhancedModeAgentState state) override {
     if (current.agentState == state) return;
@@ -36,11 +38,13 @@ class MemoryActions final : public EnhancedModeActions {
   ChangeWork prepareChange(const EnhancedModeAction action, const QString&) override {
     auto next = current;
     switch (action) {
-      case EnhancedModeAction::Disable:
-        next.running = next.preshutdownAccepted = next.automaticStart = false;
-        next.startupDisabled = true;
+      case EnhancedModeAction::Disable: {
+        auto& service = next.service ? *next.service : next.service.emplace();
+        service.runtime.running = service.runtime.preshutdownAccepted = service.config.automaticStart = false;
+        service.config.startupDisabled = true;
         next.state = next.serviceInstallationSatisfied() ? EnhancedModeState::Disabled : EnhancedModeState::RepairRequired;
         break;
+      }
       case EnhancedModeAction::Remove:
         next = {};
         break;
@@ -53,10 +57,11 @@ class MemoryActions final : public EnhancedModeActions {
     return [next] { return EnhancedModeChangeResult{next, {}}; };
   }
   void acceptChangeResult(EnhancedModeChangeResult& result) override {
-    result.status.agentState = current.agentState;
-    current = result.status;
+    if (!result.status) return;
+    result.status->agentState = current.agentState;
+    current = *result.status;
     const QPointer guard(this);
-    emit statusChanged(result.status);
+    emit statusChanged(*result.status);
     if (guard) result.status = current;
   }
 };
@@ -83,13 +88,12 @@ class CallbackAgent final : public EnhancedModeAgentConnection {
     emit connectionStateChanged(false);
   }
   bool running() const override { return active; }
-  bool markPreshutdownCommitHandled() override {
-    notify("mark-handled");
-    return true;
-  }
-  bool requirePreshutdownCommit() override {
-    notify("mark-required");
-    return true;
+  PreshutdownCommitControl preparePreshutdownControl() const override {
+    const auto submit = [invoke = callback](const std::string_view event) {
+      if (invoke) invoke(event);
+      return PreshutdownControlResult::Acknowledged;
+    };
+    return {[submit] { return submit("mark-handled"); }, [submit] { return submit("mark-required"); }};
   }
 };
 
@@ -98,29 +102,26 @@ class EnhancedModeSessionTests final : public QObject {
  private slots:
   void sessionBoundariesMayReleaseTheirOwner_data() {
     QTest::addColumn<QString>("boundary");
-    QTest::addColumn<bool>("owned");
+    QTest::addColumn<bool>("soleOwner");
     for (const auto* boundary : {"read", "connecting", "start", "connection", "stop", "unobserved", "mark-handled", "mark-required"})
-      for (const bool owned : {false, true})
-        QTest::newRow(qUtf8Printable(QStringLiteral("%1/%2").arg(QString::fromLatin1(boundary), owned ? QStringLiteral("owned") : QStringLiteral("borrowed"))))
-            << QString::fromLatin1(boundary) << owned;
+      for (const bool soleOwner : {false, true})
+        QTest::newRow(
+            qUtf8Printable(QStringLiteral("%1/%2").arg(QString::fromLatin1(boundary), soleOwner ? QStringLiteral("sole") : QStringLiteral("shared"))))
+            << QString::fromLatin1(boundary) << soleOwner;
   }
   void sessionBoundariesMayReleaseTheirOwner() {
     QFETCH(QString, boundary);
-    QFETCH(bool, owned);
+    QFETCH(bool, soleOwner);
     auto actions = std::make_unique<MemoryActions>();
     auto* source = actions.get();
     source->current = uwf::simulation::application::completeEnhancedModeStatus();
-    auto agentOwner = std::make_unique<CallbackAgent>();
+    auto agentOwner = std::make_shared<CallbackAgent>();
     QPointer agent(agentOwner.get());
     agent->connectOnStart = boundary == QStringLiteral("connection");
-    std::unique_ptr<EnhancedModeSession> session;
-    if (owned)
-      session = std::make_unique<EnhancedModeSession>(std::move(actions), std::move(agentOwner));
-    else
-      session = std::make_unique<EnhancedModeSession>(std::move(actions), *agentOwner);
-    const auto controls = session->preshutdownControl();
+    auto session = std::make_unique<EnhancedModeSession>(std::move(actions), soleOwner ? std::move(agentOwner) : agentOwner);
+    const auto controls = session->preshutdownControlSource();
     const bool initialized = boundary == QStringLiteral("stop") || boundary == QStringLiteral("unobserved") || boundary.startsWith(QStringLiteral("mark-"));
-    if (initialized) session->refresh();
+    if (initialized) session->requestRefresh();
     if (boundary == QStringLiteral("stop") || boundary == QStringLiteral("unobserved")) {
       const auto agentState = source->current.agentState;
       source->current = {};
@@ -138,15 +139,15 @@ class EnhancedModeSessionTests final : public QObject {
         release();
     });
     if (boundary == QStringLiteral("mark-handled"))
-      QCOMPARE(controls.markHandled(), PreshutdownControlResult::Acknowledged);
+      QCOMPARE(controls().markHandled(), PreshutdownControlResult::Acknowledged);
     else if (boundary == QStringLiteral("mark-required"))
-      QCOMPARE(controls.markRequired(), PreshutdownControlResult::Acknowledged);
+      QCOMPARE(controls().markRequired(), PreshutdownControlResult::Acknowledged);
     else
-      session->refresh();
+      session->requestRefresh();
     QVERIFY(!session);
-    QCOMPARE(controls.markHandled(), PreshutdownControlResult::NotApplicable);
-    QCOMPARE(controls.markRequired(), PreshutdownControlResult::NotApplicable);
-    QCOMPARE(static_cast<bool>(agent), !owned);
+    QVERIFY(!controls().markHandled);
+    QVERIFY(!controls().markRequired);
+    QCOMPARE(static_cast<bool>(agent), !soleOwner);
     if (agent) QVERIFY(!agent->active);
   }
   void reentrantObservationsSupersedeOlderWork_data() {
@@ -158,10 +159,10 @@ class EnhancedModeSessionTests final : public QObject {
     auto actions = std::make_unique<MemoryActions>();
     auto* source = actions.get();
     source->current = uwf::simulation::application::completeEnhancedModeStatus();
-    CallbackAgent agent;
+    auto agent = std::make_shared<CallbackAgent>();
     EnhancedModeSession session(std::move(actions), agent);
     if (boundary == QStringLiteral("stop")) {
-      session.refresh();
+      session.requestRefresh();
       source->current = {};
     }
     bool reentered = false;
@@ -169,24 +170,24 @@ class EnhancedModeSessionTests final : public QObject {
     const auto replace = [&] {
       if (std::exchange(reentered, true)) return;
       source->current = expectedRunning ? uwf::simulation::application::completeEnhancedModeStatus() : EnhancedModeStatus{};
-      session.refresh();
+      session.requestRefresh();
     };
     if (boundary == QStringLiteral("read")) source->beforeRead = replace;
-    agent.callback = [&](const std::string_view observed) {
+    agent->callback = [&](const std::string_view observed) {
       if (observed == boundary.toStdString()) replace();
     };
     connect(&session, &EnhancedModeSession::agentConnectionStateChanged, this, [&](const EnhancedModeAgentState state) {
       if (boundary == QStringLiteral("connecting") && state == EnhancedModeAgentState::Connecting) replace();
     });
     QSignalSpy published(&session, &EnhancedModeSession::statusChanged);
-    session.refresh();
+    session.requestRefresh();
     QVERIFY(reentered);
-    QCOMPARE(agent.running(), expectedRunning);
+    QCOMPARE(agent->running(), expectedRunning);
     QVERIFY(!published.isEmpty());
     const auto last = qvariant_cast<EnhancedModeStatus>(published.back().front());
     QCOMPARE(last.serviceContractSatisfied(), expectedRunning);
     QCOMPARE(last.agentState, expectedRunning ? EnhancedModeAgentState::Connecting : EnhancedModeAgentState::Unobserved);
-    agent.callback = {};
+    agent->callback = {};
     source->beforeRead = {};
   }
 
@@ -203,18 +204,18 @@ class EnhancedModeSessionTests final : public QObject {
     row("not-installed", EnhancedModeStatus{});
     auto disabled = uwf::simulation::application::completeEnhancedModeStatus();
     disabled.state = EnhancedModeState::Disabled;
-    disabled.running = disabled.preshutdownAccepted = disabled.automaticStart = false;
-    disabled.startupDisabled = true;
+    disabled.service->runtime.running = disabled.service->runtime.preshutdownAccepted = disabled.service->config.automaticStart = false;
+    disabled.service->config.startupDisabled = true;
     row("installed-disabled", disabled);
     auto stopped = uwf::simulation::application::completeEnhancedModeStatus();
-    stopped.running = false;
+    stopped.service->runtime.running = false;
     stopped.state = EnhancedModeState::Stopped;
     row("stopped", stopped);
     auto missingPrivilege = uwf::simulation::application::completeEnhancedModeStatus();
-    missingPrivilege.requiredPrivilegesConfigured = false;
+    missingPrivilege.service->config.requiredPrivilegesConfigured = false;
     row("incomplete-contract", missingPrivilege);
     auto wrongExecutable = uwf::simulation::application::completeEnhancedModeStatus();
-    wrongExecutable.executableMatches = false;
+    wrongExecutable.service->config.executableMatches = false;
     row("wrong-executable", wrongExecutable);
   }
   void completeServiceContractControlsTheConnection() {
@@ -223,46 +224,47 @@ class EnhancedModeSessionTests final : public QObject {
     auto actions = std::make_unique<MemoryActions>();
     auto* source = actions.get();
     source->current = status;
-    uwf::simulation::application::MemoryEnhancedModeAgent agent;
-    if (alreadyRunning) agent.start();
+    auto agent = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
+    if (alreadyRunning) agent->start();
     EnhancedModeSession session(std::move(actions), agent);
     QSignalSpy changed(&session, &EnhancedModeSession::statusChanged);
-    session.refresh();
-    QCOMPARE(agent.running(), status.serviceContractSatisfied());
+    session.requestRefresh();
+    QCOMPARE(agent->running(), status.serviceContractSatisfied());
     const int expectedStarts = alreadyRunning || status.serviceContractSatisfied() ? 1 : 0;
-    QCOMPARE(agent.starts, expectedStarts);
-    QCOMPARE(agent.stops, alreadyRunning && !status.serviceContractSatisfied() ? 1 : 0);
+    QCOMPARE(agent->starts, expectedStarts);
+    QCOMPARE(agent->stops, alreadyRunning && !status.serviceContractSatisfied() ? 1 : 0);
     QCOMPARE(changed.size(), 1);
     const auto observed = qvariant_cast<EnhancedModeStatus>(changed.back().front());
     const auto expectedAgentState =
         status.serviceContractSatisfied() ? (alreadyRunning ? status.agentState : EnhancedModeAgentState::Connecting) : EnhancedModeAgentState::Unobserved;
     QCOMPARE(observed.agentState, expectedAgentState);
-    session.refresh();
-    QCOMPARE(agent.starts, expectedStarts);
-    source->requestChange(status.serviceExists ? EnhancedModeAction::Disable : EnhancedModeAction::Remove);
+    session.requestRefresh();
+    QCOMPARE(agent->starts, expectedStarts);
+    source->requestChange(status.service && status.service->exists ? EnhancedModeAction::Disable : EnhancedModeAction::Remove);
     QTRY_VERIFY(!source->operationInProgress());
-    QVERIFY(!agent.running());
-    QCOMPARE(session.preshutdownControl().markRequired(), PreshutdownControlResult::NotApplicable);
-    QVERIFY(agent.preshutdownCommitStates.empty());
+    QVERIFY(!agent->running());
+    QVERIFY(!session.preshutdownControlSource()().markRequired);
+    QVERIFY(agent->preshutdownCommitStates().empty());
   }
   void authenticationDuringStatusPublicationReachesTheCompletionResult() {
     auto actions = std::make_unique<MemoryActions>();
     auto* source = actions.get();
-    uwf::simulation::application::MemoryEnhancedModeAgent agent;
-    agent.connectOnStart = true;
+    auto agent = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
+    agent->connectOnStart = true;
     EnhancedModeSession session(std::move(actions), agent);
     QSignalSpy changed(&session, &EnhancedModeSession::statusChanged);
     EnhancedModeChangeResult enabled;
     bool completed = false;
     QObject subscriptions;
-    connect(source, &EnhancedModeActions::operationFinished, &subscriptions, [&](const auto& result, const auto failure) {
+    connect(source, &EnhancedModeActions::operationFinished, &subscriptions, [&](const auto, const auto& result, const auto failure) {
       QVERIFY(!failure);
       enabled = result;
       completed = true;
     });
     source->requestChange(EnhancedModeAction::Enable);
     QTRY_VERIFY(completed);
-    QCOMPARE(enabled.status.agentState, EnhancedModeAgentState::Connected);
+    QVERIFY(enabled.status);
+    QCOMPARE(enabled.status->agentState, EnhancedModeAgentState::Connected);
     QCOMPARE(qvariant_cast<EnhancedModeStatus>(changed.back().front()).agentState, EnhancedModeAgentState::Connected);
     QCOMPARE(source->reads, 0);
   }
@@ -270,23 +272,23 @@ class EnhancedModeSessionTests final : public QObject {
     auto actions = std::make_unique<MemoryActions>();
     auto* source = actions.get();
     source->current = uwf::simulation::application::completeEnhancedModeStatus();
-    uwf::simulation::application::MemoryEnhancedModeAgent agent;
-    agent.canStart = false;
+    auto agent = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
+    agent->canStart = false;
     EnhancedModeSession session(std::move(actions), agent);
-    session.refresh();
+    session.requestRefresh();
     QCOMPARE(source->current.agentState, EnhancedModeAgentState::Disconnected);
-    agent.canStart = true;
-    session.refresh();
-    QVERIFY(agent.running());
+    agent->canStart = true;
+    session.requestRefresh();
+    QVERIFY(agent->running());
     QSignalSpy requested(&session, &EnhancedModeSession::refreshRequested);
-    agent.publishConnectionState(true);
+    agent->publishConnectionState(true);
     QCoreApplication::processEvents();
     QCOMPARE(requested.size(), 0);
-    agent.publishConnectionState(false);
+    agent->publishConnectionState(false);
     QCOMPARE(requested.size(), 0);
     QTRY_COMPARE(requested.size(), 1);
     QCOMPARE(source->reads, 2);
-    QVERIFY(agent.preshutdownCommitStates.empty());
+    QVERIFY(agent->preshutdownCommitStates().empty());
   }
   void queryFailureRetainsTheConfirmedConnectionAndHandshake_data() {
     QTest::addColumn<bool>("remove");
@@ -298,37 +300,40 @@ class EnhancedModeSessionTests final : public QObject {
     auto actions = std::make_unique<MemoryActions>();
     auto* source = actions.get();
     source->current = uwf::simulation::application::completeEnhancedModeStatus();
-    uwf::simulation::application::MemoryEnhancedModeAgent agent;
+    auto agent = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
+    agent->connectOnStart = true;
     EnhancedModeSession session(std::move(actions), agent);
-    const auto control = session.preshutdownControl();
-    QCOMPARE(control.markHandled(), PreshutdownControlResult::NotApplicable);
-    session.refresh();
+    const auto control = session.preshutdownControlSource();
+    QVERIFY(!control().markHandled);
+    session.requestRefresh();
     source->readFails = true;
-    QVERIFY_THROWS_EXCEPTION(std::runtime_error, session.refresh());
-    QVERIFY(agent.running());
-    QCOMPARE(control.markHandled(), PreshutdownControlResult::Acknowledged);
-    agent.acknowledge = false;
-    QCOMPARE(control.markRequired(), PreshutdownControlResult::Unacknowledged);
-    QCOMPARE(agent.preshutdownCommitStates, std::vector<bool>({true, false}));
+    QSignalSpy failed(&session, &EnhancedModeSession::refreshFailed);
+    session.requestRefresh();
+    QCOMPARE(failed.size(), 1);
+    QVERIFY(agent->running());
+    QCOMPARE(control().markHandled(), PreshutdownControlResult::Acknowledged);
+    agent->setAcknowledgement(false);
+    QCOMPARE(control().markRequired(), PreshutdownControlResult::Unacknowledged);
+    QCOMPARE(agent->preshutdownCommitStates(), std::vector<bool>({true, false}));
     source->readFails = false;
     source->requestChange(remove ? EnhancedModeAction::Remove : EnhancedModeAction::Disable);
     QTRY_VERIFY(!source->operationInProgress());
-    QVERIFY(!agent.running());
-    QCOMPARE(control.markRequired(), PreshutdownControlResult::NotApplicable);
-    QCOMPARE(agent.preshutdownCommitStates, std::vector<bool>({true, false}));
+    QVERIFY(!agent->running());
+    QVERIFY(!control().markRequired);
+    QCOMPARE(agent->preshutdownCommitStates(), std::vector<bool>({true, false}));
   }
-  void destructionStopsBorrowedAndDestroysOwnedConnections() {
-    uwf::simulation::application::MemoryEnhancedModeAgent borrowed;
+  void destructionStopsSharedAndDestroysSoleOwnedConnections() {
+    auto shared = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
     {
       auto actions = std::make_unique<MemoryActions>();
       actions->current = uwf::simulation::application::completeEnhancedModeStatus();
-      EnhancedModeSession session(std::move(actions), borrowed);
-      session.refresh();
-      QVERIFY(borrowed.running());
+      EnhancedModeSession session(std::move(actions), shared);
+      session.requestRefresh();
+      QVERIFY(shared->running());
     }
-    QVERIFY(!borrowed.running());
-    QCOMPARE(borrowed.stops, 1);
-    auto owned = std::make_unique<uwf::simulation::application::MemoryEnhancedModeAgent>();
+    QVERIFY(!shared->running());
+    QCOMPARE(shared->stops, 1);
+    auto owned = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
     QPointer<uwf::simulation::application::MemoryEnhancedModeAgent> lifetime(owned.get());
     {
       EnhancedModeSession session(std::make_unique<MemoryActions>(), std::move(owned));
@@ -337,9 +342,36 @@ class EnhancedModeSessionTests final : public QObject {
     QVERIFY(!lifetime);
   }
   void invalidDependenciesFailBeforeConnecting() {
-    uwf::simulation::application::MemoryEnhancedModeAgent agent;
+    auto agent = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
     QVERIFY_THROWS_EXCEPTION(std::invalid_argument, EnhancedModeSession({}, agent));
-    QVERIFY_THROWS_EXCEPTION(std::invalid_argument, EnhancedModeSession(std::make_unique<MemoryActions>(), std::unique_ptr<EnhancedModeAgentConnection>{}));
+    QVERIFY_THROWS_EXCEPTION(std::invalid_argument, EnhancedModeSession(std::make_unique<MemoryActions>(), std::shared_ptr<EnhancedModeAgentConnection>{}));
+  }
+  void failedOperationRequestsDeferredRefreshWhenObservationDidNotAdvance() {
+    class UnobservedChangeActions final : public EnhancedModeActions {
+     public:
+      bool throwFailure = true;
+      void requestRefresh() override {}
+      void setAgentState(EnhancedModeAgentState) override {}
+      ChangeWork prepareChange(EnhancedModeAction, const QString&) override {
+        return [fail = throwFailure]() -> EnhancedModeChangeResult {
+          if (fail) throw std::runtime_error("SCM start failed");
+          EnhancedModeChangeResult result;
+          result.statusReadError = QStringLiteral("SCM query timed out");
+          return result;
+        };
+      }
+    };
+    for (const bool throwFailure : {true, false}) {
+      auto actions = std::make_unique<UnobservedChangeActions>();
+      actions->throwFailure = throwFailure;
+      auto* source = actions.get();
+      auto agent = std::make_shared<uwf::simulation::application::MemoryEnhancedModeAgent>();
+      EnhancedModeSession session(std::move(actions), agent);
+      QSignalSpy requested(&session, &EnhancedModeSession::refreshRequested);
+      source->requestChange(EnhancedModeAction::Enable);
+      QTRY_VERIFY(!source->operationInProgress());
+      QTRY_COMPARE(requested.size(), 1);
+    }
   }
 };
 }  // namespace

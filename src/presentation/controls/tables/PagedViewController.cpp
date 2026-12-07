@@ -7,16 +7,20 @@
 #include <QEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QResizeEvent>
 #include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QStyleOptionSlider>
 #include <algorithm>
+#include <utility>
 
 #include "design/DesignTokens.h"
+#include "presentation/controls/layout/RoundedCornerOverlay.h"
 #include "presentation/controls/pagination/PagedWindowLayout.h"
 #include "presentation/design/controls/ItemViewGeometry.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/models/PageProxyModel.h"
 
 namespace uwf::ui {
@@ -32,17 +36,25 @@ class OverlayScrollBar final : public QScrollBar {
 };
 }  // namespace
 PagedViewController::PagedViewController(QAbstractItemView* view, presentation::PageProxyModel& pages, const int rowHeight)
-    : QObject(view), m_view(view), m_pages(&pages), m_overlay(new OverlayScrollBar(view)), m_idle(this), m_rowHeight(rowHeight) {
+    : QObject(view),
+      m_view(view),
+      m_viewport(view->viewport()),
+      m_horizontalBar(view->horizontalScrollBar()),
+      m_pages(&pages),
+      m_overlay(new OverlayScrollBar(view)),
+      m_idle(this),
+      m_rowHeight(std::max(1, rowHeight)) {
+  Q_ASSERT(rowHeight > 0);
   pages.setContinuous(true);
   view->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
   view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   m_overlay->setObjectName(QStringLiteral("entryScrollOverlay"));
-  m_overlay->setProperty("designThinScrollBar", true);
+  setThinScrollBar(m_overlay, true);
   m_overlay->hide();
   m_idle.setSingleShot(true);
   m_idle.setInterval(design::scrollbarHideDelayMs);
   connect(&m_idle, &QTimer::timeout, this, [this] {
-    if (!m_overlay->isSliderDown() && !m_edgeHovered && !m_overlayHovered) m_overlay->hide();
+    if (m_overlay && !m_overlay->isSliderDown() && !m_edgeHovered && !m_overlayHovered) m_overlay->hide();
   });
   auto* bar = view->verticalScrollBar();
   connect(bar, &QScrollBar::rangeChanged, this, [this] {
@@ -53,7 +65,7 @@ PagedViewController::PagedViewController(QAbstractItemView* view, presentation::
     syncOverlay();
     syncPage();
   });
-  connect(m_overlay, &QScrollBar::valueChanged, bar, &QScrollBar::setValue);
+  m_overlayValueConnection = connect(m_overlay, &QScrollBar::valueChanged, bar, &QScrollBar::setValue);
   connect(m_overlay, &QScrollBar::sliderPressed, this, &PagedViewController::beginDrag);
   connect(m_overlay, &QScrollBar::sliderReleased, &m_idle, qOverload<>(&QTimer::start));
   connect(&pages, &presentation::PageProxyModel::pageNavigationRequested, this, [this](int firstRow) {
@@ -70,7 +82,17 @@ PagedViewController::PagedViewController(QAbstractItemView* view, presentation::
   m_overlay->installEventFilter(this);
 }
 PagedViewController::~PagedViewController() {
+  m_idle.stop();
   if (m_windowLayout) m_windowLayout->setPageVisible(*this, false);
+  disconnect(m_overlayValueConnection);
+  if (m_view) m_view->removeEventFilter(this);
+  if (m_viewport) m_viewport->removeEventFilter(this);
+  if (m_horizontalBar) m_horizontalBar->removeEventFilter(this);
+  if (m_overlay) {
+    m_overlay->removeEventFilter(this);
+    m_overlay->hide();
+    delete m_overlay.data();
+  }
 }
 void PagedViewController::syncPage() {
   if (!m_pages || m_changingMode) return;
@@ -79,7 +101,7 @@ void PagedViewController::syncPage() {
   m_pages->syncScrollPosition(firstRow, bar->maximum() > 0 && bar->value() == bar->maximum());
 }
 void PagedViewController::syncOverlay() {
-  if (m_changingMode) return;
+  if (!m_overlay || m_changingMode) return;
   const QSignalBlocker blocker(m_overlay);
   const auto* bar = m_view->verticalScrollBar();
   m_overlay->setRange(bar->minimum(), bar->maximum());
@@ -88,10 +110,18 @@ void PagedViewController::syncOverlay() {
   m_overlay->setValue(bar->value());
   if (bar->maximum() == bar->minimum()) m_overlay->hide();
 }
-void PagedViewController::showOverlay() {
-  if (m_view->verticalScrollBar()->maximum() <= 0) return;
-  m_overlay->show();
+void PagedViewController::raiseOverlay() {
+  if (!m_overlay || !m_view) return;
   m_overlay->raise();
+  // Keep RoundedCornerOverlay (WA_TransparentForMouseEvents) deterministically
+  // top-most so antialiased outer frame borders always paint over scroll thumbs.
+  for (auto overlays = m_view->findChildren<RoundedCornerOverlay*>(QString{}, Qt::FindDirectChildrenOnly); auto* corner : std::as_const(overlays))
+    m_overlay->stackUnder(corner);
+}
+void PagedViewController::showOverlay() {
+  if (!m_overlay || m_view->verticalScrollBar()->maximum() <= 0) return;
+  m_overlay->show();
+  raiseOverlay();
   m_idle.stop();
 }
 void PagedViewController::useItemScrolling() {
@@ -116,33 +146,42 @@ void PagedViewController::beginDrag() {
   syncOverlay();
 }
 int PagedViewController::availableViewportHeight() const { return availableItemViewportHeight(*m_view); }
+QRect PagedViewController::overlayGeometry() const {
+  const auto area = m_view->viewport()->geometry();
+  return QRect(m_view->layoutDirection() == Qt::RightToLeft ? area.left() + 1 : area.right() - design::scrollBarWidth, area.top() + 2, design::scrollBarWidth,
+               std::max(0, area.height() - 4));
+}
 void PagedViewController::updateGeometry() {
-  if (!m_pages || m_changingMode || m_updatingGeometry) return;
+  if (!m_pages || !m_overlay || m_changingMode || m_updatingGeometry) return;
   const QScopedValueRollback<bool> updating(m_updatingGeometry, true);
   auto* viewport = m_view->viewport();
   const int available = availableViewportHeight();
   const int aligned = available / m_rowHeight * m_rowHeight;
+  const int targetWidth = std::max(0, m_view->maximumViewportSize().width());
   // Constrain the real viewport, so Qt computes its final scroll offset from
   // whole rows too. A paint mask leaves the final row scrolled behind it.
   // Derive this from the view's capacity, not its previously constrained size,
   // so an interior reflow can grow the viewport again without resizing a window.
-  viewport->setMaximumHeight(aligned);
-  viewport->resize(viewport->width(), aligned);
+  if (viewport->maximumHeight() != aligned) viewport->setMaximumHeight(aligned);
+  if (viewport->width() != targetWidth || viewport->height() != aligned) viewport->resize(targetWidth, aligned);
   m_pages->setPageSize(std::max(1, aligned / m_rowHeight));
   syncOverlay();
-  const auto area = m_view->viewport()->geometry();
-  m_overlay->setGeometry(m_view->layoutDirection() == Qt::RightToLeft ? area.left() + 1 : area.right() - design::scrollBarWidth, area.top() + 2,
-                         design::scrollBarWidth, std::max(0, area.height() - 4));
-  m_overlay->raise();
+  const QRect overlayRect = overlayGeometry();
+  if (m_overlay->geometry() != overlayRect) m_overlay->setGeometry(overlayRect);
+  raiseOverlay();
   syncPage();
 }
 bool PagedViewController::eventFilter(QObject* object, QEvent* event) {
-  if (object == m_view->horizontalScrollBar() && (event->type() == QEvent::Show || event->type() == QEvent::Hide || event->type() == QEvent::Resize))
-    m_view->updateGeometry();
-  if (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::LayoutDirectionChange ||
-      (object == m_view->horizontalScrollBar() && event->type() == QEvent::Hide)) {
+  if (object == m_view->horizontalScrollBar()) {
+    const bool heightChanged =
+        event->type() == QEvent::Resize && static_cast<QResizeEvent*>(event)->size().height() != static_cast<QResizeEvent*>(event)->oldSize().height();
+    if (event->type() == QEvent::Show || event->type() == QEvent::Hide || heightChanged) {
+      m_view->updateGeometry();
+      updateGeometry();
+    }
+  } else if (object == m_view && (event->type() == QEvent::Resize || event->type() == QEvent::Show || event->type() == QEvent::LayoutDirectionChange)) {
     updateGeometry();
-    if (object == m_view && event->type() == QEvent::Show) {
+    if (event->type() == QEvent::Show) {
       // Publish the constraint to the owning window, including plain QWidget
       // hosts. Only the window coordinator decides whether to resize.
       auto* layout = &PagedWindowLayout::forWindow(m_view->window());
@@ -151,6 +190,9 @@ bool PagedViewController::eventFilter(QObject* object, QEvent* event) {
       layout->setPageVisible(*this, true);
       QTimer::singleShot(0, this, [this] { updateGeometry(); });
     }
+  } else if (object == m_view->viewport() && event->type() == QEvent::Resize && m_overlay) {
+    const int aligned = availableViewportHeight() / m_rowHeight * m_rowHeight;
+    if (m_view->viewport()->height() != aligned || m_overlay->geometry() != overlayGeometry()) updateGeometry();
   }
   if ((object == m_view->viewport() || object == m_overlay) && event->type() == QEvent::Wheel) {
     useItemScrolling();
@@ -172,7 +214,7 @@ bool PagedViewController::eventFilter(QObject* object, QEvent* event) {
       m_idle.start();
     }
   }
-  if (object == m_overlay) {
+  if (m_overlay && object == m_overlay) {
     if (event->type() == QEvent::Enter) {
       m_overlayHovered = true;
       showOverlay();
@@ -182,10 +224,16 @@ bool PagedViewController::eventFilter(QObject* object, QEvent* event) {
       m_idle.start();
     }
     if (event->type() == QEvent::MouseMove && m_overlay->isSliderDown()) beginDrag();
-    if (event->type() == QEvent::MouseButtonPress &&
-        !static_cast<OverlayScrollBar*>(m_overlay)->overThumb(static_cast<QMouseEvent*>(event)->position().toPoint())) {
-      useItemScrolling();
-      syncPage();
+    if (event->type() == QEvent::MouseButtonPress) {
+      const auto* mouse = static_cast<QMouseEvent*>(event);
+      const bool overThumb = static_cast<OverlayScrollBar*>(m_overlay.data())->overThumb(mouse->position().toPoint());
+      if (mouse->button() == Qt::LeftButton && overThumb) {
+        // Switch before QScrollBar::mousePressEvent records clickOffset and snapBackPosition.
+        beginDrag();
+      } else if (!overThumb) {
+        useItemScrolling();
+        syncPage();
+      }
     }
   }
   if ((object == m_view || object == m_overlay) && event->type() == QEvent::KeyPress) {
@@ -199,7 +247,7 @@ bool PagedViewController::eventFilter(QObject* object, QEvent* event) {
     if (m_windowLayout) m_windowLayout->setPageVisible(*this, false);
     m_edgeHovered = m_overlayHovered = false;
     m_idle.stop();
-    m_overlay->hide();
+    if (m_overlay) m_overlay->hide();
   }
   return QObject::eventFilter(object, event);
 }

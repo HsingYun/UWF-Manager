@@ -7,16 +7,17 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QPointer>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <limits>
 #include <utility>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/BusyIndicator.h"
 #include "presentation/controls/feedback/ContentHintBox.h"
 #include "presentation/controls/feedback/ContentState.h"
@@ -28,10 +29,12 @@
 #include "presentation/controls/navigation/TabView.h"
 #include "presentation/controls/tables/RecyclingListView.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/dialogs/DialogAppearance.h"
 #include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/Dialogs.h"
 #include "presentation/dialogs/InformationDialog.h"
+#include "presentation/viewmodels/common/LoadingGate.h"
 #include "presentation/views/configuration/review/ApplyPlanList.h"
 
 namespace uwf::ui {
@@ -66,9 +69,7 @@ class ApplyExecutionConfirmation final : public InformationDialog {
     m_spinner = new BusyIndicator(busy);
     m_spinner->setObjectName(QStringLiteral("applyExecutionSpinner"));
     m_spinner->setFixedSize(40, 40);
-#if QT_CONFIG(accessibility)
-    m_spinner->setAccessibleName(I18n::tr("Applying changes"));
-#endif
+    setAccessibleLabel(m_spinner, I18n::tr("Applying changes"));
     row->addWidget(m_spinner, 0, Qt::AlignTop);
     auto* copy = new QVBoxLayout;
     copy->setContentsMargins(0, 0, 0, 0);
@@ -102,16 +103,16 @@ class ApplyExecutionConfirmation final : public InformationDialog {
 
     m_elapsedTimer.setInterval(100);
     connect(&m_elapsedTimer, &QTimer::timeout, this, [this] { updateElapsed(); });
-    m_finishTimer.setSingleShot(true);
-    m_finishTimer.setTimerType(Qt::PreciseTimer);
-    connect(&m_finishTimer, &QTimer::timeout, this, [this] { finishPresentation(); });
     connect(m_model.get(), &presentation::ApplyPlanViewModel::availabilityChanged, this, [this] {
       if (!m_started) m_applyButton->setEnabled(m_model->canApply());
     });
     connect(m_model.get(), &presentation::ApplyPlanViewModel::resultChanged, this, [this] {
       if (!m_started || m_operationFinished) return;
       m_operationFinished = true;
-      finishPresentation();
+      m_gate.publish(m_gateTicket, [this] {
+        m_elapsedTimer.stop();
+        QDialog::accept();
+      });
     });
   }
 
@@ -119,6 +120,7 @@ class ApplyExecutionConfirmation final : public InformationDialog {
     if (m_started || !m_model->canApply()) return;
     m_started = true;
     m_elapsed.start();
+    m_gateTicket = m_gate.begin();
     setRejectionEnabled(false);
     m_cancelButton->hide();
     m_applyButton->setEnabled(false);
@@ -132,6 +134,8 @@ class ApplyExecutionConfirmation final : public InformationDialog {
     // A synchronous admission callback may destroy the owner or invalidate the
     // plan. Neither case may leave a progress window without an operation.
     if (self && !m_operationFinished && !model->applying()) {
+      m_gate.cancel();
+      m_elapsedTimer.stop();
       setRejectionEnabled(true);
       reject();
     }
@@ -139,17 +143,6 @@ class ApplyExecutionConfirmation final : public InformationDialog {
 
  private:
   void updateElapsed() { m_elapsedLabel->setText(I18n::tr("Elapsed: %1 s").arg(m_elapsed.elapsed() / 1000)); }
-  void finishPresentation() {
-    if (!m_operationFinished) return;
-    constexpr qint64 minimumBusyMs = 1000;
-    const auto remaining = minimumBusyMs - m_elapsed.elapsed();
-    if (remaining > 0) {
-      m_finishTimer.start(static_cast<int>(remaining));
-      return;
-    }
-    m_elapsedTimer.stop();
-    QDialog::accept();
-  }
 
   std::shared_ptr<presentation::ApplyPlanViewModel> m_model;
   QStackedWidget* m_pages = nullptr;
@@ -159,7 +152,8 @@ class ApplyExecutionConfirmation final : public InformationDialog {
   QPushButton* m_cancelButton = nullptr;
   QElapsedTimer m_elapsed;
   QTimer m_elapsedTimer;
-  QTimer m_finishTimer;
+  presentation::LoadingGate m_gate{this};
+  presentation::LoadingGate::Ticket m_gateTicket = 0;
   bool m_started = false;
   bool m_operationFinished = false;
 };
@@ -193,7 +187,8 @@ ApplyPlanDialog::ApplyPlanDialog(std::shared_ptr<presentation::ApplyPlanViewMode
   auto* summary = new QWidget(pending);
   auto* summaryLayout = new QHBoxLayout(summary);
   summaryLayout->setContentsMargins(0, 0, 0, 0);
-  auto* count = new TextLabel(I18n::tr("%1 changes").arg(m_viewModel->changeCount()), TextStyle::Label, summary);
+  const int changeCount = static_cast<int>(m_viewModel->changeCount());
+  auto* count = new TextLabel(I18n::tr("%n change(s)", nullptr, changeCount), TextStyle::Label, summary);
   auto countFont = count->font();
   countFont.setPixelSize(15);
   countFont.setWeight(QFont::DemiBold);
@@ -202,7 +197,7 @@ ApplyPlanDialog::ApplyPlanDialog(std::shared_ptr<presentation::ApplyPlanViewMode
   auto* badge = new StatusBadge(summary);
   badge->setObjectName(QStringLiteral("applyPlanSummaryBadge"));
   badge->setText(m_viewModel->activationText());
-  badge->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/info.svg")));
+  badge->setIcon(QIcon(QStringLiteral(":/icons/info.svg")));
   summaryLayout->addWidget(badge);
   layout->addWidget(summary);
   if (!m_viewModel->warning().isEmpty()) {
@@ -229,7 +224,8 @@ ApplyPlanDialog::ApplyPlanDialog(std::shared_ptr<presentation::ApplyPlanViewMode
   auto* commandLayout = new QVBoxLayout(commandContent);
   commandLayout->setContentsMargins(0, 12, 0, 0);
   commandLayout->setSpacing(12);
-  auto* commandSummary = new TextLabel(I18n::tr("%1 changes · %2 commands").arg(m_viewModel->changeCount()).arg(m_viewModel->changeCommandCount()),
+  auto* commandSummary = new TextLabel(I18n::tr("%1 · %2").arg(I18n::tr("%n change(s)", nullptr, static_cast<int>(m_viewModel->changeCount())),
+                                                               I18n::tr("%n command(s)", nullptr, static_cast<int>(m_viewModel->changeCommandCount()))),
                                        TextStyle::Eyebrow, commandContent);
   commandSummary->setObjectName(QStringLiteral("changeCommandSummary"));
   commandSummary->setColorRole(design::Color::Muted);
@@ -251,14 +247,15 @@ ApplyPlanDialog::ApplyPlanDialog(std::shared_ptr<presentation::ApplyPlanViewMode
   auto* scroll = createApplyPlanList(*m_viewModel, changes, pending);
   connect(commands, &Disclosure::openChanged, scroll, [scroll] { scroll->refreshRowSize(scroll->model()->index(scroll->model()->rowCount() - 1, 0)); });
   layout->addWidget(scroll, 1);
+  ContentState* emptyState = nullptr;
   if (m_viewModel->groups().isEmpty()) {
     summary->hide();
     scroll->hide();
-    auto* empty = new ContentState(pending, ContentState::ScrollMode::HostManaged);
-    empty->setText(I18n::tr("No pending changes"),
-                   I18n::tr("The configuration matches the next-session target. View or export the supported settings in Command script."));
-    empty->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/status_success.svg")));
-    layout->addWidget(empty, 1);
+    emptyState = new ContentState(pending, ContentState::ScrollMode::HostManaged);
+    emptyState->setText(I18n::tr("No pending changes"),
+                        I18n::tr("The configuration matches the next-session target. View or export the supported settings in Command script."));
+    emptyState->setIcon(QIcon(QStringLiteral(":/icons/status_success.svg")));
+    layout->addWidget(emptyState, 1);
   }
   tabs->addTab(pending, I18n::tr("Pending changes"));
   tabs->setTabCount(0, static_cast<int>(m_viewModel->changeCount()));
@@ -295,11 +292,11 @@ ApplyPlanDialog::ApplyPlanDialog(std::shared_ptr<presentation::ApplyPlanViewMode
   auto* buttons = new QDialogButtonBox(this);
   auto* commitBtn = buttons->addButton(I18n::tr("Apply changes"), QDialogButtonBox::AcceptRole);
   commitBtn->setObjectName(QStringLiteral("primaryBtn"));
-  commitBtn->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/apply.svg")));
+  commitBtn->setIcon(QIcon(QStringLiteral(":/icons/apply.svg")));
   setDialogAction(commitBtn, DialogAction::Primary);
   auto* restartBtn = buttons->addButton(I18n::tr("Safe restart"), QDialogButtonBox::ActionRole);
   restartBtn->setObjectName(QStringLiteral("restartBtn"));
-  restartBtn->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/restart.svg")));
+  restartBtn->setIcon(QIcon(QStringLiteral(":/icons/restart.svg")));
   setDialogAction(restartBtn, DialogAction::Primary);
   restartBtn->hide();
   auto* closeBtn = buttons->addButton(I18n::tr("Continue editing"), QDialogButtonBox::RejectRole);
@@ -316,11 +313,12 @@ ApplyPlanDialog::ApplyPlanDialog(std::shared_ptr<presentation::ApplyPlanViewMode
   };
   connect(tabs, &QTabWidget::currentChanged, this, renderExport);
   connect(m_viewModel.get(), &presentation::ApplyPlanViewModel::availabilityChanged, this, renderExport);
+  connect(m_viewModel.get(), &presentation::ApplyPlanViewModel::exportStarted, this, renderExport);
   renderExport();
-  exportBtn->setIcon(ThemeManager::instance().icon(QStringLiteral(":/icons/export.svg")));
+  exportBtn->setIcon(QIcon(QStringLiteral(":/icons/export.svg")));
   auto* directRestartBtn = leading->addButton(I18n::tr("Direct restart…"), QDialogButtonBox::ActionRole);
   directRestartBtn->setObjectName(QStringLiteral("directRestartBtn"));
-  directRestartBtn->setProperty("designRole", "dangerQuiet");
+  setButtonRole(directRestartBtn, ButtonRole::DangerQuiet);
   directRestartBtn->setToolTip(I18n::tr("Direct restart skips staged file commits."));
   directRestartBtn->hide();
 
@@ -330,17 +328,22 @@ ApplyPlanDialog::ApplyPlanDialog(std::shared_ptr<presentation::ApplyPlanViewMode
         QStringLiteral("uwfmgr-%1-%2.cmd")
             .arg(scope == presentation::ApplyPlanViewModel::ScriptScope::PendingChanges ? QStringLiteral("changes") : QStringLiteral("next-configuration"),
                  QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")));
+    const QPointer self(this);
     const QString path =
         m_fileDialogs.saveFile(this, {I18n::tr("Export commands to file"), QDir::home().filePath(suggested), I18n::tr("Command files (*.cmd);;All files (*)")});
-    if (path.isEmpty()) return;
-    const auto error = m_viewModel->exportFile(path, scope);
-    if (!error.isEmpty()) {
-      dialogs::warning(this, I18n::tr("Export failed"), error);
-      return;
-    }
-    dialogs::information(this, I18n::tr("Export finished"),
-                         I18n::tr("Exported %1 commands to:\n%2").arg(m_viewModel->exportCommands(scope).size()).arg(QDir::toNativeSeparators(path)));
+    if (self && !path.isEmpty()) m_viewModel->exportFile(path, scope);
   });
+  connect(m_viewModel.get(), &presentation::ApplyPlanViewModel::exportFinished, this,
+          [this, renderExport](const QString& path, qsizetype count, const QString& error) {
+            renderExport();
+            if (!error.isEmpty()) {
+              dialogs::warning(this, I18n::tr("Export failed"), error);
+              return;
+            }
+            const int exportedCount = static_cast<int>(std::min<qsizetype>(count, std::numeric_limits<int>::max()));
+            dialogs::information(this, I18n::tr("Export finished"),
+                                 I18n::tr("Exported %n command(s) to:\n%1", nullptr, exportedCount).arg(QDir::toNativeSeparators(path)));
+          });
   connect(closeBtn, &QPushButton::clicked, this, &QDialog::reject);
   setRejectionEnabled(!m_viewModel->applying());
   connect(m_viewModel.get(), &presentation::ApplyPlanViewModel::applyingChanged, this,

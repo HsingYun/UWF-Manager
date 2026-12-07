@@ -7,6 +7,8 @@
 
 #include <system_error>
 
+#include "infrastructure/windows/errors/WindowsSystemError.h"
+
 namespace uwf::windows {
 namespace {
 void canceled(const std::stop_token stop) {
@@ -36,7 +38,7 @@ app::OverlayHibernationCapabilities readWindowsHibernationCapabilities(const std
   SYSTEM_POWER_CAPABILITIES capabilities{};
   if (!GetPwrCapabilities(&capabilities)) {
     const auto error = GetLastError();
-    throw std::system_error(static_cast<int>(error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error), std::system_category(), "GetPwrCapabilities");
+    throw WindowsSystemError(error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : error, "GetPwrCapabilities");
   }
   canceled(stop);
   return decodeWindowsHibernationCapabilities(capabilities.SystemS4 != FALSE, capabilities.HiberFilePresent != FALSE, fileType(capabilities));

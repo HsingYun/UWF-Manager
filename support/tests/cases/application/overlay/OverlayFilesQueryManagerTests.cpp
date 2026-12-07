@@ -6,6 +6,7 @@
 #include <QThread>
 #include <QThreadPool>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -21,6 +22,7 @@
 
 #include "application/overlay/files/OverlayFilesFailure.h"
 #include "application/overlay/files/OverlayFilesQueryManager.h"
+#include "foundation/logging/Log.h"
 
 namespace {
 using namespace uwf;
@@ -438,6 +440,76 @@ class OverlayFilesQueryManagerTests final : public QObject {
     QVERIFY_THROWS_EXCEPTION(std::invalid_argument, (void)manager.subscribe(volumeA(), nullptr, receiver.completion()));
     QVERIFY_THROWS_EXCEPTION(std::invalid_argument, (void)manager.subscribe(volumeA(), &receiver, {}));
     QCOMPARE(calls->load(), 0);
+  }
+
+  void queryLifecycleLogsUnlocalizedSingleLineEventsWithVolumeAndDuration() {
+    uwf::clearLogLines();
+    const auto clear = qScopeGuard([] { uwf::clearLogLines(); });
+    Manager manager([](const QString&, std::stop_token) -> QVector<app::OverlayFileEntry> {
+      throw std::runtime_error("line one\nline two");
+    });
+    Receiver receiver;
+    auto subscription = manager.subscribe(volumeA(), &receiver, receiver.completion());
+    QTRY_COMPARE(receiver.results.size(), std::size_t{1});
+    const auto lines = uwf::recentLogLines();
+    const auto started = std::ranges::find_if(lines, [](const std::string& line) {
+      return line.find(" I overlay-files] enumeration started: volume=") != std::string::npos;
+    });
+    const auto failed = std::ranges::find_if(lines, [](const std::string& line) {
+      return line.find(" E overlay-files] enumeration failed: volume=") != std::string::npos;
+    });
+    QVERIFY(started != lines.end());
+    QVERIFY(failed != lines.end());
+    QVERIFY(failed->find("elapsedMs=") != std::string::npos);
+    QVERIFY(failed->find('\n') == std::string::npos);
+    QVERIFY(failed->find(R"(line one\nline two)") != std::string::npos);
+  }
+
+  void multiVolumeEnumerationsDoNotStarveGlobalThreadPool() {
+    const int previousMax = QThreadPool::globalInstance()->maxThreadCount();
+    QThreadPool::globalInstance()->setMaxThreadCount(4);
+    const auto restorePool = qScopeGuard([previousMax] {
+      (void)QThreadPool::globalInstance()->waitForDone(5000);
+      QThreadPool::globalInstance()->setMaxThreadCount(previousMax);
+    });
+
+    auto gate = std::make_shared<Gate>();
+    const auto unblock = qScopeGuard([gate] { gate->release(); });
+    Manager manager([gate](const QString& volume, const std::stop_token stop) {
+      gate->wait(stop);
+      return catalog(volume);
+    });
+    const std::array volumes{QStringLiteral("11111111-1111-1111-1111-111111111111"), QStringLiteral("22222222-2222-2222-2222-222222222222"),
+                             QStringLiteral("33333333-3333-3333-3333-333333333333"), QStringLiteral("44444444-4444-4444-4444-444444444444")};
+    std::array<Receiver, 4> receivers;
+    std::vector<Manager::Subscription> subscriptions;
+    subscriptions.reserve(volumes.size());
+    for (std::size_t index = 0; index < volumes.size(); ++index)
+      subscriptions.push_back(manager.subscribe(volumes[index], &receivers[index], receivers[index].completion()));
+
+    // At most 2 enumerations occupy QThreadPool::globalInstance() at once; volumes 3 and 4 wait in the manager queue.
+    QTRY_COMPARE(gate->started.load(), 2);
+    QTest::qWait(50);
+    QCOMPARE(gate->started.load(), 2);
+
+    // The remaining 2 global pool threads stay immediately available for usage polling and manual refreshes.
+    auto pollTask = app::launchBackground([](std::stop_token) { return 42; });
+    auto refreshTask = app::launchBackground([](std::stop_token) { return 84; });
+    QTRY_VERIFY(pollTask.isFinished());
+    QTRY_VERIFY(refreshTask.isFinished());
+    QCOMPARE(app::takeBackgroundResult(pollTask), 42);
+    QCOMPARE(app::takeBackgroundResult(refreshTask), 84);
+
+    // Canceling a still-queued volume before dispatch skips launching it when a slot opens.
+    subscriptions[2].cancel();
+    gate->release();
+    for (const std::size_t index : {std::size_t{0}, std::size_t{1}, std::size_t{3}}) {
+      QTRY_COMPARE(receivers[index].results.size(), std::size_t{1});
+      QVERIFY(std::holds_alternative<Entries>(receivers[index].results.front()));
+    }
+    QCoreApplication::processEvents();
+    QVERIFY(receivers[2].results.empty());
+    QCOMPARE(gate->started.load(), 3);
   }
 
  private:

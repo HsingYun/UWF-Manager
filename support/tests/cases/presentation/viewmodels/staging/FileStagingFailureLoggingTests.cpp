@@ -74,7 +74,7 @@ class CommitWorkerFailureFiles final : public CommitTraversalSource {
 
 struct Scenario {
   UwfMaintenanceFixture maintenance;
-  uwf::simulation::application::MemoryFileStagingStore store;
+  std::shared_ptr<uwf::simulation::application::MemoryFileStagingStore> store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
   std::shared_ptr<const CommitTraversalSource> files = std::make_shared<MemoryFiles>();
   const QString detail = QStringLiteral("Provider rejected the file.\n完整错误详情：拒绝访问，保留第二行。");
 
@@ -84,7 +84,7 @@ struct Scenario {
       const auto path = QStringLiteral("%1logging-failure-%2-资料.bin")
                             .arg(preparationFailure ? QStringLiteral("relative\\") : QStringLiteral("C:\\Data\\"))
                             .arg(index, 3, 10, QChar('0'));
-      store.entries.append({FileStagingKind::File, path});
+      store->entries.append({FileStagingKind::File, path});
       if (!preparationFailure) maintenance.stageFile(path);
     }
   }
@@ -160,10 +160,10 @@ class FileStagingFailureLoggingTests final : public QObject {
       }
       return PowerActionDialogOutcome::CanceledAfterStagingFailure;
     };
-    PowerCoordinator power({scenario.maintenance.repository(), scenario.store, UwfCapability::Available, scenario.files}, std::move(interaction));
+    PowerCoordinator power({scenario.maintenance.repository(), scenario.store, scenario.files}, std::move(interaction));
     if (route == ExecutionRoute::Service) {
       // The preshutdown service drives this task directly without a presentation model.
-      FileStagingTask task(scenario.maintenance.repository(), scenario.store.load(), UwfCapability::Available, scenario.files);
+      FileStagingTask task(scenario.maintenance.repository(), scenario.store->load(), scenario.files);
       awaitWorker([&] { return task.pollPreparation(); });
       while (!task.finished()) {
         static_cast<void>(task.advance());
@@ -180,11 +180,11 @@ class FileStagingFailureLoggingTests final : public QObject {
     QVERIFY(observed.has_value());
     QCOMPARE(observed->failures.size(), 100);
     QCOMPARE(observed->committedFiles, std::size_t{0});
-    QCOMPARE(scenario.store.loads, 1);
+    QCOMPARE(scenario.store->loads, 1);
     QCOMPARE(confirmations, route == ExecutionRoute::Service ? 0 : 1);
     QCOMPARE(scenario.maintenance.state->commits.size(), preparationFailure ? std::size_t{0} : std::size_t{100});
     if (!preparationFailure)
-      for (const auto& entry : std::as_const(scenario.store.entries))
+      for (const auto& entry : std::as_const(scenario.store->entries))
         QCOMPARE(std::ranges::count(scenario.maintenance.state->commits, memoryFileTarget(entry.path).relativePath.toStdString()), std::ptrdiff_t{1});
     const auto errors = failureLogs();
     QCOMPARE(errors.size(), std::size_t{100});
@@ -214,7 +214,7 @@ class FileStagingFailureLoggingTests final : public QObject {
   void notFoundFailureDoesNotAuthorizeSafePower() {
     QFETCH(int, effect);
     Scenario scenario(false);
-    scenario.store.entries = {{FileStagingKind::File, QStringLiteral("C:\\Data\\pending.bin")}};
+    scenario.store->entries = {{FileStagingKind::File, QStringLiteral("C:\\Data\\pending.bin")}};
     scenario.maintenance.state->commitFailure = std::make_exception_ptr(
         OperationError(std::make_error_code(std::errc::no_such_file_or_directory), "Staging target was not found", static_cast<WriteEffect>(effect)));
     std::optional<FileStagingCommitResult> observed;
@@ -235,7 +235,7 @@ class FileStagingFailureLoggingTests final : public QObject {
       observed = status.failureResult;
       return PowerActionDialogOutcome::CanceledAfterStagingFailure;
     };
-    PowerCoordinator power({scenario.maintenance.repository(), scenario.store, UwfCapability::Available, scenario.files}, std::move(interaction));
+    PowerCoordinator power({scenario.maintenance.repository(), scenario.store, scenario.files}, std::move(interaction));
     power.safeRestart();
     QVERIFY2(warning.isEmpty(), qUtf8Printable(warning));
     QVERIFY(observed);
@@ -274,9 +274,9 @@ class FileStagingFailureLoggingTests final : public QObject {
     const auto failureSource = static_cast<BatchFailureSource>(source);
     const QString detail = QStringLiteral("批次读取/工作线程失败。\n完整原始 UTF-8 错误详情：拒绝访问。\n第三行必须保留。");
     const auto error = unknown ? std::make_exception_ptr(42) : std::make_exception_ptr(std::runtime_error(detail.toStdString()));
-    BatchFailureStore store;
+    auto store = std::make_shared<BatchFailureStore>();
     UwfMaintenanceFixture maintenance;
-    if (failureSource == BatchFailureSource::Store) store.failure = error;
+    if (failureSource == BatchFailureSource::Store) store->failure = error;
     if (failureSource == BatchFailureSource::Filter) maintenance.state->filterFailure = error;
     if (failureSource == BatchFailureSource::VolumeSnapshot) maintenance.state->volumeFailure = error;
     if (failureSource == BatchFailureSource::Exclusions) maintenance.state->exclusionFailure = error;
@@ -323,9 +323,9 @@ class FileStagingFailureLoggingTests final : public QObject {
       observed = PowerStagingFailure{failureDetail};
       return PowerActionDialogOutcome::CanceledAfterStagingFailure;
     };
-    PowerCoordinator power({maintenance.repository(), store, UwfCapability::Available, files}, std::move(interaction));
+    PowerCoordinator power({maintenance.repository(), store, files}, std::move(interaction));
     if (route == ExecutionRoute::Service) {
-      FileStagingTask task(maintenance.repository(), store.load(), UwfCapability::Available, files);
+      FileStagingTask task(maintenance.repository(), store->load(), files);
       const auto drive = [&] {
         awaitWorker([&] { return task.pollPreparation(); });
         while (!task.finished()) {
@@ -357,7 +357,7 @@ class FileStagingFailureLoggingTests final : public QObject {
       power.safeRestart();
     }
     QVERIFY2(warning.isEmpty(), qUtf8Printable(warning));
-    QCOMPARE(store.loads, 1);
+    QCOMPARE(store->loads, 1);
     QCOMPARE(confirmations, route == ExecutionRoute::Service ? 0 : 1);
     QVERIFY(maintenance.state->commits.empty());
     if (observed) {
@@ -375,8 +375,8 @@ class FileStagingFailureLoggingTests final : public QObject {
     }
     // After recovery, a new power request must reread storage and reacquire the released operation gate.
     if (failureSource != BatchFailureSource::Store || unknown) return;
-    store.failure = {};
-    store.entries.clear();
+    store->failure = {};
+    store->entries.clear();
     maintenance.state->filterFailure = {};
     maintenance.state->volumeFailure = {};
     maintenance.state->exclusionFailure = {};
@@ -384,7 +384,7 @@ class FileStagingFailureLoggingTests final : public QObject {
     power.safeRestart();
     QVERIFY(warning.isEmpty());
     QVERIFY(!power.active());
-    QCOMPARE(store.loads, 2);
+    QCOMPARE(store->loads, 2);
     QCOMPARE(failureLogs(), errors);
   }
 
@@ -409,10 +409,10 @@ class FileStagingFailureLoggingTests final : public QObject {
     QFETCH(int, source);
     QFETCH(bool, unknown);
     const auto failureSource = static_cast<BatchFailureSource>(source);
-    BatchFailureStore store;
+    auto store = std::make_shared<BatchFailureStore>();
     const auto detail = QStringLiteral("基础设施失败\n不能视为逐目标失败授权");
     const auto failure = unknown ? std::make_exception_ptr(42) : std::make_exception_ptr(std::runtime_error(detail.toStdString()));
-    if (failureSource == BatchFailureSource::Store) store.failure = failure;
+    if (failureSource == BatchFailureSource::Store) store->failure = failure;
     UwfMaintenanceFixture maintenance;
     if (failureSource == BatchFailureSource::VolumeSnapshot) maintenance.state->volumeFailure = failure;
     if (failureSource == BatchFailureSource::Exclusions) maintenance.state->exclusionFailure = failure;
@@ -437,7 +437,7 @@ class FileStagingFailureLoggingTests final : public QObject {
       // Bypass the dialog to verify the coordinator rejects approval without a recorded target failure.
       return PowerActionDialogOutcome::ContinuedAfterStagingFailure;
     };
-    PowerCoordinator power({maintenance.repository(), store, UwfCapability::Available, files}, std::move(interaction));
+    PowerCoordinator power({maintenance.repository(), store, files}, std::move(interaction));
     if (shutdown)
       power.safeShutdown();
     else
@@ -469,7 +469,7 @@ class FileStagingFailureLoggingTests final : public QObject {
       prepared = std::holds_alternative<PowerStagingCommit>(staging);
       return PowerActionDialogOutcome::Canceled;
     };
-    PowerCoordinator power({scenario.maintenance.repository(), scenario.store, UwfCapability::Available, scenario.files}, std::move(interaction));
+    PowerCoordinator power({scenario.maintenance.repository(), scenario.store, scenario.files}, std::move(interaction));
     if (shutdown)
       power.safeShutdown();
     else

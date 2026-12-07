@@ -7,31 +7,32 @@
 
 namespace uwf::app {
 
-VolumeStatusEditor::VolumeStatusEditor(QObject* parent) : VolumeStatusEditor(std::make_shared<app::VolumeConfigurationState>(), parent) {}
-
 VolumeStatusEditor::VolumeStatusEditor(std::shared_ptr<app::VolumeConfigurationState> state, QObject* parent)
-    : QObject(parent), m_state(std::move(state)), m_draft(m_state->draft) {}
+    : QObject(parent), m_state(state ? std::move(state) : std::make_shared<app::VolumeConfigurationState>()), m_draft(m_state->draft) {}
 
 void VolumeStatusEditor::setControlsEnabled(bool enabled) {
   if (m_controlsEnabled == enabled) return;
   m_controlsEnabled = enabled;
   emit availabilityChanged();
 }
-void VolumeStatusEditor::reset(const core::VolumeRecord* current, const core::VolumeRecord* next, const bool available, const core::VolumeInfo* physical) {
-  m_currentProtection = available && current ? std::optional<bool>(current->isProtected) : std::nullopt;
-  m_registrationEligible = physical && core::canRegisterVolume(*physical);
+void VolumeStatusEditor::reset(const VolumeResetInput& input) {
+  m_currentProtection = input.available && input.current ? std::optional<bool>(input.current->isProtected) : std::nullopt;
+  m_registrationEligible = input.physical && core::canRegisterVolume(*input.physical);
   m_draft.supported = true;
-  m_draft.hasTarget = available && (current || next || m_registrationEligible);
+  m_draft.hasTarget = input.available && (input.current || input.next || m_registrationEligible || !input.nextBaselineKnown);
   // Current membership establishes a target and a current observation, never
   // a Next baseline: removing a registration leaves Current unchanged.
-  m_draft.hasConfiguration = next != nullptr;
-  m_draft.baselineProtected = next ? next->isProtected : false;
-  m_draft.baselineBinding = next ? next->binding : m_state->identityOnly ? core::VolumeBinding::VolumeId : core::VolumeBinding::DriveLetter;
+  // When a partial Next inventory neither lists nor confirms absence for this
+  // volume, leave baselineProtected unknown so explicit imports (e.g. unprotect)
+  // are never silently treated as already in the target state.
+  m_draft.hasConfiguration = input.next != nullptr;
+  m_draft.baselineProtected = input.next ? std::optional<bool>(input.next->isProtected) : input.nextBaselineKnown ? std::optional<bool>(false) : std::nullopt;
+  m_draft.baselineBinding = input.next ? input.next->binding : m_state->identityOnly ? core::VolumeBinding::VolumeId : core::VolumeBinding::DriveLetter;
   // A missing Next registration starts with the page default. An explicit
   // import retains its own creation selector when protection is staged.
-  m_draft.protectedVolume = m_draft.baselineProtected;
+  m_draft.requestedProtection.reset();
   m_draft.binding = m_draft.baselineBinding;
-  m_draft.bulkProtection.reset();
+  m_draft.bulkProtection = {};
   const QPointer self(this);
   emit stateChanged();
   if (self) emit availabilityChanged();
@@ -49,14 +50,21 @@ void VolumeStatusEditor::setUnsupported() {
   if (self) emit availabilityChanged();
 }
 
-bool VolumeStatusEditor::editProtection(const bool value, std::optional<std::string> creationTarget) {
-  if (!m_draft.supported || !controlsEnabled() || m_draft.protectedVolume == value) return false;
+bool VolumeStatusEditor::editProtection(const bool value, std::optional<std::string> explicitTarget) {
+  if (!m_draft.supported || !controlsEnabled() || m_draft.requestedProtection == value) return false;
+  const auto requested = m_draft.protectionOverride(value);
+  if (m_draft.requestedProtection == requested) return false;
   const auto bindingWasEnabled = bindingEnabled();
-  if (value && !m_draft.hasPlannedConfiguration() && creationTarget) {
-    m_draft.protectionTarget = std::move(*creationTarget);
-    m_draft.binding = m_draft.creationBinding();
+  if (!m_draft.hasConfiguration && explicitTarget) {
+    if (value && !m_draft.hasPlannedConfiguration()) {
+      m_draft.protectionTarget = std::move(*explicitTarget);
+      m_draft.binding = m_draft.creationBinding();
+    } else if (!value) {
+      m_draft.protectionTarget = std::move(*explicitTarget);
+    }
   }
-  m_draft.protectedVolume = value;
+  m_draft.requestedProtection = requested;
+  if (!m_draft.hasPlannedConfiguration()) m_draft.binding = m_draft.baselineBinding;
   const QPointer self(this);
   emit stateChanged();
   if (!self) return true;
@@ -65,21 +73,19 @@ bool VolumeStatusEditor::editProtection(const bool value, std::optional<std::str
   return true;
 }
 
-void VolumeStatusEditor::setBulkProtection(const std::optional<bool> value, const bool resetOverrides) {
+void VolumeStatusEditor::setBulkProtection(const VolumeBulkProtection& value, const bool resetOverrides) {
   if (m_draft.bulkProtection == value && !resetOverrides) return;
-  const auto previous = m_draft.bulkProtection;
-  const bool preserveBinding = m_draft.pendingBinding().has_value() || (!m_draft.hasConfiguration && previous != true && m_draft.protectedVolume);
+  const auto previous = m_draft.bulkProtection.confirmed();
+  const auto confirmed = value.confirmed();
+  const bool preserveBinding = m_draft.pendingBinding().has_value() || (!m_draft.hasConfiguration && m_draft.requestedProtection == true);
   m_draft.bulkProtection = value;
+  if (resetOverrides && m_draft.bulkReplacesRequestedProtection(value)) m_draft.requestedProtection.reset();
   if (!m_draft.hasConfiguration && !preserveBinding) {
-    if (value == true && previous != true)
+    if (confirmed == true && previous != true)
       m_draft.binding = core::VolumeBinding::VolumeId;
-    else if (value != true && previous == true && m_draft.binding == core::VolumeBinding::VolumeId)
+    else if (confirmed != true && previous == true && m_draft.binding == core::VolumeBinding::VolumeId)
       m_draft.binding = m_draft.creationBinding();
   }
-  if (value)
-    m_draft.protectedVolume = *value;
-  else if (previous == m_draft.protectedVolume)
-    m_draft.protectedVolume = m_draft.baselineProtected;
   const QPointer self(this);
   emit stateChanged();
   if (!self) return;
@@ -89,6 +95,7 @@ void VolumeStatusEditor::setBulkProtection(const std::optional<bool> value, cons
 
 bool VolumeStatusEditor::editBinding(const core::VolumeBinding value) {
   if (!bindingEnabled() || m_draft.binding == value) return false;
+  if (value == core::VolumeBinding::DriveLetter && !driveLetterBindingAllowed()) return false;
   m_draft.binding = value;
   const QPointer self(this);
   emit stateChanged();

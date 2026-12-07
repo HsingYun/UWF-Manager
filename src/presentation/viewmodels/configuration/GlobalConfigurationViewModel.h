@@ -5,6 +5,7 @@
 #include <QObject>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "application/configuration/editing/GlobalConfigurationEditor.h"
 #include "application/overlay/contracts/OverlayUsage.h"
@@ -29,8 +30,6 @@ class GlobalConfigurationViewModel final : public QObject {
     uint32_t criticalMb = 0;
     uint64_t totalMb = 0;
   };
-  explicit GlobalConfigurationViewModel(uint32_t totalRamMb = 0, QObject* parent = nullptr);
-  GlobalConfigurationViewModel(std::shared_ptr<app::GlobalConfigurationState> state, uint32_t totalRamMb, QObject* parent = nullptr);
   explicit GlobalConfigurationViewModel(std::shared_ptr<app::GlobalConfigurationEditor> editor, QObject* parent = nullptr);
   [[nodiscard]] const std::shared_ptr<app::GlobalConfigurationEditor>& editor() const { return m_editor; }
   [[nodiscard]] bool available() const { return m_editor->available(); }
@@ -54,13 +53,9 @@ class GlobalConfigurationViewModel final : public QObject {
   void editMaximumSize(int64_t value) { m_editor->editMaximumSize(value); }
   void editWarningThreshold(int64_t value) { m_editor->editWarningThreshold(value); }
   void editCriticalThreshold(int64_t value) { m_editor->editCriticalThreshold(value); }
-  app::GlobalEditResult importFilterEnabled(bool value) { return m_editor->importFilterEnabled(value); }
-  app::GlobalEditResult importOverlayType(core::OverlayType value) { return m_editor->importOverlayType(value); }
-  app::GlobalEditResult importOverlayMaxMb(uint32_t value) { return m_editor->importOverlayMaxMb(value); }
-  app::GlobalEditResult importOverlayWarnMb(uint32_t value) { return m_editor->importOverlayWarnMb(value); }
-  app::GlobalEditResult importOverlayCritMb(uint32_t value) { return m_editor->importOverlayCritMb(value); }
-  void finishImport() { m_editor->finishImport(); }
-  void setCurrentSession(const core::SessionSnapshot& current, const core::OverlayRuntime& runtime);
+  void setSessionContext(const core::UwfSnapshot& snapshot, bool preservesOverlayData = false);
+  void setCurrentSession(const core::UwfSnapshot& snapshot, bool usageSampled = true, const std::optional<std::string>& usageError = std::nullopt,
+                         bool preservesOverlayData = false);
   // Live monitoring does not replace the full-session configuration or its draft.
   void applyUsageState(const app::OverlayUsageState& state);
   [[nodiscard]] Usage usage() const;
@@ -74,6 +69,7 @@ class GlobalConfigurationViewModel final : public QObject {
  private:
   std::shared_ptr<app::GlobalConfigurationEditor> m_editor;
   bool m_currentFilterEnabled = false;
+  bool m_preservesOverlayData = false;
   app::OverlayUsageState m_usage{app::OverlayUsageUnavailable{}};
 };
 }  // namespace uwf::presentation

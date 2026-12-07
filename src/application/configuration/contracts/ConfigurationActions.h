@@ -2,16 +2,19 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
-#include <algorithm>
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "application/configuration/contracts/ConfigurationPlan.h"
 #include "application/operations/contracts/OperationError.h"
 #include "application/overlay/contracts/MaintenanceValidation.h"
+#include "application/overlay/contracts/OverlayMaintenance.h"
+#include "application/overlay/contracts/OverlayPolicy.h"
 #include "application/staging/contracts/FileStagingTypes.h"
-#include "domain/uwf/model/UwfModel.h"
 
 namespace uwf::app {
 
@@ -29,18 +32,76 @@ struct ConfigurationMaintenanceDetail {
   OverlayMaintenanceSnapshot snapshot;
   std::vector<AllVolumeProtectionItemResult> allVolumeItems;
 };
+struct MaintenanceStepFailure {
+  MaintenanceValidationIssue issue;
+  std::optional<OperationFailure> operation{};
+};
+enum class ConfigurationStepTextKind {
+  None,
+  Staging,
+  Filter,
+  FilterRead,
+  OverlayType,
+  OverlaySize,
+  OverlayConfigRead,
+  WarningThreshold,
+  CriticalThreshold,
+  OverlayStateRead,
+  VolumeProtection,
+  VolumeBinding,
+  AddFileExclusion,
+  RemoveFileExclusion,
+  VolumeConfigRead,
+  AddRegistryExclusion,
+  RemoveRegistryExclusion,
+  DomainPersistence,
+  LicensePersistence,
+  RegistryFilterRead,
+  OverlayOption,
+  ResetPersistentState,
+  Maintenance,
+  UnknownError
+};
+// Language-neutral step metadata populated on worker threads; formatted on the UI thread.
+struct ConfigurationStepMessage {
+  ConfigurationStepTextKind kind = ConfigurationStepTextKind::None;
+  std::string target{};
+  std::string secondary{};
+  std::optional<bool> flagValue{};
+  std::optional<std::uint32_t> numericValue{};
+  std::optional<core::OverlayType> overlayType{};
+  std::optional<core::VolumeBinding> volumeBinding{};
+  std::optional<OverlayOption> overlayOption{};
+  std::optional<PersistentReset> persistentReset{};
+  std::string errorDetail{};
+  bool unknownError = false;
+};
 struct ConfigurationStepResult {
+  using Failure = std::variant<std::monostate, MaintenanceStepFailure, OverlayPolicyFailure, OperationFailure>;
+  using Detail = std::variant<std::monostate, ConfigurationMaintenanceDetail, FileStagingWriteResult>;
+
   std::string description;
   ConfigurationStepOutcome outcome;
   WriteEffect writeEffect = WriteEffect::None;
   std::optional<ConfigurationOperation> operation{};
   // A confirmed no-op may still invalidate the editor's observed baseline.
   bool requiresReconciliation = false;
-  std::optional<MaintenanceValidationIssue> validationIssue{};
-  std::optional<OverlayPolicyFailure> policyFailure{};
-  std::optional<OperationFailure> failure{};
-  std::optional<ConfigurationMaintenanceDetail> maintenance{};
-  std::optional<FileStagingWriteResult> staging{};
+  Failure failure{};
+  Detail detail{};
+  std::optional<ConfigurationStepMessage> message{};
+
+  [[nodiscard]] const MaintenanceValidationIssue* validationIssue() const {
+    const auto* value = std::get_if<MaintenanceStepFailure>(&failure);
+    return value ? &value->issue : nullptr;
+  }
+  [[nodiscard]] const OverlayPolicyFailure* policyFailure() const { return std::get_if<OverlayPolicyFailure>(&failure); }
+  [[nodiscard]] const OperationFailure* operationFailure() const {
+    if (const auto* value = std::get_if<OperationFailure>(&failure)) return value;
+    if (const auto* value = std::get_if<MaintenanceStepFailure>(&failure); value && value->operation) return &*value->operation;
+    return nullptr;
+  }
+  [[nodiscard]] const ConfigurationMaintenanceDetail* maintenanceDetail() const { return std::get_if<ConfigurationMaintenanceDetail>(&detail); }
+  [[nodiscard]] const FileStagingWriteResult* stagingResult() const { return std::get_if<FileStagingWriteResult>(&detail); }
 };
 
 struct ConfigurationApplyResult {
@@ -63,17 +124,17 @@ struct ConfigurationApplyResult {
   }
   [[nodiscard]] bool anyWriteConfirmed() const {
     return std::ranges::any_of(steps, [](const auto& step) {
-      return step.writeEffect == WriteEffect::Confirmed || (step.maintenance && std::ranges::any_of(step.maintenance->allVolumeItems, [](const auto& item) {
-                                                              return item.effect == WriteEffect::Confirmed;
-                                                            }));
+      const auto* maintenance = step.maintenanceDetail();
+      return step.writeEffect == WriteEffect::Confirmed ||
+             (maintenance && std::ranges::any_of(maintenance->allVolumeItems, [](const auto& item) { return item.effect == WriteEffect::Confirmed; }));
     });
   }
   [[nodiscard]] WriteEffect writeEffect() const {
     auto effect = WriteEffect::None;
     for (const auto& step : steps) {
       effect = combineWriteEffects(effect, step.writeEffect);
-      if (step.maintenance)
-        for (const auto& item : step.maintenance->allVolumeItems) effect = combineWriteEffects(effect, item.effect);
+      if (const auto* maintenance = step.maintenanceDetail())
+        for (const auto& item : maintenance->allVolumeItems) effect = combineWriteEffects(effect, item.effect);
     }
     return effect;
   }
@@ -82,7 +143,7 @@ struct ConfigurationApplyResult {
   }
   [[nodiscard]] const FileStagingWriteResult* staging() const {
     for (const auto& step : steps)
-      if (step.staging) return &*step.staging;
+      if (const auto* result = step.stagingResult()) return result;
     return nullptr;
   }
 
@@ -96,11 +157,6 @@ class ConfigurationActions {
  public:
   using ApplyOperation = std::function<ConfigurationApplyResult()>;
   virtual ~ConfigurationActions() = default;
-  [[nodiscard]] ConfigurationApplyResult apply(const core::PendingChanges& changes, const core::UwfSnapshot& snapshot) {
-    const auto result = prepareApply(changes, snapshot)();
-    completeApply(result);
-    return result;
-  }
   [[nodiscard]] ConfigurationApplyResult apply(const ConfigurationPlan& plan) {
     const auto result = prepareApply(plan)();
     completeApply(result);
@@ -108,14 +164,7 @@ class ConfigurationActions {
   }
   // Prepare / publish run on the owner thread. The operation owns all worker
   // dependencies, independently of this facade and its QObject editors.
-  [[nodiscard]] virtual ApplyOperation prepareApply(const core::PendingChanges& changes, const core::UwfSnapshot& snapshot) = 0;
-  [[nodiscard]] virtual ApplyOperation prepareApply(const ConfigurationPlan& plan) {
-    if (!plan.overlayPolicy.empty())
-      throw OperationError(std::make_error_code(std::errc::not_supported), "This configuration executor does not support overlay policies");
-    if (!plan.maintenance.empty())
-      throw OperationError(std::make_error_code(std::errc::not_supported), "This configuration executor does not support maintenance operations");
-    return prepareApply(plan.changes, plan.snapshot);
-  }
+  [[nodiscard]] virtual ApplyOperation prepareApply(const ConfigurationPlan& plan) = 0;
   virtual void completeApply(const ConfigurationApplyResult&) {}
 };
 

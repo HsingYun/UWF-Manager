@@ -8,7 +8,6 @@
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Mode simulasi · Perubahan UWF hanya disimpan di memori</translation></message>
     <message><source>Access denied</source><translation>Akses ditolak</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Teks dan skrip (*.txt *.bat *.ps1 *.cmd);;File teks (*.txt);;Semua file (*)</translation></message>
-    <message><source>Unable to complete the operation</source><translation>Tidak dapat menyelesaikan operasi</translation></message>
     <message><source>Select files</source><translation>Pilih file</translation></message>
     <message><source>Open configuration file</source><translation>Buka file konfigurasi</translation></message>
     <message><source>Committed to disk</source><translation>Disimpan ke disk</translation></message>
@@ -154,9 +153,6 @@
     <message><source>Export finished</source><translation>Ekspor selesai</translation></message>
     <message><source>Could not open file for writing: %1</source><translation>Gagal: Membuka file (%1).</translation></message>
     <message><source>Could not write file: %1</source><translation>Gagal: Menulis file (%1).</translation></message>
-    <message><source>Saved %1 entries to:
-%2</source><translation>%1 entri disimpan ke:
-%2</translation></message>
     <message><source>Cannot add an entire volume (%1) to the exclusion list.</source><translation>Seluruh volume (%1) tidak dapat dikecualikan.</translation></message>
     <message><source>The pagefile, swapfile and hibernation file cannot be added as exclusions.</source><translation>File paging, swap, dan hibernasi tidak dapat ditambahkan sebagai pengecualian.</translation></message>
     <message><source>The entire \Windows directory cannot be excluded.</source><translation>Seluruh direktori tidak dapat dikecualikan: \Windows.</translation></message>
@@ -170,8 +166,6 @@
     <message><source>A registry key component is too long.</source><translation>Salah satu komponen kunci registri terlalu panjang.</translation></message>
     <message><source>The registry path exceeds UWF's nesting limit.</source><translation>Jalur registri melampaui batas kedalaman UWF.</translation></message>
     <message><source>Add a file or folder to the exclusion list.</source><translation>Tambahkan file atau folder ke daftar pengecualian.</translation></message>
-    <message><source>Pick a file to add to the exclusion list.</source><translation>Pilih file untuk ditambahkan · Pengecualian file.</translation></message>
-    <message><source>Pick a folder (and all of its contents) to add to the exclusion list.</source><translation>Pilih folder untuk ditambahkan · Pengecualian file. Termasuk semua subfolder.</translation></message>
     <message><source>Enter a registry key path to add to the exclusion list.</source><translation>Masukkan jalur kunci registri untuk dikecualikan.</translation></message>
     <message><source>Add a registry key to the exclusion list, or enable a persistence switch.</source><translation>Masukkan jalur kunci registri untuk dikecualikan. / Persistensi.</translation></message>
     <message><source>Registry key…</source><translation>Registri · Kunci…</translation></message>
@@ -188,8 +182,6 @@
     <message><source>Commit folder changes to disk…</source><translation>Simpan perubahan overlay folder ini secara permanen ke disk…</translation></message>
     <message><source>Commit file changes to disk…</source><translation>Simpan perubahan overlay file ini secara permanen ke disk…</translation></message>
     <message><source>Copied to clipboard</source><translation>Disalin ke papan klip</translation></message>
-    <message><source>Select files to add to the exclusion list (multiple selection allowed)</source><translation>Pilih file untuk ditambahkan · Pengecualian file. Beberapa file dapat dipilih.</translation></message>
-    <message><source>Select a folder to add to the exclusion list</source><translation>Pilih folder untuk ditambahkan · Pengecualian file</translation></message>
     <message><source>Add registry exclusion</source><translation>Menambah pengecualian registri</translation></message>
     <message><source>The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.</source><translation>Jalur %1 bukan di volume %2 dan tidak dapat ditambahkan ke pengecualiannya.</translation></message>
     <message><source>Path is not on this volume</source><translation>Jalur bukan pada volume ini</translation></message>
@@ -257,7 +249,6 @@ Sesi berikutnya: %2</translation></message>
     <message><source>✓ Filter: %1</source><translation>✓ Filter: %1</translation></message>
     <message><source>✓ Overlay warning threshold set to %1 MB</source><translation>✓ Mengatur ambang peringatan: %1 MB</translation></message>
     <message><source>✓ Overlay critical threshold set to %1 MB</source><translation>✓ Mengatur ambang kritis: %1 MB</translation></message>
-    <message><source>✘ Type / maximum capacity not applied: UWF is enabled. Disable UWF and restart first.</source><translation>✘ Jenis / kapasitas maksimum tidak diterapkan: UWF aktif. Nonaktifkan UWF dan mulai ulang terlebih dahulu.</translation></message>
     <message><source>✓ Overlay type set to %1</source><translation>✓ Mengatur jenis overlay: %1</translation></message>
     <message><source>✓ Maximum overlay capacity set to %1 MB</source><translation>✓ Kapasitas maksimum overlay diatur ke %1 MB</translation></message>
     <message><source>✓ Volume %1 protection: %2</source><translation>✓ Volume %1 · Perlindungan UWF: %2</translation></message>
@@ -320,9 +311,14 @@ Pengecualian: %1</translation></message>
     <message><source>No current-session registry filter record found.</source><translation>Tidak ada catatan filter registri untuk sesi saat ini.</translation></message>
 
     <message><source>Export commands to file</source><translation>Ekspor perintah ke file</translation></message>
-    <message><source>Exported %1 commands to:
-%2</source><translation>Ekspor ke file… · Perintah: %1
-%2</translation></message>
+    <message numerus="yes">
+        <source>Exported %n command(s) to:
+%1</source>
+        <translation>
+            <numerusform>Mengekspor %n perintah ke:
+%1</numerusform>
+        </translation>
+    </message>
     <message><source>Import</source><translation>Impor</translation></message>
     <message><source>Import uwfmgr commands into the draft. Changes are written only after confirmation in Review and apply.</source><translation>Impor perintah uwfmgr ke draf. Perubahan hanya ditulis setelah dikonfirmasi di Tinjau dan terapkan.</translation></message>
     <message><source>Load from file…</source><translation>Muat dari file…</translation></message>
@@ -375,6 +371,7 @@ Pengecualian: %1</translation></message>
     <message><source>Text files (*.txt *.cmd);;All files (*)</source><translation>File teks (*.txt *.cmd);;Semua file (*)</translation></message>
     <message><source>Status</source><translation>Status</translation></message>
     <message><source>Import failed</source><translation>Impor gagal</translation></message>
+    <message><source>The configuration changed. Review the latest values and try again.</source><translation>Konfigurasi telah berubah. Periksa nilai terbaru dan coba lagi.</translation></message>
     <message><source>Command import is not ready.</source><translation>Impor perintah belum siap.</translation></message>
     <message><source>Nothing to import</source><translation>Tidak ada perintah untuk diimpor</translation></message>
     <message><source>No uwfmgr commands found in the input.</source><translation>Tidak ada perintah uwfmgr dalam masukan.</translation></message>
@@ -387,19 +384,20 @@ Pengecualian: %1</translation></message>
     <message><source>File %1 is larger than 5 MB and was not parsed. Please filter it manually first.</source><translation>File %1 lebih besar dari 5 MB dan tidak diurai. Saring secara manual terlebih dahulu.</translation></message>
     <message><source>Cannot read file</source><translation>File tidak dapat dibaca</translation></message>
     <message><source>Could not open file %1: %2</source><translation>Gagal: Membuka file (%1): %2</translation></message>
+    <message><source>File %1 is not valid UTF-8 text and could not be imported.</source><translation>File %1 bukan teks UTF-8 yang valid dan tidak dapat diimpor.</translation></message>
     <message><source>Discard pending changes?</source><translation>Buang perubahan tertunda?</translation></message>
-    <message><source>%1 change(s) have not been applied.
+    <message numerus="yes"><source>%n change(s) have not been applied.
 
-Discard them and continue?</source><translation>%1 perubahan belum diterapkan.
+Discard them and continue?</source><translation><numerusform>%n perubahan belum diterapkan.
 
-Buang perubahan tersebut dan lanjutkan?</translation></message>
+Buang perubahan tersebut dan lanjutkan?</numerusform></translation></message>
     <message><source>Incomplete uwfmgr command</source><translation>Perintah uwfmgr tidak lengkap</translation></message>
     <message><source>Missing size argument (MB)</source><translation>Argumen tidak ada: Ukuran (MB)</translation></message>
-    <message><source>Size must be a non-negative integer (MB)</source><translation>Ukuran harus berupa bilangan bulat nonnegatif (MB)</translation></message>
+    <message><source>Enter a whole number from 0 to %1 MB. Maximum overlay size must be at least 1 MB.</source><translation>Masukkan bilangan bulat dari 0 hingga %1 MB. Ukuran maksimum overlay harus minimal 1 MB.</translation></message>
     <message><source>Missing overlay type argument (RAM or Disk)</source><translation>Argumen tidak ada: Overlay · Jenis (RAM / Disk)</translation></message>
     <message><source>Unknown overlay type %1 (expected RAM or Disk)</source><translation>Nilai tidak valid: Overlay · Jenis: %1 (RAM / Disk)</translation></message>
     <message><source>Missing volume argument (e.g. C:)</source><translation>Argumen tidak ada: Volume (C:)</translation></message>
-    <message><source>Volume must be a drive letter such as C:</source><translation>Volume harus berupa huruf drive, misalnya C:</translation></message>
+    <message><source>Use a drive letter (%1), a volume GUID path (%2), or a device path (%3).</source><translation>Gunakan huruf drive (%1), jalur GUID volume (%2), atau jalur perangkat (%3).</translation></message>
     <message><source>Missing path argument</source><translation>Argumen tidak ada: Jalur</translation></message>
     <message><source>Missing registry key argument</source><translation>Argumen tidak ada: Registri · Kunci</translation></message>
     <message><source>Unclosed double quote in command</source><translation>Tanda kutip ganda belum ditutup dalam perintah</translation></message>
@@ -419,7 +417,6 @@ Buang perubahan tersebut dan lanjutkan?</translation></message>
     <message><source>No UWF-eligible disk for drive letter %1</source><translation>Volume %1: UWF Tidak didukung</translation></message>
     <message><source>file exclusion</source><translation>Pengecualian file</translation></message>
     <message><source>registry exclusion</source><translation>Pengecualian registri</translation></message>
-    <message><source>Registry exclusions are only available on the registry tab, which is not present</source><translation>Tab registri tidak ada; pengecualian registri tidak tersedia</translation></message>
     <message><source>Unsupported command</source><translation>Perintah: Tidak didukung</translation></message>
     <message><source>Show or hide the overlay widget.</source><translation>Tampilkan atau sembunyikan widget overlay.</translation></message>
     <message><source>UWF: Enabled</source><translation>UWF: Aktif</translation></message>
@@ -517,17 +514,22 @@ Buang perubahan tersebut dan lanjutkan?</translation></message>
     <message><source>Clear…</source><translation>Bersihkan…</translation></message>
     <message><source>Committing</source><translation>Menyimpan permanen</translation></message>
     <message><source> · %1 selected</source><translation> · %1 dipilih</translation></message>
-    <message><source>%1 changes</source><translation>%1 perubahan</translation></message>
+    <message numerus="yes"><source>%n change(s)</source><translation><numerusform>%n perubahan</numerusform></translation></message>
     <message><source>%1 commands</source><translation>%1 perintah</translation></message>
-    <message><source>%1 items</source><translation>%1 item</translation></message>
-    <message><source>%1 items · %2</source><translation>%1 item · %2</translation></message>
-    <message><source>%1 pending change(s)</source><translation>%1 perubahan tertunda</translation></message>
-    <message><source>%1 records</source><translation>%1 catatan</translation></message>
-    <message><source>%1 records · %2 total</source><translation>%1 catatan · total %2</translation></message>
+    <message numerus="yes"><source>%n item(s)</source><translation><numerusform>%n item</numerusform></translation></message>
+    <message numerus="yes"><source>%n item(s) · %1</source><translation><numerusform>%n item · %1</numerusform></translation></message>
+    <message numerus="yes"><source>%n pending change(s)</source><translation><numerusform>%n perubahan tertunda</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s)</source><translation><numerusform>%n catatan</numerusform></translation></message>
+    <message numerus="yes"><source>%n record(s) · %1 total</source><translation><numerusform>%n catatan · total %1</numerusform></translation></message>
 
 
     <message><source>%1 selected</source><translation>%1 dipilih</translation></message>
-    <message><source>/ %1 files</source><translation>/ %1 file</translation></message>
+    <message numerus="yes">
+        <source>/ %Ln file(s)</source>
+        <translation>
+            <numerusform>/ %Ln file</numerusform>
+        </translation>
+    </message>
     <message><source>32-bit</source><translation>32 bit</translation></message>
     <message><source>64-bit</source><translation>64 bit</translation></message>
     <message><source>&lt;p&gt;Released under the &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Full terms are in the LICENSE file included with the application.&lt;/p&gt;&lt;p&gt;You may redistribute or modify it under GPL v3. The software is provided as is, without any warranty.&lt;/p&gt;</source><translation>&lt;p&gt;Dirilis berdasarkan &lt;a href="https://www.gnu.org/licenses/gpl-3.0.html"&gt;GNU General Public License v3.0&lt;/a&gt;. Ketentuan lengkap ada dalam file LICENSE yang disertakan bersama aplikasi.&lt;/p&gt;&lt;p&gt;Anda boleh mendistribusikan ulang atau mengubah perangkat lunak berdasarkan GPL v3. Perangkat lunak disediakan apa adanya, tanpa jaminan apa pun.&lt;/p&gt;</translation></message>
@@ -672,7 +674,7 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
     <message><source>Line</source><translation>Baris</translation></message>
     <message><source>Local disk (%1)</source><translation>Disk lokal (%1)</translation></message>
     <message><source>Log level</source><translation>Tingkat log</translation></message>
-    <message><source>Log reading failed. Retry or check access to the log file.</source><translation>Gagal membaca log. Coba lagi atau periksa akses ke file log.</translation></message>
+    <message><source>Log reading failed. Try reading again or check the error details below.</source><translation>Gagal membaca log. Coba baca lagi atau periksa detail kesalahan di bawah ini.</translation></message>
     <message><source>Maximize</source><translation>Maksimalkan</translation></message>
     <message><source>Message details</source><translation>Detail pesan</translation></message>
     <message><source>Minimize</source><translation>Minimalkan</translation></message>
@@ -841,7 +843,7 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
     <message><source>Try another search term.</source><translation>Coba istilah pencarian lain.</translation></message>
     <message><source>Disable UWF and restart before changing the overlay type or maximum capacity.</source><translation>Nonaktifkan UWF dan mulai ulang sebelum mengubah jenis atau kapasitas maksimum overlay.</translation></message>
     <message><source>UI agent</source><translation>Agen antarmuka</translation></message>
-    <message><source>UTF-8 · %1 lines</source><translation>UTF-8 · %1 baris</translation></message>
+    <message numerus="yes"><source>UTF-8 · %n line(s)</source><translation><numerusform>UTF-8 · %n baris</numerusform></translation></message>
     <message><source>UWF configuration could not be read. Confirm that Unified Write Filter is installed in Windows, then read again.</source><translation>Konfigurasi UWF tidak dapat dibaca. Pastikan Unified Write Filter terpasang di Windows, lalu baca lagi.</translation></message>
     <message><source>UWF feature</source><translation>Fitur UWF</translation></message>
     <message><source>UWF filter</source><translation>Filter UWF</translation></message>
@@ -897,10 +899,7 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
 
     <message><source>Command processing result</source><translation>Hasil pemrosesan perintah</translation></message>
     <message><source>Copy command</source><translation>Salin perintah</translation></message>
-    <message><source> · %1 branches could not be read</source><translation> · %1 cabang tidak dapat dibaca</translation></message>
-    <message><source>%1 branches could not be read. Continue with discovered content, or retry only the failed items.</source><translation>%1 cabang tidak dapat dibaca. Lanjutkan dengan konten yang ditemukan atau coba lagi hanya item yang gagal.</translation></message>
-    <message><source>%1 files · %2 folders</source><translation>%1 berkas · %2 folder</translation></message>
-    <message><source>%1 values · %2 keys</source><translation>%1 nilai · %2 kunci</translation></message>
+    <message numerus="yes"><source> · %n branch(es) could not be read</source><translation><numerusform> · %n cabang tidak dapat dibaca</numerusform></translation></message>
     <message><source>Attempts</source><translation>Percobaan</translation></message>
     <message><source>Cancel remaining tasks</source><translation>Batalkan tugas tersisa</translation></message>
     <message><source>Commit only successfully traversed content. Unread branches remain unchanged.</source><translation>Simpan permanen hanya konten yang berhasil ditelusuri. Cabang yang tidak terbaca tetap tidak berubah.</translation></message>
@@ -949,8 +948,7 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
     <message><source>No operations succeeded</source><translation>Tidak ada operasi yang berhasil</translation></message>
     <message><source>No targets to process</source><translation>Tidak ada target untuk diproses</translation></message>
     <message><source>Commit interrupted</source><translation>Penyimpanan permanen terhenti</translation></message>
-    <message><source>%1 items were not processed.</source><translation>%1 item belum diproses.</translation></message>
-    <message><source>%1 registry operation(s) failed.</source><translation>%1 operasi registri gagal.</translation></message>
+    <message numerus="yes"><source>%n item(s) were not processed.</source><translation><numerusform>%n item belum diproses.</numerusform></translation></message>
     <message><source>The folder does not exist.</source><translation>Folder tidak ada.</translation></message>
     <message><source>Access denied.</source><translation>Akses ditolak.</translation></message>
     <message><source>An item with this name already exists.</source><translation>Item dengan nama ini sudah ada.</translation></message>
@@ -1105,6 +1103,10 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
     <message>
         <source>Will take effect at the next startup after applying.</source>
         <translation>Akan berlaku pada penyalaan berikutnya setelah diterapkan.</translation>
+    </message>
+    <message>
+        <source>Use saved mode</source>
+        <translation>Gunakan mode tersimpan</translation>
     </message>
     <message>
         <source>Scheduled to clear</source>
@@ -1328,8 +1330,6 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
     <message><source>The exclusion path contains characters that UWF does not support.</source><translation>Jalur pengecualian berisi karakter yang tidak didukung UWF.</translation></message>
     <message><source>The exclusion path exceeds UWF's length limit.</source><translation>Jalur pengecualian melampaui batas panjang UWF.</translation></message>
     <message><source>File and registry commits are unavailable while HORM is active.</source><translation>Perubahan file dan registri tidak dapat diterapkan secara permanen saat HORM aktif.</translation></message>
-    <message><source>Registry writes are unavailable while HORM is active.</source><translation>Penulisan ke registri tidak tersedia saat HORM aktif.</translation></message>
-    <message><source>Registry writes cannot be persisted while Read-Only Media mode is active.</source><translation>Penulisan ke registri tidak dapat disimpan secara permanen saat mode media hanya baca aktif.</translation></message>
     <message><source>File and registry commits are unavailable while Read-Only Media mode is active.</source><translation>Perubahan file dan registri tidak dapat diterapkan secara permanen saat mode media hanya baca aktif.</translation></message>
     <message><source>Intercepts physical media writes, including metadata. Exclusions do not bypass protection. Individual file and registry commits are unavailable; Full Commit is a separate global operation.</source><translation>Mencegat penulisan ke media fisik, termasuk metadata. Pengecualian tidak melewati perlindungan. Perubahan file dan registri tidak dapat diterapkan secara permanen satu per satu; Full Commit adalah operasi global yang terpisah.</translation></message>
     <message><source>UWF settings cannot be changed while HORM is active.</source><translation>Pengaturan UWF tidak dapat diubah saat HORM aktif.</translation></message>
@@ -1424,7 +1424,6 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
 
     <message><source>Successfully saved changes can no longer be undone by restarting.</source><translation>Perubahan yang berhasil disimpan tidak dapat dibatalkan lagi dengan memulai ulang.</translation></message>
     <message><source>Successfully saved changes will remain</source><translation>Perubahan yang berhasil disimpan akan dipertahankan</translation></message>
-    <message><source>The HORM state is unknown. Read the state again before continuing.</source><translation>Keadaan HORM tidak diketahui. Baca ulang keadaan sebelum melanjutkan.</translation></message>
     <message><source>The HORM state is unknown. Refresh before continuing.</source><translation>Keadaan HORM tidak diketahui. Segarkan sebelum melanjutkan.</translation></message>
     <message><source>The commit or HORM state is unknown. Refresh before continuing.</source><translation>Keadaan penyimpanan permanen atau HORM tidak diketahui. Segarkan sebelum melanjutkan.</translation></message>
     <message><source>The current UWF state could not be read. Refresh before continuing.</source><translation>Keadaan UWF saat ini tidak dapat dibaca. Segarkan sebelum melanjutkan.</translation></message>
@@ -1535,7 +1534,6 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
     <message><source>Configuring the storage location and full volume commit require different current UWF modes.</source><translation>Konfigurasi lokasi penyimpanan dan penyimpanan permanen seluruh volume memerlukan mode UWF saat ini yang berbeda.</translation></message>
     <message><source>Choose a storage volume before applying.</source><translation>Pilih volume penyimpanan sebelum menerapkan perubahan.</translation></message>
     <message><source>Configuring a disk storage location conflicts with a requested RAM overlay.</source><translation>Konfigurasi lokasi penyimpanan pada disk bertentangan dengan overlay RAM yang diminta.</translation></message>
-    <message><source>Apply the filter change and restart before requesting full volume commit.</source><translation>Terapkan perubahan filter dan mulai ulang sebelum meminta penyimpanan permanen seluruh volume.</translation></message>
     <message><source>Canceled</source><translation>Dibatalkan</translation></message>
     <message><source>The reviewed storage volume is no longer available. Return to editing and choose another volume.</source><translation>Volume penyimpanan yang ditinjau tidak lagi tersedia. Kembali ke penyuntingan dan pilih volume lain.</translation></message>
     <message><source>This volume cannot be registered with UWF because its storage bus is not supported.</source><translation>Volume ini tidak dapat didaftarkan ke UWF karena bus penyimpanannya tidak didukung.</translation></message>
@@ -1546,7 +1544,9 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
 
     <message><source>Paused entries: %1 · Paused files: %2</source><translation>Entri dijeda: %1 · File dijeda: %2</translation></message>
     <message><source>Read-only ROM</source><translation>ROM hanya baca</translation></message>
-    <message><source>%1 changes · %2 commands</source><translation>%1 perubahan · %2 perintah</translation></message>
+    <message numerus="yes"><source>%n command(s)</source><translation><numerusform>%n perintah</numerusform></translation></message>
+    <message><source>The file system could not be identified. File exclusions and per-file commits are temporarily unavailable.</source><translation>Sistem file tidak dapat diidentifikasi. Pengecualian file dan komit per file untuk sementara tidak tersedia.</translation></message>
+    <message><source>You can still commit registry changes. Per-file commits are unavailable because the file system could not be identified.</source><translation>Anda masih dapat menyimpan perubahan registri secara permanen. Penyimpanan permanen per file tidak tersedia karena sistem file tidak dapat diidentifikasi.</translation></message>
     <message><source>%1 file system: file exclusions and per-file commit are not supported.</source><translation>Sistem file %1: pengecualian file dan komit per file tidak didukung.</translation></message>
     <message><source>Applying changes</source><translation>Menerapkan perubahan</translation></message>
     <message><source>Automatic commits paused</source><translation>Komit otomatis dijeda</translation></message>
@@ -1564,8 +1564,208 @@ Kelola perlindungan volume, overlay, pengecualian, dan file dalam daftar penyimp
     <message><source>Threshold changes require a registry commit, which is unavailable in read-only ROM.</source><translation>Perubahan ambang batas memerlukan komit registri, yang tidak tersedia dalam ROM hanya baca.</translation></message>
     <message><source>Waiting for Windows to finish. This may take a while.</source><translation>Menunggu Windows selesai. Proses ini mungkin memerlukan waktu.</translation></message>
     <message><source>HORM is disabled. Automatic staged-file commits are paused until restart. Manual operations follow the current UWF capabilities.</source><translation>HORM dinonaktifkan. Komit otomatis file yang disiapkan dijeda hingga mulai ulang. Operasi manual mengikuti kemampuan UWF saat ini.</translation></message>
-    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it.</source><translation>Snapshot konfigurasi ini berisi pengaturan yang mengharuskan UWF dinonaktifkan pada sesi saat ini. Nonaktifkan UWF dan mulai ulang sebelum menjalankannya.</translation></message>
     <message><source>Current-session actions (HORM, FullCommit, and persistent overlay reset; export them from Pending changes)</source><translation>Tindakan sesi saat ini (HORM, FullCommit, dan reset overlay persisten; ekspor dari Perubahan tertunda)</translation></message>
     <message><source>Bulk unprotection requires a confirmed complete next-session volume scope.</source><translation>Penghapusan perlindungan massal memerlukan konfirmasi cakupan volume lengkap untuk sesi berikutnya.</translation></message>
+    <message><source>Read-Only Media mode cannot be verified on this host, so ordinary UWF settings may not persist on the protected system volume. Disable UWF and restart before changing them.</source><translation>Mode Media Hanya Baca tidak dapat diverifikasi di host ini, sehingga pengaturan UWF biasa mungkin tidak tersimpan secara persisten pada volume sistem yang dilindungi. Nonaktifkan UWF dan mulai ulang sebelum mengubahnya.</translation></message>
+    <message><source>The next-session volume inventory is incomplete; offline or unenumerated volumes may be missing.</source><translation>Inventaris volume sesi berikutnya tidak lengkap; volume offline atau yang tidak terdaftar mungkin tidak disertakan.</translation></message>
+    <message><source>The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.</source><translation>Konfigurasi sesi berikutnya untuk volume ini tidak dapat dipastikan. Segarkan sebelum menghapus pengecualian.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before inspecting its overlay.</source><translation>Status perlindungan saat ini untuk volume ini tidak dapat dipastikan. Segarkan sebelum memeriksa overlay-nya.</translation></message>
+    <message><source>The volume's current protection state could not be confirmed. Refresh before committing changes.</source><translation>Status perlindungan saat ini untuk volume ini tidak dapat dipastikan. Segarkan sebelum menyimpan perubahan secara permanen.</translation></message>
+    <message><source>Exclusions cannot be confirmed to persist writes while Current overlay flags are unsupported.</source><translation>Pengecualian tidak dapat dipastikan menyimpan penulisan secara persisten saat bendera overlay saat ini tidak didukung.</translation></message>
+    <message>
+        <source>The system accepted the deletion request, but the target state could not be verified: %1</source>
+        <translation>Sistem menerima permintaan penghapusan, tetapi status target tidak dapat diverifikasi: %1</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but the final service state could not be verified.</source>
+        <translation>Penghapusan layanan mode lanjutan telah diminta, tetapi status layanan akhir tidak dapat diverifikasi.</translation>
+    </message>
+    <message>
+        <source>The enhanced mode service deletion was requested, but service or configuration remnants are still present.</source>
+        <translation>Penghapusan layanan mode lanjutan telah diminta, tetapi sisa layanan atau konfigurasi masih ada.</translation>
+    </message>
+    <message>
+        <source>Last observed usage</source>
+        <translation>Penggunaan terakhir yang diamati</translation>
+    </message>
+    <message>
+        <source>Usage refresh error</source>
+        <translation>Kesalahan pembaruan penggunaan</translation>
+    </message>
+    <message>
+        <source>Could not confirm with the enhanced mode service that automatic file commits will be skipped. The direct power action was canceled.</source>
+        <translation>Tidak dapat memastikan dengan layanan mode lanjutan bahwa commit file otomatis akan dilewati. Tindakan daya langsung dibatalkan.</translation>
+    </message>
+    <message>
+        <source>Multiple entries in this directory differ only in letter case (%1 and %2) and cannot be committed unambiguously by UWF.</source>
+        <translation>Beberapa entri di direktori ini hanya berbeda pada huruf besar/kecil (%1 dan %2) dan tidak dapat di-commit secara tidak ambigu oleh UWF.</translation>
+    </message>
+    <message numerus="yes">
+        <source> · %n parent folder(s) or key(s) retained</source>
+        <translation>
+            <numerusform> · %n folder induk atau kunci dipertahankan</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n branch(es) could not be read. Continue with discovered content, or retry only the failed items.</source>
+        <translation>
+            <numerusform>%n cabang tidak dapat dibaca. Lanjutkan dengan konten yang ditemukan atau coba lagi hanya item yang gagal.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n file(s)</source>
+        <translation>
+            <numerusform>%n berkas</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n folder(s)</source>
+        <translation>
+            <numerusform>%n folder</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n item(s) are already in the exclusion list.</source>
+        <translation>
+            <numerusform>%n item sudah ada dalam daftar pengecualian.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n key(s)</source>
+        <translation>
+            <numerusform>%n kunci</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n registry operation(s) failed.</source>
+        <translation>
+            <numerusform>%n operasi registri gagal.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>%n value(s)</source>
+        <translation>
+            <numerusform>%n nilai</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Saved %n entry(s) to:
+%1</source>
+        <translation>
+            <numerusform>%n entri disimpan ke:
+%1</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>A volume root cannot be deleted.</source>
+        <translation>Root volume tidak dapat dihapus.</translation>
+    </message>
+    <message>
+        <source>Already in the exclusion list: %1</source>
+        <translation>Sudah ada dalam daftar pengecualian: %1</translation>
+    </message>
+    <message>
+        <source>Delete and commit only actionable targets. Skipped items and their parent folders or keys will be retained.</source>
+        <translation>Hapus dan simpan permanen hanya target yang dapat diproses. Item yang dilewati serta folder atau kunci induknya akan dipertahankan.</translation>
+    </message>
+    <message>
+        <source>Delete and commit registry changes from the active hive. This cannot be undone.</source>
+        <translation>Hapus dan simpan permanen perubahan registri dari hive aktif. Tindakan ini tidak dapat dibatalkan.</translation>
+    </message>
+    <message>
+        <source>Disk overlay storage location</source>
+        <translation>Lokasi penyimpanan overlay Disk</translation>
+    </message>
+    <message>
+        <source>Overlay critical threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Ambang kritis overlay tercapai. Memulai ulang tetap mempertahankan data overlay persisten; bersihkan overlay persisten atau sesuaikan pengaturan overlay.</translation>
+    </message>
+    <message>
+        <source>Overlay warning threshold reached. Restarting preserves persistent overlay data; clear the persistent overlay or adjust overlay settings.</source>
+        <translation>Ambang peringatan overlay tercapai. Memulai ulang tetap mempertahankan data overlay persisten; bersihkan overlay persisten atau sesuaikan pengaturan overlay.</translation>
+    </message>
+    <message>
+        <source>Registry key not found: %1</source>
+        <translation>Kunci registri tidak ditemukan: %1</translation>
+    </message>
+    <message>
+        <source>Select a subfolder instead of the volume root.</source>
+        <translation>Pilih subfolder, bukan root volume.</translation>
+    </message>
+    <message>
+        <source>Some changes may already have been written. The system state refreshes automatically; reopen Review and apply to retry remaining changes.</source>
+        <translation>Sebagian perubahan mungkin sudah ditulis. Status sistem disegarkan secara otomatis; buka kembali Tinjau dan terapkan untuk mencoba lagi perubahan yang tersisa.</translation>
+    </message>
+    <message>
+        <source>Some parent folders or keys will be retained</source>
+        <translation>Sebagian folder atau kunci induk akan dipertahankan</translation>
+    </message>
+    <message>
+        <source>The previously selected registry key is no longer available.</source>
+        <translation>Kunci registri yang dipilih sebelumnya tidak lagi tersedia.</translation>
+    </message>
+    <message>
+        <source>The previously selected registry value is no longer available.</source>
+        <translation>Nilai registri yang dipilih sebelumnya tidak lagi tersedia.</translation>
+    </message>
+    <message>
+        <source>This registry key cannot be selected in this mode: %1</source>
+        <translation>Kunci registri ini tidak dapat dipilih dalam mode ini: %1</translation>
+    </message>
+    <message><source>%1 (already configured)</source><translation>%1 (sudah dikonfigurasi)</translation></message>
+    <message><source>A configured warning or critical threshold is at or above the maximum overlay capacity and may never trigger before the overlay fills.</source><translation>Ambang peringatan atau kritis yang dikonfigurasi sama dengan atau melebihi kapasitas maksimum overlay sehingga mungkin tidak pernah terpicu sebelum overlay penuh.</translation></message>
+    <message><source>A volume root is shown for diagnosis only and cannot be committed.</source><translation>Akar volume hanya ditampilkan untuk diagnosis dan tidak dapat disimpan secara permanen.</translation></message>
+    <message><source>Cancel clearing persistent data on next startup</source><translation>Batalkan penghapusan data persisten pada startup berikutnya</translation></message>
+    <message><source>Cancels the scheduled clear request. Because UWF is disabled for the next startup, the persistent overlay will not be loaded.</source><translation>Membatalkan permintaan penghapusan yang dijadwalkan. Karena UWF dinonaktifkan untuk startup berikutnya, overlay persisten tidak akan dimuat.</translation></message>
+    <message><source>Critical Off</source><translation>Kritis Nonaktif</translation></message>
+    <message><source>Disables UWF at next startup and immediately lifts current Read-Only Media restrictions.</source><translation>Menonaktifkan UWF pada startup berikutnya dan langsung mencabut pembatasan mode Media Baca-Saja saat ini.</translation></message>
+    <message><source>Disabling UWF immediately lifts Read-Only Media commit restrictions for the rest of this startup and blocks Full Volume Commit and HORM until restart.</source><translation>Menonaktifkan UWF langsung mencabut pembatasan penyimpanan permanen Media Baca-Saja selama sisa sesi startup ini serta memblokir Simpan Seluruh Volume Secara Permanen dan HORM hingga dimulai ulang.</translation></message>
+    <message><source>Enabling HORM and changing UWF protection cannot be applied together.</source><translation>Mengaktifkan HORM dan mengubah perlindungan UWF tidak dapat diterapkan bersamaan.</translation></message>
+    <message><source>Full volume commit and changing UWF protection cannot be applied together. Apply full volume commit first, then change UWF protection.</source><translation>Menyimpan seluruh volume secara permanen dan mengubah perlindungan UWF tidak dapat diterapkan bersamaan. Terapkan penyimpanan permanen seluruh volume terlebih dahulu, lalu ubah perlindungan UWF.</translation></message>
+    <message><source>Full volume commit is pending in the draft and has not started. Confirming removes it from the draft.</source><translation>Penyimpanan permanen seluruh volume masih tertunda di draf dan belum dimulai. Konfirmasi akan menghapusnya dari draf.</translation></message>
+    <message><source>Full volume commit mode is active; individual file and registry commits are unavailable.</source><translation>Mode penyimpanan permanen seluruh volume sedang aktif; penyimpanan permanen file dan registri individual tidak tersedia.</translation></message>
+    <message><source>Full volume commit mode is active; new changes are saved directly. Only registry deletion remains available.</source><translation>Mode penyimpanan permanen seluruh volume sedang aktif; perubahan baru disimpan langsung. Hanya penghapusan registri yang tetap tersedia.</translation></message>
+    <message><source>HORM is not enabled yet. Confirming removes the pending enable change from the draft without changing the system.</source><translation>HORM belum diaktifkan. Konfirmasi akan menghapus perubahan pengaktifan yang tertunda dari draf tanpa mengubah sistem.</translation></message>
+    <message><source>HORM is still active in the current session. Confirming removes the pending disable change from the draft without changing the system.</source><translation>HORM masih aktif pada sesi saat ini. Konfirmasi akan menghapus perubahan penonaktifan yang tertunda dari draf tanpa mengubah sistem.</translation></message>
+    <message><source>Last refresh error</source><translation>Kesalahan penyegaran terakhir</translation></message>
+    <message><source>Next session: Still covered by %1</source><translation>Sesi berikutnya: Masih tercakup oleh %1</translation></message>
+    <message><source>Not processed</source><translation>Tidak diproses</translation></message>
+    <message><source>Not processed because the operation was canceled.</source><translation>Tidak diproses karena operasi dibatalkan.</translation></message>
+    <message><source>Not processed because the operation was interrupted.</source><translation>Tidak diproses karena operasi terganggu.</translation></message>
+    <message><source>Read-Only Media mode requires RAM. Disable it in Overlay advanced settings before applying.</source><translation>Mode Media Baca-Saja memerlukan RAM. Nonaktifkan di pengaturan lanjutan overlay sebelum menerapkan.</translation></message>
+    <message><source>Remove from draft</source><translation>Hapus dari draf</translation></message>
+    <message><source>Remove pending HORM disable from draft?</source><translation>Hapus penonaktifan HORM yang tertunda dari draf?</translation></message>
+    <message><source>Remove pending HORM enable from draft?</source><translation>Hapus pengaktifan HORM yang tertunda dari draf?</translation></message>
+    <message><source>Remove pending full volume commit from draft?</source><translation>Hapus penyimpanan permanen seluruh volume yang tertunda dari draf?</translation></message>
+    <message><source>Restore for next session</source><translation>Pulihkan untuk sesi berikutnya</translation></message>
+    <message><source>Retained explicitly (overrides Disk overlay default). Takes effect at the next startup after applying.</source><translation>Dipertahankan secara eksplisit (menggantikan bawaan overlay Disk). Berlaku pada startup berikutnya setelah diterapkan.</translation></message>
+    <message><source>Running in compatibility mode. Unified Write Filter may not be supported on this Windows edition; verify availability or read again.</source><translation>Berjalan dalam mode kompatibilitas. Edisi Windows ini mungkin tidak mendukung Unified Write Filter; periksa ketersediaan atau baca ulang.</translation></message>
+    <message><source>Suppressed until restart</source><translation>Ditekan hingga mulai ulang</translation></message>
+    <message><source>The UWF filter state already changed during this startup. Restart before using full volume commit.</source><translation>Status filter UWF sudah berubah selama startup ini. Mulai ulang sebelum menggunakan penyimpanan permanen seluruh volume.</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. File and registry exclusions in this script are additive and do not remove existing exclusions.</source><translation>Snapshot konfigurasi ini berisi pengaturan yang mengharuskan UWF dinonaktifkan pada sesi saat ini. Nonaktifkan UWF dan mulai ulang sebelum menjalankannya. Pengecualian file dan registri dalam skrip ini bersifat menambahkan dan tidak menghapus pengecualian yang ada.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay. Commit UWF.ini to disk to keep it after restarting (adding a file exclusion only takes effect after restarting).</source><translation>Folder ini berada pada volume yang dilindungi UWF, sehingga UWF.ini ditulis ke overlay. Simpan UWF.ini secara permanen ke disk untuk menyimpannya setelah mulai ulang (menambahkan pengecualian file baru berlaku setelah mulai ulang).</translation></message>
+    <message><source>This path is covered by a current-session file exclusion and cannot be committed.
+Exclusion: %1</source><translation>Jalur ini tercakup oleh pengecualian file sesi saat ini dan tidak dapat disimpan secara permanen.
+Pengecualian: %1</translation></message>
+    <message><source>Warning Off</source><translation>Peringatan Nonaktif</translation></message>
+    <message><source>This configuration snapshot includes settings that require UWF disabled in the current session. Disable UWF and restart before running it. This script includes explicit exclusion removals from pending changes; other existing file and registry exclusions are kept.</source><translation>Snapshot konfigurasi ini berisi pengaturan yang mengharuskan UWF dinonaktifkan pada sesi saat ini. Nonaktifkan UWF dan mulai ulang sebelum menjalankannya. Skrip ini menyertakan penghapusan pengecualian eksplisit dari perubahan tertunda; pengecualian file dan registri lainnya yang ada tetap dipertahankan.</translation></message>
+    <message><source>This folder is on a UWF-protected volume, so UWF.ini was written to the overlay and will be lost after restarting. Individual file commits are unavailable for this location; copy UWF.ini to an unprotected volume before restarting.</source><translation>Folder ini berada pada volume yang dilindungi UWF, sehingga UWF.ini ditulis ke overlay dan akan hilang setelah mulai ulang. Penyimpanan permanen per file tidak tersedia untuk lokasi ini; salin UWF.ini ke volume yang tidak dilindungi sebelum mulai ulang.</translation></message>
+    <message><source>Unable to access registry key %1: %2</source><translation>Tidak dapat mengakses kunci registri %1: %2</translation></message>
+    <message><source>Files or folders…</source><translation>File atau folder…</translation></message>
+    <message><source>Browse and select files or folders to add to the exclusion list.</source><translation>Telusuri dan pilih file atau folder untuk ditambahkan ke daftar pengecualian.</translation></message>
+    <message><source>Browse and select a registry key to add to the exclusion list.</source><translation>Telusuri dan pilih kunci registri untuk ditambahkan ke daftar pengecualian.</translation></message>
+    <message><source>Enter path…</source><translation>Masukkan jalur…</translation></message>
+    <message><source>Enter a file or folder path to add to the exclusion list.</source><translation>Masukkan jalur file atau folder untuk ditambahkan ke daftar pengecualian.</translation></message>
+    <message><source>Add file exclusion</source><translation>Tambah pengecualian file</translation></message>
+    <message><source>Enter a file or folder path on this volume. Paths that do not exist yet are allowed.</source><translation>Masukkan jalur file atau folder pada volume ini. Jalur yang belum ada tetap diperbolehkan.</translation></message>
+    <message><source>Enter a registry key path under HKEY_LOCAL_MACHINE. Keys that do not exist yet are allowed.</source><translation>Masukkan jalur kunci registri di bawah HKEY_LOCAL_MACHINE. Kunci yang belum ada tetap diperbolehkan.</translation></message>
+    <message><source>Accepts a full path on %1 or a volume-relative path starting with \.</source><translation>Menerima jalur lengkap pada %1 atau jalur relatif volume yang diawali dengan \.</translation></message>
+    <message><source>Enter a volume-relative path starting with \.</source><translation>Masukkan jalur relatif volume yang diawali dengan \.</translation></message>
+    <message><source>Enter a path on this volume.</source><translation>Masukkan jalur pada volume ini.</translation></message>
+    <message><source>Example: %1</source><translation>Contoh: %1</translation></message>
+    <message><source>Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the folder and its contents.</source><translation>Jalur yang diakhiri garis miring terbalik tidak mengecualikan file di dalam folder. Hapus garis miring terbalik di akhir untuk mengecualikan folder beserta isinya.</translation></message>
+    <message><source>Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude the key and its subkeys.</source><translation>Kunci yang diakhiri garis miring terbalik tidak mengecualikan subkunci atau nilai di dalamnya. Hapus garis miring terbalik di akhir untuk mengecualikan kunci beserta subkuncinya.</translation></message>
+    <message><source>Will be added as</source><translation>Akan ditambahkan sebagai</translation></message>
+    <message><source>Browsing requires a drive letter. Enter a volume-relative path instead.</source><translation>Menjelajah memerlukan huruf drive. Masukkan jalur relatif volume sebagai gantinya.</translation></message>
 </context>
 </TS>

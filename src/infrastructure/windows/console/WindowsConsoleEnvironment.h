@@ -2,7 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #pragma once
 
-#include "application/console/ConsoleCommandExecutor.h"
+#include "application/console/contracts/ConsoleEnvironment.h"
 
 namespace uwf::windows {
 class WindowsConsoleEnvironment final : public app::ConsoleEnvironment {

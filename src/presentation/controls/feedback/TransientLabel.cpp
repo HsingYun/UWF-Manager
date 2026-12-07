@@ -17,15 +17,16 @@ TransientLabel::TransientLabel(QWidget* label, QObject* parent) : QObject(parent
 }
 
 void TransientLabel::applyText(const QString& text) {
-  if (text == m_current) return;
+  if (!m_label) return;
+  if (m_initialized && text == m_current) return;
+  m_initialized = true;
   m_current = text;
   // The shared setText slot supports both QLabel and QTextBrowser targets.
-  if (m_label) QMetaObject::invokeMethod(m_label, "setText", Q_ARG(QString, text));
+  QMetaObject::invokeMethod(m_label, "setText", Q_ARG(QString, text));
 }
 
 void TransientLabel::setBaseline(const QString& text) {
   m_baseline = text;
-
   render();
 }
 
@@ -38,7 +39,7 @@ void TransientLabel::show(const QString& text) {
   render();
 }
 
-void TransientLabel::restoreAfter(int delayMs) {
+void TransientLabel::restoreAfter(const int delayMs) {
   if (delayMs <= 0) {
     m_timer->stop();
     m_showing = false;
@@ -46,10 +47,10 @@ void TransientLabel::restoreAfter(int delayMs) {
     render();
     return;
   }
-  m_timer->start(delayMs);
+  if (m_showing) m_timer->start(delayMs);
 }
 
-void TransientLabel::flash(const QString& text, int msec) {
+void TransientLabel::flash(const QString& text, const int msec) {
   show(text);
   restoreAfter(msec);
 }

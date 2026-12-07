@@ -2,22 +2,79 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/viewmodels/configuration/ExclusionListViewModel.h"
 
-#include <QDir>
 #include <QHash>
 #include <QPointer>
 #include <algorithm>
+#include <tuple>
 #include <utility>
 
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/identity/contracts/ObjectIdentity.h"
+#include "application/paths/ExclusionCoverage.h"
+#include "application/paths/PathPolicy.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/common/PresentationText.h"
 
 namespace uwf::presentation {
-ExclusionListViewModel::ExclusionListViewModel(Kind kind, app::FileStagingConflictPolicy* conflicts, QObject* parent)
-    : ExclusionListViewModel(std::make_shared<app::ExclusionEditor>(kind, conflicts), parent) {}
-ExclusionListViewModel::ExclusionListViewModel(Kind kind, std::shared_ptr<app::ExclusionDraft> state, app::FileStagingConflictPolicy* conflicts,
-                                               QObject* parent)
-    : ExclusionListViewModel(std::make_shared<app::ExclusionEditor>(kind, std::move(state), conflicts), parent) {}
+namespace {
+QString normalizeManualFileInput(const QString& rawInput) {
+  if (rawInput.size() > 2 && rawInput.front() == u'"' && rawInput.back() == u'"') return rawInput.sliced(1, rawInput.size() - 2);
+  return rawInput;
+}
+
+QString findExistingExactEntry(const app::ExclusionDraft& draft, const QString& path) {
+  const QString key = draft.identityKey(path);
+  for (const auto& entry : draft.added())
+    if (draft.identityKey(entry) == key) return entry;
+  for (const auto& entry : draft.next())
+    if (!draft.isRemoved(entry) && draft.identityKey(entry) == key) return entry;
+  return path;
+}
+
+std::optional<QString> findEquivalentRegistryEntry(const app::ExclusionDraft& draft, const QString& expandedTarget, const bool removedOnly) {
+  if (removedOnly) {
+    for (const auto& entry : draft.removed())
+      if (app::equalObjectNames(app::paths::expandRegistryHive(entry), expandedTarget)) return entry;
+    return std::nullopt;
+  }
+  for (const auto& entry : draft.added())
+    if (app::equalObjectNames(app::paths::expandRegistryHive(entry), expandedTarget)) return entry;
+  for (const auto& entry : draft.next())
+    if (!draft.isRemoved(entry) && app::equalObjectNames(app::paths::expandRegistryHive(entry), expandedTarget)) return entry;
+  return std::nullopt;
+}
+
+QString rejectionMessage(const app::ExclusionEditor::EditResult& result, const QString& volumeLabel) {
+  switch (result.outcome) {
+    case app::ExclusionImportOutcome::RejectedNotOnVolume:
+      return volumeLabel.isEmpty()
+                 ? PresentationText::tr("Enter a path on this volume.")
+                 : PresentationText::tr("The selected path %1 is not on volume %2, and therefore cannot be added as an exclusion for this volume.")
+                       .arg(result.path, volumeLabel);
+    case app::ExclusionImportOutcome::RejectedMissingVolume:
+    case app::ExclusionImportOutcome::RejectedReadOnly:
+    case app::ExclusionImportOutcome::RejectedForbidden:
+      return result.reason;
+    case app::ExclusionImportOutcome::RejectedConflict:
+      return PresentationText::tr("This path overlaps a file staging entry. Remove the staged path before adding the exclusion:\n%1").arg(result.conflict);
+    default:
+      return {};
+  }
+}
+
+struct PreparedManualPath {
+  QString input;
+  std::optional<QString> existingEquivalent;
+};
+
+PreparedManualPath prepareManualPath(const app::ExclusionEditor& editor, const QString& rawInput) {
+  if (editor.kind() == app::ExclusionEditor::Kind::File) return {.input = normalizeManualFileInput(rawInput), .existingEquivalent = std::nullopt};
+  const QString expanded = app::paths::expandRegistryHive(rawInput);
+  if (const auto existing = findEquivalentRegistryEntry(editor.draft(), expanded, false)) return {.input = expanded, .existingEquivalent = *existing};
+  if (const auto removed = findEquivalentRegistryEntry(editor.draft(), expanded, true)) return {.input = *removed, .existingEquivalent = std::nullopt};
+  return {.input = expanded, .existingEquivalent = std::nullopt};
+}
+}  // namespace
 ExclusionListViewModel::ExclusionListViewModel(std::shared_ptr<app::ExclusionEditor> editor, QObject* parent)
     : QAbstractListModel(parent), m_editor(std::move(editor)) {
   m_metadataTimer.setSingleShot(true);
@@ -25,7 +82,10 @@ ExclusionListViewModel::ExclusionListViewModel(std::shared_ptr<app::ExclusionEdi
   connect(m_editor.get(), &app::ExclusionEditor::baselineChanged, this, &ExclusionListViewModel::invalidateFileMetadata);
   connect(m_editor.get(), &app::ExclusionEditor::stateChanged, this, &ExclusionListViewModel::rebuildRows);
   connect(m_editor.get(), &app::ExclusionEditor::editingAvailabilityChanged, this, &ExclusionListViewModel::editingAvailabilityChanged);
-  connect(m_editor.get(), &app::ExclusionEditor::removalAvailabilityChanged, this, &ExclusionListViewModel::removalAvailabilityChanged);
+  connect(m_editor.get(), &app::ExclusionEditor::removalAvailabilityChanged, this, [this] {
+    if (!m_rows.isEmpty()) emit dataChanged(index(0), index(rowCount() - 1), {Qt::ToolTipRole, StatusTextRole, RequiredRole});
+    emit removalAvailabilityChanged();
+  });
   rebuildRows();
 }
 
@@ -55,6 +115,162 @@ QString ExclusionListViewModel::restorationRestriction(const QVector<Selection>&
     return PresentationText::tr("This path overlaps a file staging entry. Remove the staged path before adding the exclusion:\n%1").arg(result.conflict);
   return result.reason.isEmpty() ? PresentationText::tr("Selected entries cannot currently be restored.") : result.reason;
 }
+ExclusionListViewModel::RemovalAction ExclusionListViewModel::removalAction(const QModelIndexList& indexes, const QVector<Selection>& selection) const {
+  if (!isRemovedSelection(indexes)) return RemovalAction::Remove;
+  const auto isDraftRemoval = [this](const Selection& item) {
+    if (item.persistence) {
+      const auto& flag = *item.persistence == PersistenceItem::DomainSecretKey ? draft().domainSecretKey : draft().tscal;
+      return flag.pendingNext == false;
+    }
+    return draft().isRemoved(kind() == Kind::File ? absoluteFilePath(item.path) : item.path);
+  };
+  return !selection.isEmpty() && std::ranges::all_of(selection, isDraftRemoval) ? RemovalAction::UndoRemoval : RemovalAction::RestoreNextSession;
+}
+
+QString ExclusionListViewModel::volumeDisplayLabel() const {
+  if (!driveLetter().isEmpty()) return driveLetter();
+  if (!m_editor->fileVolumeId().empty()) return QStringLiteral("Volume{") + QString::fromStdString(m_editor->fileVolumeId()) + u'}';
+  return {};
+}
+
+ExclusionListViewModel::ManualPathValidation ExclusionListViewModel::validateManualPath(const QString& rawInput) const {
+  if (rawInput.isEmpty()) return {};
+  const auto prepared = prepareManualPath(*m_editor, rawInput);
+  const auto preview = m_editor->previewSelectedPath(prepared.input);
+  switch (preview.outcome) {
+    case app::ExclusionImportOutcome::Applied: {
+      if (prepared.existingEquivalent) {
+        return {ManualPathValidation::State::Invalid, *prepared.existingEquivalent,
+                PresentationText::tr("Already in the exclusion list: %1").arg(*prepared.existingEquivalent)};
+      }
+      if (kind() == Kind::File) {
+        const auto address = m_editor->draft().fileAddress(preview.path);
+        if (address && address->relativePath.size() > 1 && address->relativePath.endsWith(u'\\')) {
+          return {ManualPathValidation::State::Warning, preview.path,
+                  PresentationText::tr("Paths ending with a backslash do not exclude files inside the folder. Remove the trailing backslash to exclude the "
+                                       "folder and its contents.")};
+        }
+      } else if (preview.path.endsWith(u'\\')) {
+        return {ManualPathValidation::State::Warning, preview.path,
+                PresentationText::tr("Keys ending with a backslash do not exclude subkeys or values inside the key. Remove the trailing backslash to exclude "
+                                     "the key and its subkeys.")};
+      }
+      return {ManualPathValidation::State::Valid, preview.path, {}};
+    }
+    case app::ExclusionImportOutcome::NoOp: {
+      const QString existing = findExistingExactEntry(m_editor->draft(), preview.path.isEmpty() ? prepared.input : preview.path);
+      return {ManualPathValidation::State::Invalid, existing, PresentationText::tr("Already in the exclusion list: %1").arg(existing)};
+    }
+    case app::ExclusionImportOutcome::RejectedNotOnVolume:
+    case app::ExclusionImportOutcome::RejectedMissingVolume:
+    case app::ExclusionImportOutcome::RejectedReadOnly:
+    case app::ExclusionImportOutcome::RejectedForbidden:
+    case app::ExclusionImportOutcome::RejectedConflict:
+      return {ManualPathValidation::State::Invalid, preview.path, rejectionMessage(preview, volumeDisplayLabel())};
+    default:
+      return {};
+  }
+}
+
+ExclusionListViewModel::AddPathsResult ExclusionListViewModel::addManualPath(const QString& rawInput) {
+  if (rawInput.isEmpty()) return {};
+  const auto prepared = prepareManualPath(*m_editor, rawInput);
+  if (prepared.existingEquivalent) {
+    const auto preview = m_editor->previewSelectedPath(prepared.input);
+    if (preview.outcome == app::ExclusionImportOutcome::Applied) {
+      AddPathsResult summary;
+      summary.duplicateTarget = *prepared.existingEquivalent;
+      summary.duplicateDetail = PresentationText::tr("Already in the exclusion list: %1").arg(*prepared.existingEquivalent);
+      return summary;
+    }
+  }
+  return addSelectedPaths({prepared.input});
+}
+
+ExclusionListViewModel::AddPathsResult ExclusionListViewModel::addSelectedPaths(const QStringList& paths) {
+  AddPathsResult summary;
+  const auto editor = m_editor;
+  const QString volumeLabel = volumeDisplayLabel();
+  QStringList warnings;
+  QStringList duplicates;
+  bool onlyVolumeMismatches = true;
+  {
+    const auto batch = editor->beginBatch();
+    for (const auto& path : paths) {
+      const auto result = editor->addSelectedPath(path);
+      switch (result.outcome) {
+        case app::ExclusionImportOutcome::Applied:
+          summary.addedAny = true;
+          break;
+        case app::ExclusionImportOutcome::NoOp: {
+          const QString existing = result.path.isEmpty() ? path : findExistingExactEntry(editor->draft(), result.path);
+          if (!existing.isEmpty()) duplicates.append(existing);
+          break;
+        }
+        case app::ExclusionImportOutcome::RejectedNotOnVolume:
+          warnings.append(rejectionMessage(result, volumeLabel));
+          break;
+        case app::ExclusionImportOutcome::RejectedMissingVolume:
+        case app::ExclusionImportOutcome::RejectedReadOnly:
+        case app::ExclusionImportOutcome::RejectedForbidden:
+        case app::ExclusionImportOutcome::RejectedConflict:
+          onlyVolumeMismatches = false;
+          warnings.append(rejectionMessage(result, volumeLabel));
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  if (!warnings.isEmpty()) {
+    summary.warningTitle = onlyVolumeMismatches ? PresentationText::tr("Path is not on this volume") : PresentationText::tr("Cannot add this exclusion");
+    summary.warningBody = warnings.join(QStringLiteral("\n\n"));
+    return summary;
+  }
+  if (!summary.addedAny && !duplicates.isEmpty()) {
+    if (duplicates.size() == 1) summary.duplicateTarget = duplicates.front();
+    summary.duplicateDetail = duplicates.size() == 1
+                                  ? PresentationText::tr("Already in the exclusion list: %1").arg(duplicates.front())
+                                  : PresentationText::tr("%n item(s) are already in the exclusion list.", nullptr, static_cast<int>(duplicates.size()));
+  }
+  return summary;
+}
+
+ExclusionListViewModel::RemovalPresentation ExclusionListViewModel::removalPresentation(const QModelIndexList& indexes,
+                                                                                        const QVector<Selection>& selection) const {
+  RemovalPresentation view;
+  const auto action = removalAction(indexes, selection);
+  view.restore = action != RemovalAction::Remove;
+  const bool hasSelection = !indexes.isEmpty();
+  const bool locked = readOnly();
+  const QString restoreRestriction = (hasSelection && !locked && view.restore) ? restorationRestriction(selection) : QString{};
+  auto removeRestriction = app::ExclusionEditor::RemovalRestriction::None;
+  if (hasSelection && !locked && !view.restore) {
+    QStringList paths;
+    paths.reserve(selection.size());
+    for (const auto& item : selection) paths.append(kind() == Kind::File ? absoluteFilePath(item.path) : item.path);
+    removeRestriction = m_editor->removalRestriction(paths);
+  }
+  view.enabled = hasSelection && !locked && (view.restore ? restoreRestriction.isEmpty() : removeRestriction == app::ExclusionEditor::RemovalRestriction::None);
+  view.label = action == RemovalAction::UndoRemoval          ? PresentationText::tr("Undo removal")
+               : action == RemovalAction::RestoreNextSession ? PresentationText::tr("Restore for next session")
+                                                             : PresentationText::tr("Remove selected");
+  if (locked)
+    view.toolTip = PresentationText::tr("Read-only");
+  else if (!hasSelection)
+    view.toolTip = PresentationText::tr("Select entries to remove.");
+  else if (view.restore && !view.enabled)
+    view.toolTip = restoreRestriction;
+  else if (!view.enabled)
+    view.toolTip = removeRestriction == app::ExclusionEditor::RemovalRestriction::ReadOnly ? PresentationText::tr("Read-only")
+                   : removeRestriction == app::ExclusionEditor::RemovalRestriction::UnknownNextBaseline
+                       ? PresentationText::tr("The volume's next-session configuration could not be confirmed. Refresh before removing exclusions.")
+                       : PresentationText::tr(
+                             "This registry exclusion is required while File staging contains saved entries. Clear the File staging list before removing it.");
+  else
+    view.toolTip = view.restore ? view.label : PresentationText::tr("Remove the selected entries from the exclusion list. Takes effect after Apply.");
+  return view;
+}
 
 int ExclusionListViewModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(m_rows.size()); }
 
@@ -63,29 +279,30 @@ QVariant ExclusionListViewModel::data(const QModelIndex& index, const int role) 
   const auto& row = m_rows.at(index.row());
   switch (role) {
     case Qt::DisplayRole:
-    case PathRole:
       return row.persistence ? (*row.persistence == PersistenceItem::DomainSecretKey ? PresentationText::tr("Domain Secret Key persistence")
                                                                                      : PresentationText::tr("Terminal Services license persistence"))
                              : row.path;
-    case Qt::ToolTipRole: {
-      auto translated = row;
-      translateRow(translated);
-      return translated.tooltip;
-    }
+    case PathRole:
+      return row.path;
+    case Qt::ToolTipRole:
+      return rowToolTip(row);
     case IconResourceRole:
       return row.icon;
     case StatusRole:
       return static_cast<int>(row.status);
-    case StatusTextRole:
-      return kind() == Kind::Registry && app::isFileStagingRegistryRoot(row.path)      ? PresentationText::tr("Required configuration")
-             : row.status == ItemStatus::Removed                                       ? PresentationText::tr("Pending removal")
-             : row.status == ItemStatus::Added                                         ? PresentationText::tr("Added")
-             : !row.persistence && !m_currentSessionExclusionsEffective && row.current ? PresentationText::tr("Inactive this session")
-                                                                                       : PresentationText::tr("Configured");
+    case StatusTextRole: {
+      const bool required = kind() == Kind::Registry && app::isFileStagingRegistryRoot(row.path) && m_editor->fileStagingRegistryRootRequired();
+      return row.status == ItemStatus::Removed                                 ? PresentationText::tr("Pending removal")
+             : row.status == ItemStatus::Added                                 ? PresentationText::tr("Added")
+             : required                                                        ? PresentationText::tr("Required configuration")
+             : !m_currentSessionExclusionsEffective && row.current == true     ? PresentationText::tr("Inactive this session")
+             : row.persistence && !row.next.has_value() && row.current != true ? PresentationText::tr("Unknown")
+                                                                               : PresentationText::tr("Configured");
+    }
     case BadgeRole:
       return static_cast<int>(row.badge);
     case RequiredRole:
-      return kind() == Kind::Registry && app::isFileStagingRegistryRoot(row.path);
+      return kind() == Kind::Registry && app::isFileStagingRegistryRoot(row.path) && m_editor->fileStagingRegistryRootRequired();
     case PersistenceRole:
       return row.persistence ? QVariant(static_cast<int>(*row.persistence)) : QVariant();
     default:
@@ -108,31 +325,29 @@ void ExclusionListViewModel::setCommitAvailability(const bool enabled, QString r
 }
 
 void ExclusionListViewModel::retranslate() {
-  if (!m_rows.isEmpty()) emit dataChanged(index(0), index(rowCount() - 1), {Qt::DisplayRole, Qt::ToolTipRole, PathRole, StatusTextRole});
+  if (!m_rows.isEmpty()) emit dataChanged(index(0), index(rowCount() - 1), {Qt::DisplayRole, Qt::ToolTipRole, StatusTextRole});
 }
 
 void ExclusionListViewModel::rebuildRows() {
-  m_rebuildPending = true;
-  if (m_rebuildingRows) return;
-  m_rebuildingRows = true;
-  const QPointer self(this);
   const auto editor = m_editor;
-  while (m_rebuildPending) {
-    m_rebuildPending = false;
+  m_rebuildGate.run(this, [this, editor] {
+    const QPointer self(this);
     const auto& state = draft();
     QHash<QString, qsizetype> positions;
-    QList<Row> all;
-    const auto collect = [&](const auto& paths, bool Row::* membership) {
+    QList<Row> rows;
+    const auto collect = [&](const auto& paths, auto Row::* membership) {
       for (const auto& path : paths) {
         const auto key = state.identityKey(path);
         auto position = positions.find(key);
         if (position == positions.end()) {
-          position = positions.insert(key, all.size());
+          position = positions.insert(key, rows.size());
           Row row;
           row.path = path;
-          all.append(std::move(row));
+          if (!state.currentBaselineKnown()) row.current.reset();
+          if (!state.nextBaselineKnown()) row.next.reset();
+          rows.append(std::move(row));
         }
-        all[*position].*membership = true;
+        rows[*position].*membership = true;
       }
     };
     // Keep the first spelling while collecting all session and draft membership.
@@ -140,73 +355,53 @@ void ExclusionListViewModel::rebuildRows() {
     collect(state.removed(), &Row::userRemoved);
     collect(state.current(), &Row::current);
     collect(state.next(), &Row::next);
-    QList<Row> pending, rest;
-    for (const auto& row : std::as_const(all)) {
-      const bool modified = row.userAdded || row.userRemoved || row.current != row.next;
-      (modified ? pending : rest).append(row);
-    }
-    const auto sort = [](QList<Row>& rows) {
-      std::ranges::sort(rows, [](const Row& a, const Row& b) { return a.path.compare(b.path, Qt::CaseInsensitive) < 0; });
-    };
-    sort(pending);
-    sort(rest);
-    const QString domainName = PresentationText::tr("Domain Secret Key persistence");
-    const QString tscalName = PresentationText::tr("Terminal Services license persistence");
-    QList<Row> pseudoPending, pseudoRest;
     if (kind() == Kind::Registry) {
-      for (const auto* flag : {&state.domainSecretKey, &state.tscal}) {
-        if (!flag->visible()) continue;
-        const bool modified = flag->pendingNext.has_value() || flag->baseCurrent != flag->baseNext;
+      const auto appendPersistence = [&](PersistenceItem item, const app::PersistenceFlagDraft& flag) {
+        if (!flag.visible()) return;
         Row row;
-        row.path = flag == &state.domainSecretKey ? domainName : tscalName;
-        (modified ? pseudoPending : pseudoRest).append(std::move(row));
-      }
+        row.persistence = item;
+        row.current = flag.baseCurrent;
+        row.next = flag.baseNext;
+        row.userAdded = flag.pendingNext == true;
+        row.userRemoved = flag.pendingNext == false;
+        rows.append(std::move(row));
+      };
+      appendPersistence(PersistenceItem::DomainSecretKey, state.domainSecretKey);
+      appendPersistence(PersistenceItem::Tscal, state.tscal);
     }
-    const auto display = pseudoPending + pending + pseudoRest + rest;
-    QList<Row> rows;
-    rows.reserve(display.size());
-    for (auto row : display) {
-      const app::PersistenceFlagDraft* flag = nullptr;
-      if (kind() == Kind::Registry) {
-        if (row.path == domainName) {
-          flag = &state.domainSecretKey;
-          row.persistence = PersistenceItem::DomainSecretKey;
-        } else if (row.path == tscalName) {
-          flag = &state.tscal;
-          row.persistence = PersistenceItem::Tscal;
-        }
-      }
-      const bool inCurrent = flag ? flag->baseCurrent : row.current;
-      const bool inNext = flag ? flag->baseNext : row.next;
-      const bool userAdded = flag ? flag->pendingNext == true : row.userAdded;
-      const bool userRemoved = flag ? flag->pendingNext == false : row.userRemoved;
-      row.current = inCurrent;
-      row.next = inNext;
-      row.userAdded = userAdded;
-      row.userRemoved = userRemoved;
-      if (userAdded || userRemoved) {
-        row.badge = userAdded ? ItemBadge::Add : ItemBadge::Remove;
-      } else if (!inCurrent && inNext) {
-        row.badge = ItemBadge::Add;
-      } else if (inCurrent && !inNext) {
-        row.badge = ItemBadge::Remove;
+    for (auto& row : rows) {
+      if (row.userAdded || row.userRemoved) {
+        row.badge = row.userAdded ? ItemBadge::Add : ItemBadge::Remove;
+      } else if (row.current.has_value() && row.next.has_value()) {
+        if (!*row.current && *row.next)
+          row.badge = ItemBadge::Add;
+        else if (*row.current && !*row.next)
+          row.badge = ItemBadge::Remove;
       }
       row.status = row.badge == ItemBadge::Add ? ItemStatus::Added : row.badge == ItemBadge::Remove ? ItemStatus::Removed : ItemStatus::Normal;
-      const auto path = absoluteFilePath(row.path);
-      const bool directory = kind() == Kind::File &&
-                             m_fileKinds.value(path).value_or(app::ExclusionEditor::fileEntryKindHint(path)) == app::ExclusionEditor::FileEntryKind::Directory;
-      row.icon = kind() == Kind::File             ? (directory ? ":/icons/folder.svg" : ":/icons/file.svg")
-                 : flag == &state.domainSecretKey ? ":/icons/key.svg"
-                 : flag == &state.tscal           ? ":/icons/license.svg"
-                                                  : ":/icons/registry.svg";
-      rows.append(std::move(row));
+      if (kind() == Kind::File) {
+        const auto path = absoluteFilePath(row.path);
+        const auto entry = m_fileKinds.value(path).value_or(app::ExclusionEditor::fileEntryKindHint(path));
+        row.isDirectory = entry == app::ExclusionEditor::FileEntryKind::Directory;
+        row.icon = row.isDirectory ? ":/icons/folder.svg" : ":/icons/file.svg";
+      } else {
+        row.icon = row.persistence == PersistenceItem::DomainSecretKey ? ":/icons/key.svg"
+                   : row.persistence == PersistenceItem::Tscal         ? ":/icons/license.svg"
+                                                                       : ":/icons/registry.svg";
+      }
     }
-    const auto rank = [this](const Row& row) {
+    const auto orderKey = [this](const Row& row) {
       const bool stagingRoot = kind() == Kind::Registry && app::isFileStagingRegistryRoot(row.path);
       const int status = row.status == ItemStatus::Removed ? 0 : row.status == ItemStatus::Added ? 1 : 2;
-      return std::pair{stagingRoot, status};
+      const int persistenceOrder = !row.persistence ? 2 : *row.persistence == PersistenceItem::DomainSecretKey ? 0 : 1;
+      return std::tuple{stagingRoot, status, persistenceOrder};
     };
-    std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) { return rank(a) < rank(b); });
+    std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
+      const auto left = orderKey(a);
+      const auto right = orderKey(b);
+      if (left != right) return left < right;
+      return a.path.compare(b.path, Qt::CaseInsensitive) < 0;
+    });
     beginResetModel();
     if (!self) return;
     m_rows = std::move(rows);
@@ -215,9 +410,7 @@ void ExclusionListViewModel::rebuildRows() {
     queueFileMetadata();
     if (!self) return;
     emit stateChanged();
-    if (!self) return;
-  }
-  m_rebuildingRows = false;
+  });
 }
 
 void ExclusionListViewModel::invalidateFileMetadata() {
@@ -257,21 +450,25 @@ void ExclusionListViewModel::readFileMetadata() {
         }
         return kinds;
       },
-      [this, generation, paths](AsyncResult<FileKinds> result) {
+      [this, generation](AsyncResult<FileKinds> result) {
         if (generation != m_metadataGeneration) return;
         m_inflightMetadata.clear();
         const auto* observed = std::get_if<FileKinds>(&result);
+        if (!observed) return;
         int firstChanged = -1, lastChanged = -1;
         for (int i = 0; i < m_rows.size(); ++i) {
           auto& row = m_rows[i];
           const auto path = absoluteFilePath(row.path);
-          if (!paths.contains(path)) continue;
+          const auto found = observed->constFind(path);
+          if (found == observed->cend()) continue;
           const auto hint = app::ExclusionEditor::fileEntryKindHint(path);
-          const auto observation = observed ? observed->value(path) : std::nullopt;
+          const auto observation = found.value();
           m_fileKinds.insert(path, observation);
           const auto kind = observation.value_or(hint);
-          const auto icon = kind == app::ExclusionEditor::FileEntryKind::Directory ? QStringLiteral(":/icons/folder.svg") : QStringLiteral(":/icons/file.svg");
-          if (row.icon == icon) continue;
+          const bool isDirectory = kind == app::ExclusionEditor::FileEntryKind::Directory;
+          const auto icon = isDirectory ? QStringLiteral(":/icons/folder.svg") : QStringLiteral(":/icons/file.svg");
+          if (row.isDirectory == isDirectory && row.icon == icon) continue;
+          row.isDirectory = isDirectory;
           row.icon = icon;
           if (firstChanged < 0) firstChanged = i;
           lastChanged = i;
@@ -284,30 +481,50 @@ void ExclusionListViewModel::readFileMetadata() {
       });
 }
 
-void ExclusionListViewModel::translateRow(Row& row) const {
+QString ExclusionListViewModel::rowToolTip(const Row& row) const {
+  QString tooltip;
   if (row.persistence) {
-    row.path = *row.persistence == PersistenceItem::DomainSecretKey ? PresentationText::tr("Domain Secret Key persistence")
-                                                                    : PresentationText::tr("Terminal Services license persistence");
-    row.tooltip = PresentationText::tr("Excluded by default; change it anytime.") + '\n';
+    tooltip = PresentationText::tr("Excluded by default; change it anytime.") + '\n';
   } else {
     const QString full = kind() == Kind::File ? absoluteFilePath(row.path) : row.path;
     if (kind() == Kind::File)
-      row.tooltip = (row.icon == QStringLiteral(":/icons/folder.svg") ? PresentationText::tr("Folder: %1") : PresentationText::tr("File: %1")).arg(full) + '\n';
-    else if (app::isFileStagingRegistryRoot(full))
-      row.tooltip = PresentationText::tr("File staging relies on this registry exclusion to preserve its list across restarts.") + '\n';
+      tooltip = (row.isDirectory ? PresentationText::tr("Folder: %1") : PresentationText::tr("File: %1")).arg(full) + '\n';
+    else if (app::isFileStagingRegistryRoot(full) && m_editor->fileStagingRegistryRootRequired())
+      tooltip = PresentationText::tr("File staging relies on this registry exclusion to preserve its list across restarts.") + '\n';
     else
-      row.tooltip = PresentationText::tr("Registry: %1").arg(full) + '\n';
+      tooltip = PresentationText::tr("Registry: %1").arg(full) + '\n';
   }
   const auto excluded = PresentationText::tr("Excluded");
   const auto notExcluded = PresentationText::tr("Not excluded");
-  const auto currentText = row.current && !row.persistence && !m_currentSessionExclusionsEffective ? PresentationText::tr("Configured, inactive this session")
-                           : row.current                                                           ? excluded
-                                                                                                   : notExcluded;
-  row.tooltip += '\n' + PresentationText::tr("Current session: %1\nNext session: %2").arg(currentText, row.next ? excluded : notExcluded);
-  if (!row.persistence && !m_currentSessionExclusionsEffective && row.current)
-    row.tooltip += '\n' + PresentationText::tr("This exclusion is configured but does not bypass protection in the current session.");
+  const auto unknown = PresentationText::tr("Unknown");
+  const auto currentText = row.current == true && !m_currentSessionExclusionsEffective ? PresentationText::tr("Configured, inactive this session")
+                           : !row.current.has_value()                                  ? unknown
+                           : *row.current                                              ? excluded
+                                                                                       : notExcluded;
+  const auto nextText = !row.next.has_value() ? unknown : *row.next ? excluded : notExcluded;
+  tooltip += '\n' + PresentationText::tr("Current session: %1\nNext session: %2").arg(currentText, nextText);
+  if (!m_currentSessionExclusionsEffective && row.current == true)
+    tooltip += '\n' + PresentationText::tr("This exclusion is configured but does not bypass protection in the current session.");
+  if (!row.persistence && !((row.next == true && !row.userRemoved) || row.userAdded)) {
+    const auto& state = draft();
+    const auto selfKey = state.identityKey(row.path);
+    QStringList otherNext;
+    for (const auto& entry : state.next())
+      if (!state.isRemoved(entry) && state.identityKey(entry) != selfKey) otherNext.append(entry);
+    for (const auto& entry : state.added())
+      if (state.identityKey(entry) != selfKey) otherNext.append(entry);
+    QString coveredBy;
+    if (kind() == Kind::File) {
+      const auto coverage = app::fileExclusionCoverage(otherNext, absoluteFilePath(row.path), state.fileVolumes());
+      coveredBy = coverage.directWriteExclusion;
+    } else {
+      coveredBy = app::knownRegistryDirectWriteExclusion(otherNext, row.path);
+    }
+    if (!coveredBy.isEmpty()) tooltip += '\n' + PresentationText::tr("Next session: Still covered by %1").arg(coveredBy);
+  }
   if (row.userAdded || row.userRemoved)
-    row.tooltip += '\n' + PresentationText::tr("Pending change: %1").arg(row.userAdded ? PresentationText::tr("Add") : PresentationText::tr("Remove"));
+    tooltip += '\n' + PresentationText::tr("Pending change: %1").arg(row.userAdded ? PresentationText::tr("Add") : PresentationText::tr("Remove"));
+  return tooltip;
 }
 }  // namespace uwf::presentation
 

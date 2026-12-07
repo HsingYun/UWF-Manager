@@ -3,7 +3,7 @@
 #include <QTest>
 
 #include "application/settings/UserConfig.h"
-#include "application/staging/editing/FileStagingPath.h"
+#include "application/staging/editing/FileStagingEntries.h"
 
 namespace {
 class ApplicationComponentLinkTests final : public QObject {

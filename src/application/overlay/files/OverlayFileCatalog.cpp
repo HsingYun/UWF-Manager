@@ -18,10 +18,16 @@ namespace {
 constexpr std::array<std::u16string_view, 11> ntfsRootMetadataNames{u"$MFT",  u"$MFTMirr", u"$LogFile", u"$Volume", u"$AttrDef", u"$Bitmap",
                                                                     u"$Boot", u"$BadClus", u"$Secure",  u"$UpCase", u"$Extend"};
 bool ntfsMetadataPath(const QString& path) {
-  constexpr qsizetype driveRootPrefixLength = 3;  // Drive letter, colon and separator.
-  const QStringView absolute(path);
-  if (absolute.size() < driveRootPrefixLength || absolute[1] != u':' || absolute[2] != u'\\') return false;
-  const auto relative = absolute.sliced(driveRootPrefixLength);
+  const auto split = paths::splitVolumeFilePath(path);
+  QStringView relative;
+  if (split) {
+    if (!split->relativePath.startsWith(u'\\')) return false;
+    relative = QStringView(split->relativePath).sliced(1);
+  } else if (path.startsWith(u'\\') && !path.startsWith(QLatin1String("\\\\"))) {
+    relative = QStringView(path).sliced(1);
+  } else {
+    return false;
+  }
   const auto separator = relative.indexOf(u'\\');
   const auto rootName = separator < 0 ? relative : relative.first(separator);
   return std::ranges::any_of(ntfsRootMetadataNames,
@@ -35,55 +41,46 @@ qulonglong saturatingSizeSum(const qulonglong left, const qulonglong right) {
 // Remove NTFS stream suffixes from the final path component.
 // The index-allocation stream identifies a directory; only known root metadata names are diagnostic-only.
 void normalizeOverlayEntry(const QString& driveLetter, OverlayFileEntry& e) {
-  QString s = e.rawName;
+  QString s = paths::windowsSeparators(e.rawName);
 
   if (s.endsWith(QStringLiteral(":$INDEX_ALLOCATION"), Qt::CaseInsensitive)) {
     e.isDirectory = true;
   }
 
   const qsizetype lastSlash = s.lastIndexOf(QChar('\\'));
-  const qsizetype searchFrom = (lastSlash >= 0) ? lastSlash : 0;
-  const qsizetype streamColon = s.indexOf(QChar(':'), searchFrom);
-  if (streamColon > searchFrom) s = s.left(streamColon);
+  // Never confuse a drive-letter colon (index 1, e.g. "C:file.txt") with an ADS stream separator,
+  // while still stripping root-directory streams such as "\:$INDEX_ALLOCATION" or "C:\:$INDEX_ALLOCATION".
+  const qsizetype minSearch = (lastSlash >= 0) ? lastSlash + 1 : ((s.size() >= 2 && s[1] == u':') ? 2 : 0);
+  const qsizetype streamColon = s.indexOf(QChar(':'), minSearch);
+  if (streamColon >= minSearch && (lastSlash >= 0 || streamColon > minSearch)) s = s.left(streamColon);
 
-  if (s.startsWith(QChar('\\'))) s = driveLetter + s;
-  e.absolutePath = paths::windowsSeparators(s);
+  if (s.startsWith(QChar('\\')) && !s.startsWith(QLatin1String("\\\\")) && !driveLetter.isEmpty()) s = driveLetter + s;
+  e.absolutePath = std::move(s);
 
   e.isSystemMetadata = ntfsMetadataPath(e.absolutePath);
 }
 
 }  // namespace
 
-QVector<OverlayFileEntry> buildOverlayFileCatalog(const QString& driveLetter, QVector<OverlayFileEntry> entries) {
+OverlayFileCatalog buildOverlayFileCatalog(const QString& driveLetter, QVector<OverlayFileEntry> entries) {
   for (auto& e : entries) normalizeOverlayEntry(driveLetter, e);
 
-  // Merge streams by object identity, retaining the first raw name and combined size/flags.
-  std::map<QString, int, ObjectNameLess> indexByKey;
-  QVector<OverlayFileEntry> dedup;
-  dedup.reserve(entries.size());
+  // Merge streams by object identity in sorted key order, retaining the first raw name and combined size/flags.
+  std::map<QString, OverlayFileEntry, ObjectNameLess> merged;
+  OverlayFileCatalog catalog;
   for (auto& e : entries) {
-    const auto& key = e.absolutePath;
-    if (auto it = indexByKey.find(key); it != indexByKey.end()) {
-      auto& dst = dedup[it->second];
-      dst.fileSize = saturatingSizeSum(dst.fileSize, e.fileSize);
-      if (e.isDirectory) dst.isDirectory = true;
-      if (e.isSystemMetadata) dst.isSystemMetadata = true;
-    } else {
-      indexByKey[key] = static_cast<int>(dedup.size());
-      dedup.append(std::move(e));
+    catalog.totalBytes = saturatingSizeSum(catalog.totalBytes, e.fileSize);
+    auto key = e.absolutePath;
+    auto [it, inserted] = merged.try_emplace(std::move(key), std::move(e));
+    if (!inserted) {
+      it->second.fileSize = saturatingSizeSum(it->second.fileSize, e.fileSize);
+      if (e.isDirectory) it->second.isDirectory = true;
+      if (e.isSystemMetadata) it->second.isSystemMetadata = true;
     }
   }
-  entries = std::move(dedup);
+  catalog.entries.reserve(static_cast<qsizetype>(merged.size()));
+  for (auto& [key, entry] : merged) catalog.entries.append(std::move(entry));
 
-  std::ranges::sort(entries,
-                    [](const OverlayFileEntry& a, const OverlayFileEntry& b) { return a.absolutePath.compare(b.absolutePath, Qt::CaseInsensitive) < 0; });
-
-  return entries;
-}
-
-qulonglong overlayFileCatalogSize(const QVector<OverlayFileEntry>& entries) {
-  qulonglong total = 0;
-  for (const auto& entry : entries) total = saturatingSizeSum(total, entry.fileSize);
-  return total;
+  return catalog;
 }
 }  // namespace uwf::app

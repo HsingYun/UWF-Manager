@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,7 +49,7 @@ struct ServiceFixture {
   ServiceFixture() {
     if (!stop.valid() || !failure.valid() || !preshutdown.valid()) throw std::runtime_error("Cannot create test service events");
     runtime = std::make_unique<EnhancedModeServiceRuntime>(
-        [this] {
+        [this](const std::stop_token) {
           ++commits;
           record("commit");
           if (onCommit) onCommit();
@@ -117,8 +118,8 @@ class EnhancedModeServiceRuntimeTests final : public QObject {
     QTest::newRow("stop-before-preshutdown") << 0 << false << DWORD{NO_ERROR};
     QTest::newRow("preshutdown-before-stop") << 1 << true << DWORD{NO_ERROR};
     QTest::newRow("duplicate-preshutdown") << 2 << true << DWORD{NO_ERROR};
-    QTest::newRow("failure-before-preshutdown") << 3 << false << DWORD{ERROR_ACCESS_DENIED};
-    QTest::newRow("preshutdown-before-failure") << 4 << false << DWORD{ERROR_ACCESS_DENIED};
+    QTest::newRow("failure-before-preshutdown") << 3 << true << DWORD{ERROR_ACCESS_DENIED};
+    QTest::newRow("preshutdown-before-failure") << 4 << true << DWORD{ERROR_ACCESS_DENIED};
     QTest::newRow("all-events-pending") << 5 << false << DWORD{ERROR_ACCESS_DENIED};
   }
   void controlOrderingDeterminesWhetherShutdownCommits() {

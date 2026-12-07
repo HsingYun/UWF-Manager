@@ -6,6 +6,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace uwf::windows::wmi {
@@ -26,8 +27,8 @@ class WmiValue {
   static WmiValue fromDouble(double v);
   static WmiValue fromString(std::string v);
 
-  [[nodiscard]] Kind kind() const { return m_kind; }
-  [[nodiscard]] bool isValid() const { return m_kind != Kind::None; }
+  [[nodiscard]] Kind kind() const { return static_cast<Kind>(m_data.index()); }
+  [[nodiscard]] bool isValid() const { return !std::holds_alternative<std::monostate>(m_data); }
 
   // Conversions reject null, malformed or out-of-range values with
   // WmiValueConversionError rather than substituting defaults.
@@ -35,17 +36,12 @@ class WmiValue {
   [[nodiscard]] int32_t toInt() const;
   [[nodiscard]] uint32_t toUInt() const;
   [[nodiscard]] int64_t toInt64() const;
-  [[nodiscard]] uint64_t toULongLong() const;
+  [[nodiscard]] uint64_t toUInt64() const;
   [[nodiscard]] double toDouble() const;
   [[nodiscard]] std::string toString() const;
 
  private:
-  Kind m_kind = Kind::None;
-  bool m_bool = false;
-  int64_t m_int = 0;
-  uint64_t m_uint = 0;
-  double m_double = 0.0;
-  std::string m_string;
+  std::variant<std::monostate, bool, int64_t, uint64_t, double, std::string> m_data;
 };
 
 using WmiRow = std::map<std::string, WmiValue>;

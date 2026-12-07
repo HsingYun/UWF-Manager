@@ -21,47 +21,93 @@ void appendSession(QStringList& lines, const QString& name, const app::Diagnosti
   addValue(lines, name + QStringLiteral(".filter.enabled"), yesNo(session.filterEnabled));
   addValue(lines, name + QStringLiteral(".overlay.type"), session.overlayType);
   addValue(lines, name + QStringLiteral(".overlay.maximum_mb"), QString::number(session.maximumSizeMb));
-  addValue(lines, name + QStringLiteral(".overlay.warning_mb"), QString::number(session.warningThresholdMb));
-  addValue(lines, name + QStringLiteral(".overlay.critical_mb"), QString::number(session.criticalThresholdMb));
-  addValue(lines, name + QStringLiteral(".registry.persist_domain_secret_key"), yesNo(session.persistDomainSecretKey));
-  addValue(lines, name + QStringLiteral(".registry.persist_tscal"), yesNo(session.persistTscal));
+  addValue(lines, name + QStringLiteral(".registry.persist_domain_secret_key"),
+           session.persistDomainSecretKey ? yesNo(*session.persistDomainSecretKey) : QStringLiteral("unknown"));
+  addValue(lines, name + QStringLiteral(".registry.persist_tscal"), session.persistTscal ? yesNo(*session.persistTscal) : QStringLiteral("unknown"));
+  addValue(lines, name + QStringLiteral(".volume_inventory_complete"), yesNo(session.volumeInventoryComplete));
 }
 
 void appendUwfInformation(QStringList& lines, const app::UwfDiagnosticSummary& summary) {
   addSection(lines, QStringLiteral("Unified Write Filter"));
   addValue(lines, QStringLiteral("capability"), summary.capability);
-  addValue(lines, QStringLiteral("snapshot.available"), yesNo(summary.snapshotPresent));
-  if (!summary.snapshotPresent) return;
-  addValue(lines, QStringLiteral("snapshot.uwf_available"), yesNo(summary.uwfAvailable));
-  addValue(lines, QStringLiteral("snapshot.elevated"), yesNo(summary.elevated));
-  if (!summary.unavailableReason.isEmpty()) addValue(lines, QStringLiteral("snapshot.unavailable_reason"), summary.unavailableReason);
-  if (!summary.uwfAvailable) return;
-  addValue(lines, QStringLiteral("runtime.overlay_consumption_mb"), QString::number(summary.overlayConsumptionMb));
-  addValue(lines, QStringLiteral("runtime.overlay_available_mb"), QString::number(summary.overlayAvailableMb));
-  appendSession(lines, QStringLiteral("current"), summary.current);
-  appendSession(lines, QStringLiteral("next"), summary.next);
+  addValue(lines, QStringLiteral("snapshot.available"), yesNo(summary.snapshot.has_value()));
+  if (!summary.refreshFailure.isEmpty()) addValue(lines, QStringLiteral("refresh.failure"), summary.refreshFailure);
+  if (!summary.snapshot) return;
+  const auto& snap = *summary.snapshot;
+  addValue(lines, QStringLiteral("snapshot.uwf_available"), yesNo(snap.uwfAvailable));
+  addValue(lines, QStringLiteral("snapshot.elevated"), yesNo(snap.elevated));
+  if (!snap.unavailableReason.isEmpty()) addValue(lines, QStringLiteral("snapshot.unavailable_reason"), snap.unavailableReason);
+  if (!snap.uwfAvailable) return;
+  const auto& usage = snap.overlayUsage;
+  const QString usageStatus = usage.status == app::DiagnosticOverlayUsageStatus::Sampled    ? QStringLiteral("sampled")
+                              : usage.status == app::DiagnosticOverlayUsageStatus::Disabled ? QStringLiteral("disabled")
+                                                                                            : QStringLiteral("unavailable");
+  addValue(lines, QStringLiteral("runtime.overlay_usage_status"), usageStatus);
+  if (usage.status == app::DiagnosticOverlayUsageStatus::Sampled) {
+    addValue(lines, QStringLiteral("runtime.overlay_consumption_mb"), QString::number(usage.consumptionMb));
+    addValue(lines, QStringLiteral("runtime.overlay_available_mb"), QString::number(usage.availableMb));
+  }
+  addValue(lines, QStringLiteral("runtime.overlay_warning_mb"), QString::number(usage.warningThresholdMb));
+  addValue(lines, QStringLiteral("runtime.overlay_critical_mb"), QString::number(usage.criticalThresholdMb));
+  addValue(lines, QStringLiteral("runtime.overlay_usage_stale"), yesNo(usage.stale));
+  if (!usage.lastSuccessUtc.isEmpty()) addValue(lines, QStringLiteral("runtime.overlay_usage_last_success_utc"), usage.lastSuccessUtc);
+  if (!usage.error.isEmpty()) addValue(lines, QStringLiteral("runtime.overlay_usage_error"), usage.error);
+  if (!snap.protectedVolumes.isEmpty()) addValue(lines, QStringLiteral("current.protected_volumes"), snap.protectedVolumes.join(QStringLiteral(", ")));
+  if (!snap.nextProtectedVolumes.isEmpty()) addValue(lines, QStringLiteral("next.protected_volumes"), snap.nextProtectedVolumes.join(QStringLiteral(", ")));
+  appendSession(lines, QStringLiteral("current"), snap.current);
+  appendSession(lines, QStringLiteral("next"), snap.next);
 }
 
-void appendEnhancedModeInformation(QStringList& lines, const app::EnhancedModeDiagnosticSummary& summary) {
+QString enhancedModeStateText(const app::EnhancedModeState state) {
+  switch (state) {
+    case app::EnhancedModeState::Disabled:
+      return QStringLiteral("disabled");
+    case app::EnhancedModeState::Enabled:
+      return QStringLiteral("enabled");
+    case app::EnhancedModeState::Stopped:
+      return QStringLiteral("stopped");
+    case app::EnhancedModeState::RepairRequired:
+      return QStringLiteral("repair-required");
+  }
+  return QStringLiteral("unknown");
+}
+
+QString enhancedModeAgentStateText(const app::EnhancedModeAgentState state) {
+  switch (state) {
+    case app::EnhancedModeAgentState::Unobserved:
+      return QStringLiteral("unobserved");
+    case app::EnhancedModeAgentState::Connecting:
+      return QStringLiteral("connecting");
+    case app::EnhancedModeAgentState::Disconnected:
+      return QStringLiteral("disconnected");
+    case app::EnhancedModeAgentState::Connected:
+      return QStringLiteral("connected");
+  }
+  return QStringLiteral("unknown");
+}
+
+void appendEnhancedModeInformation(QStringList& lines, const std::optional<app::EnhancedModeStatus>& summary) {
   addSection(lines, QStringLiteral("Enhanced mode"));
-  if (!summary.present) {
+  if (!summary) {
     addValue(lines, QStringLiteral("status"), QStringLiteral("not available in this application instance"));
     return;
   }
-  addValue(lines, QStringLiteral("state"), summary.state);
-  addValue(lines, QStringLiteral("service.exists"), yesNo(summary.serviceExists));
-  addValue(lines, QStringLiteral("service.registry_present"), yesNo(summary.serviceRegistryPresent));
-  addValue(lines, QStringLiteral("service.own_process"), yesNo(summary.ownProcess));
-  addValue(lines, QStringLiteral("service.automatic_start"), yesNo(summary.automaticStart));
-  addValue(lines, QStringLiteral("service.local_system"), yesNo(summary.localSystemAccount));
-  addValue(lines, QStringLiteral("service.running"), yesNo(summary.running));
-  addValue(lines, QStringLiteral("service.executable_matches"), yesNo(summary.executableMatches));
-  addValue(lines, QStringLiteral("service.preshutdown_timeout_configured"), yesNo(summary.preshutdownTimeoutConfigured));
-  addValue(lines, QStringLiteral("service.required_privileges_configured"), yesNo(summary.requiredPrivilegesConfigured));
-  addValue(lines, QStringLiteral("service.preshutdown_accepted"), yesNo(summary.preshutdownAccepted));
-  addValue(lines, QStringLiteral("service.contract_satisfied"), yesNo(summary.serviceContractSatisfied));
-  addValue(lines, QStringLiteral("agent.state"), summary.agentState);
-  if (!summary.detail.isEmpty()) addValue(lines, QStringLiteral("detail"), summary.detail);
+  const auto& service = summary->service;
+  addValue(lines, QStringLiteral("state"), service ? enhancedModeStateText(summary->state) : QStringLiteral("unknown"));
+  const auto serviceFlag = [&](const bool value) { return service ? yesNo(value) : QStringLiteral("unknown"); };
+  addValue(lines, QStringLiteral("service.exists"), serviceFlag(service && service->exists));
+  addValue(lines, QStringLiteral("service.registry_present"), serviceFlag(service && service->registryPresent));
+  addValue(lines, QStringLiteral("service.own_process"), serviceFlag(service && service->config.ownProcess));
+  addValue(lines, QStringLiteral("service.automatic_start"), serviceFlag(service && service->config.automaticStart));
+  addValue(lines, QStringLiteral("service.local_system"), serviceFlag(service && service->config.localSystemAccount));
+  addValue(lines, QStringLiteral("service.running"), serviceFlag(service && service->runtime.running));
+  addValue(lines, QStringLiteral("service.executable_matches"), serviceFlag(service && service->config.executableMatches));
+  addValue(lines, QStringLiteral("service.preshutdown_timeout_configured"), serviceFlag(service && service->config.preshutdownTimeoutConfigured));
+  addValue(lines, QStringLiteral("service.required_privileges_configured"), serviceFlag(service && service->config.requiredPrivilegesConfigured));
+  addValue(lines, QStringLiteral("service.preshutdown_accepted"), serviceFlag(service && service->runtime.preshutdownAccepted));
+  addValue(lines, QStringLiteral("service.contract_satisfied"), serviceFlag(summary->serviceContractSatisfied()));
+  addValue(lines, QStringLiteral("agent.state"), enhancedModeAgentStateText(summary->agentState));
+  if (!summary->statusReadError.isEmpty()) addValue(lines, QStringLiteral("status.read_error"), summary->statusReadError);
 }
 
 void appendHardwareInformation(QStringList& lines, const app::DiagnosticReportData& report) {
@@ -73,15 +119,19 @@ void appendHardwareInformation(QStringList& lines, const app::DiagnosticReportDa
   const auto& hardware = *report.hardware;
   addValue(lines, QStringLiteral("cpu.model"), QString::fromStdString(hardware.cpuModel));
   addValue(lines, QStringLiteral("memory.total_bytes"), QString::number(hardware.totalMemoryBytes));
-  addValue(lines, QStringLiteral("memory.slots.total"), QString::number(hardware.totalMemorySlots));
-  addValue(lines, QStringLiteral("memory.modules.count"), QString::number(hardware.memoryModules.size()));
-  for (std::size_t index = 0; index < hardware.memoryModules.size(); ++index) {
-    const auto& module = hardware.memoryModules[index];
-    const auto prefix = QStringLiteral("memory.module.%1.").arg(index);
-    addValue(lines, prefix + QStringLiteral("capacity_bytes"), QString::number(module.capacityBytes));
-    addValue(lines, prefix + QStringLiteral("configured_speed_mt_per_second"), QString::number(module.configuredSpeedMtPerSecond));
-    addValue(lines, prefix + QStringLiteral("type_smbios"), QString::number(static_cast<std::uint32_t>(module.memoryType)));
-    addValue(lines, prefix + QStringLiteral("type"), QString::fromLatin1(app::physicalMemoryTypeName(module.memoryType)));
+  if (hardware.visibleMemoryBytes != 0 && hardware.visibleMemoryBytes != hardware.totalMemoryBytes)
+    addValue(lines, QStringLiteral("memory.visible_bytes"), QString::number(hardware.visibleMemoryBytes));
+  addValue(lines, QStringLiteral("memory.slots.total"), hardware.totalMemorySlots ? QString::number(*hardware.totalMemorySlots) : QStringLiteral("unknown"));
+  addValue(lines, QStringLiteral("memory.modules.count"), hardware.memoryModules ? QString::number(hardware.memoryModules->size()) : QStringLiteral("unknown"));
+  if (hardware.memoryModules) {
+    for (std::size_t index = 0; index < hardware.memoryModules->size(); ++index) {
+      const auto& module = (*hardware.memoryModules)[index];
+      const auto prefix = QStringLiteral("memory.module.%1.").arg(index);
+      addValue(lines, prefix + QStringLiteral("capacity_bytes"), QString::number(module.capacityBytes));
+      addValue(lines, prefix + QStringLiteral("configured_speed_mt_per_second"), QString::number(module.configuredSpeedMtPerSecond));
+      addValue(lines, prefix + QStringLiteral("type_smbios"), QString::number(static_cast<std::uint32_t>(module.memoryType)));
+      addValue(lines, prefix + QStringLiteral("type"), QString::fromLatin1(app::physicalMemoryTypeName(module.memoryType)));
+    }
   }
   addValue(lines, QStringLiteral("gpu.name"), QString::fromStdString(hardware.graphicsAdapter.name));
   addValue(lines, QStringLiteral("gpu.dedicated_memory_bytes"), QString::number(hardware.graphicsAdapter.dedicatedVideoMemoryBytes));
@@ -100,12 +150,13 @@ QString DiagnosticReportFormatter::format(const app::DiagnosticReportData& repor
   addValue(lines, QStringLiteral("qt.runtime"), report.qtRuntime);
   addValue(lines, QStringLiteral("qt.build"), report.qtBuild);
   addValue(lines, QStringLiteral("build.configuration"), report.buildConfiguration);
-  addValue(lines, QStringLiteral("executable"), report.executable);
+  addValue(lines, QStringLiteral("executable"), context.executable);
   addValue(lines, QStringLiteral("process.id"), QString::number(report.system.processId));
   addValue(lines, QStringLiteral("process.architecture"), report.processArchitecture);
   addValue(lines, QStringLiteral("compatibility_mode"), yesNo(context.compatibilityMode));
 
   addSection(lines, QStringLiteral("Windows"));
+  if (!report.systemError.isEmpty()) addValue(lines, QStringLiteral("system.error"), report.systemError);
   if (report.system.windows) {
     const auto& version = *report.system.windows;
     addValue(lines, QStringLiteral("windows.product"), QString::fromStdString(version.productName));

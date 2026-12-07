@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "application/staging/editing/FileStagingPath.h"
+#include "application/staging/editing/FileStagingEntries.h"
 #include "infrastructure/windows/staging/RegistryFileStagingCodec.h"
 
 namespace {

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
+#include <Windows.h>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonArray>
@@ -19,6 +21,7 @@
 #include <variant>
 #include <vector>
 
+#include "application/uwf/UwfRequestPrecheck.h"
 #include "infrastructure/uwf/windows/csp/CspUwfBackend.h"
 #include "infrastructure/uwf/windows/native/NativeUwfBackend.h"
 #include "infrastructure/uwf/windows/wmi/WmiUwfBackend.h"
@@ -31,8 +34,11 @@ namespace {
 using namespace uwf::compat;
 using namespace uwf::windows;
 using namespace uwf::windows::backends;
-using uwf::simulation::FakeUwfBackend;
+using namespace uwf::windows::csp;
 using uwf::test::uwfPublicInterfaceCases;
+
+static_assert(std::is_base_of_v<Backend, uwf::simulation::FakeUwfBackend>);
+static_assert(!std::is_base_of_v<Uwf, uwf::simulation::FakeUwfBackend>);
 
 enum class BackendKind { Native, Wmi, Csp, Fake };
 constexpr std::array backendNames{"Native", "WMI", "CSP", "Fake"};
@@ -52,10 +58,11 @@ class GuardedWmi final : public wmi::WmiOperations {
  public:
   explicit GuardedWmi(IoCounter& counter) : m_counter(counter) {}
   void ensureConnected() const override { m_counter.unexpected<void>(); }
-  std::vector<wmi::WmiRow> query(const std::string&) const override { return m_counter.unexpected<std::vector<wmi::WmiRow>>(); }
-  std::vector<wmi::WmiRow> queryInstances(const std::string&) const override { return m_counter.unexpected<std::vector<wmi::WmiRow>>(); }
+  std::vector<wmi::WmiRow> query(const std::string&, std::stop_token = {}) const override { return m_counter.unexpected<std::vector<wmi::WmiRow>>(); }
+  std::vector<wmi::WmiRow> queryInstances(const std::string&, std::stop_token = {}) const override { return m_counter.unexpected<std::vector<wmi::WmiRow>>(); }
   wmi::WmiClassStatus classStatus(const std::string&) const override { return m_counter.unexpected<wmi::WmiClassStatus>(); }
   wmi::WmiRow getObject(const std::string&) const override { return m_counter.unexpected<wmi::WmiRow>(); }
+  std::optional<wmi::WmiRow> findObject(const std::string&) const override { return m_counter.unexpected<std::optional<wmi::WmiRow>>(); }
   wmi::WmiMethodOutput invokeMethod(const std::string&, const std::string&, const wmi::WmiRow&) const override {
     return m_counter.unexpected<wmi::WmiMethodOutput>();
   }
@@ -74,7 +81,7 @@ class GuardedWmi final : public wmi::WmiOperations {
 class GuardedCsp final : public DmCspTransport {
  public:
   explicit GuardedCsp(IoCounter& counter) : m_counter(counter) {}
-  bool available() override { return m_counter.unexpected<bool>(); }
+  DmCspAvailability availability() const override { return m_counter.unexpected<DmCspAvailability>(); }
   DmCspReply process(const QString&, const QStringList&) override { return m_counter.unexpected<DmCspReply>(); }
 
  private:
@@ -94,12 +101,12 @@ uwf::simulation::FakeUwfBackend::State seededState() {
                                                                    {uwf::test::publicInterfaceVolume, "D:", false, true, {}}, {"\\NextEntry"}, 2});
   state.current.registryExclusions = {"HKEY_LOCAL_MACHINE\\Software\\CurrentEntry"};
   state.next.registryExclusions = {"HKEY_LOCAL_MACHINE\\Software\\NextEntry"};
-  state.runtime.hormEnabled = true;
-  state.runtime.romDisposition = 3;
-  state.runtime.systemVolumeId = uwf::test::publicInterfaceVolume;
-  state.runtime.windowsDirectory = "C:\\Windows";
-  state.runtime.currentControlSet = 2;
-  state.runtime.usageOverride = OverlayUsage{17, 93};
+  state.runtime.horm.enabled = true;
+  state.runtime.horm.romDisposition = 3;
+  state.runtime.host.systemVolumeId = uwf::test::publicInterfaceVolume;
+  state.runtime.host.windowsDirectory = "C:\\Windows";
+  state.runtime.host.currentControlSet = 2;
+  state.runtime.diagnostics.usageOverride = OverlayUsage{17, 93};
   state.durable.files.emplace(uwf::simulation::FakeUwfBackend::FileAddress{uwf::test::publicInterfaceVolume, "\\Witness"}, "durable");
   state.overlay.files.emplace(uwf::simulation::FakeUwfBackend::FileAddress{uwf::test::publicInterfaceVolume, "\\Witness"}, "overlay");
   state.durable.registry.emplace(uwf::simulation::FakeUwfBackend::RegistryAddress{uwf::test::publicInterfaceRegistryKey, "Named"}, "durable-value");
@@ -225,9 +232,42 @@ class UwfBackendEquivalenceTests final : public QObject {
     QCOMPARE(response.failure->effect, Effect::None);
   }
 
-  void invalidSelectorsSessionsAndVolumeIdentitiesNeverReachIo_data() {
+  void fullCommitWithoutAnActiveCurrentSessionUsesOnlyPublishedFacts_data() {
+    QTest::addColumn<int>("backend");
+    QTest::addColumn<bool>("filterKnown");
+    for (std::size_t backend = 0; backend < backendNames.size(); ++backend) {
+      QTest::newRow(qUtf8Printable(QStringLiteral("%1/off").arg(backendNames[backend]))) << static_cast<int>(backend) << true;
+      QTest::newRow(qUtf8Printable(QStringLiteral("%1/unknown").arg(backendNames[backend]))) << static_cast<int>(backend) << false;
+    }
+  }
+  void fullCommitWithoutAnActiveCurrentSessionUsesOnlyPublishedFacts() {
+    QFETCH(int, backend);
+    QFETCH(bool, filterKnown);
+    Harness harness(backend);
+    UwfStateFacts facts;
+    if (filterKnown) facts.current.filterEnabled = false;
+    const uwf::app::PrecheckedUwf system(harness.backend);
+    system.updateState(std::move(facts));
+    const Request request = GetBoolean{BooleanProperty::OverlayCommit};
+    const auto capability = system.probe(request);
+    QCOMPARE(capability.support, filterKnown ? Support::Supported : Support::Unavailable);
+    const auto response = system.execute(request);
+    QCOMPARE(response.effect, Effect::None);
+    QCOMPARE(response.succeeded(), filterKnown);
+    if (filterKnown)
+      QCOMPARE(std::get<bool>(response.value), false);
+    else
+      QCOMPARE(response.failure->kind, ErrorKind::Unavailable);
+    verifyNoIoOrFakeMutation(harness);
+    if (harness.fake) QVERIFY(harness.fake->trace().empty());
+  }
+
+  void invalidRequestsNeverReachIo_data() {
     QTest::addColumn<Request>("request");
     QTest::addColumn<int>("backend");
+    addBackendRows(QStringLiteral("unknown-overlay-type"), SetNumber{NumberProperty::OverlayType, 2});
+    addBackendRows(QStringLiteral("absolute-file-commit"), CommitFile{uwf::test::publicInterfaceVolume, R"(C:\Logs\one.txt)"});
+    addBackendRows(QStringLiteral("absolute-file-deletion"), CommitFileDeletion{uwf::test::publicInterfaceVolume, R"(C:\Logs\one.txt)"});
     const auto add = [](const uwf::test::UwfPublicInterfaceCase& item, const QString& dimension, const int variant, const Request& request) {
       addBackendRows(text(item.slot) + u'/' + text(item.session) + u'/' + dimension + QString::number(variant), request);
     };
@@ -276,13 +316,22 @@ class UwfBackendEquivalenceTests final : public QObject {
                 add(item, QStringLiteral("volume"), static_cast<int>(index), Request{changed});
               }
             }
+            if constexpr (requires { operation.driveLetter; }) {
+              auto changed = operation;
+              changed.volume = "66666666-7777-8888-9999-000000000000";
+              for (const auto letter : {"7:", R"(D:\Data)"}) {
+                changed.driveLetter = letter;
+                addBackendRows(text(item.slot) + QStringLiteral("/drive-letter/") + QString::fromLatin1(letter), Request{changed});
+              }
+            }
           },
           item.request);
   }
-  void invalidSelectorsSessionsAndVolumeIdentitiesNeverReachIo() {
+  void invalidRequestsNeverReachIo() {
     QFETCH(Request, request);
     QFETCH(int, backend);
     Harness harness(backend);
+    QCOMPARE(harness.backend->probe(request).support, Support::Unsupported);
     const auto response = harness.backend->execute(request);
     verifyNoIoOrFakeMutation(harness);
     QVERIFY(response.failure);
@@ -291,18 +340,21 @@ class UwfBackendEquivalenceTests final : public QObject {
     QCOMPARE(response.failure->effect, Effect::None);
   }
 
-  void readOnlyWriterSlotsRejectWithoutProviderDiscovery_data() {
+  void unsupportedWritesRejectWithoutProviderDiscovery_data() {
     QTest::addColumn<Request>("request");
     QTest::addColumn<int>("backend");
+    addBackendRows(QStringLiteral("whole-key-commit"), CommitRegistry{uwf::test::publicInterfaceRegistryKey, std::nullopt});
+    addBackendRows(QStringLiteral("default-value-deletion"), CommitRegistryDeletion{uwf::test::publicInterfaceRegistryKey, std::string{}});
     for (const bool value : {false, true}) {
       addBackendRows(QStringLiteral("shutdown-%1").arg(value), SetBoolean{BooleanProperty::ShutdownPending, value});
       addBackendRows(QStringLiteral("registry-persistence-derived-%1").arg(value), SetBoolean{BooleanProperty::RegistryChangesAlwaysPersisted, value});
     }
   }
-  void readOnlyWriterSlotsRejectWithoutProviderDiscovery() {
+  void unsupportedWritesRejectWithoutProviderDiscovery() {
     QFETCH(Request, request);
     QFETCH(int, backend);
     Harness harness(backend);
+    QCOMPARE(harness.backend->probe(request).support, Support::Unsupported);
     const auto response = harness.backend->execute(request);
     verifyNoIoOrFakeMutation(harness);
     QVERIFY(response.failure);

@@ -3,9 +3,7 @@
 #include "presentation/controls/inputs/SearchField.h"
 
 #include <QAction>
-
-#include "presentation/design/theme/DesignSystem.h"
-#include "presentation/design/painting/IconPainting.h"
+#include <QIcon>
 
 namespace uwf::ui {
 SearchField::SearchField(QWidget* parent) : QLineEdit(parent) {
@@ -14,10 +12,7 @@ SearchField::SearchField(QWidget* parent) : QLineEdit(parent) {
   type.setWeight(QFont::Normal);
   setFont(type);
   setClearButtonEnabled(true);
-  auto* search = addAction(coloredSvgIcon(QStringLiteral(":/icons/search.svg"), DesignSystem::instance().color(design::Color::Muted)), LeadingPosition);
-  connect(&DesignSystem::instance(), &DesignSystem::changed, this, [search] {
-    search->setIcon(coloredSvgIcon(QStringLiteral(":/icons/search.svg"), DesignSystem::instance().color(design::Color::Muted)));
-  });
+  addAction(QIcon(QStringLiteral(":/icons/search.svg")), LeadingPosition);
 }
 }  // namespace uwf::ui
 #include "moc_SearchField.cpp"

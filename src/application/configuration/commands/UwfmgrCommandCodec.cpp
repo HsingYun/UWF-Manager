@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "application/configuration/commands/UwfmgrCommandParser.h"
+#include "domain/uwf/contracts/Types.h"
 #include "foundation/text/StringUtil.h"
 
 namespace uwf::app {
@@ -25,10 +26,18 @@ bool isUwfmgrCommandRepresentable(const UwfmgrCommand& command) {
 
 namespace {
 constexpr std::array<std::string_view, 5> kScriptPreamble{kUwfmgrScriptMarker, "@echo off", "setlocal DisableDelayedExpansion",
-                                                          R"(for /f "tokens=2 delims=:" %%C in ('chcp') do set "_uwf_codepage=%%C")", "chcp 65001 >nul"};
+                                                          R"(for /f "tokens=2 delims=:" %%C in ('chcp') do set "_uwf_codepage=%%C")",
+                                                          "chcp 65001 >nul & set _uwf_exit="};
+constexpr std::array<std::string_view, 5> kLegacyGuardedPreamble{kUwfmgrScriptMarker, "@echo off", "setlocal DisableDelayedExpansion",
+                                                                 R"(for /f "tokens=2 delims=:" %%C in ('chcp') do set "_uwf_codepage=%%C")", "chcp 65001 >nul"};
 constexpr std::array<std::string_view, 5> kLegacyScriptPreamble{":: UWF Manager CMD script (UTF-8)", "@echo off", "setlocal DisableDelayedExpansion",
                                                                 R"(for /f "tokens=2 delims=:" %%C in ('chcp') do set "_uwf_codepage=%%C")", "chcp 65001 >nul"};
-constexpr std::array<std::string_view, 3> kScriptEpilogue{"set \"_uwf_exit=%errorlevel%\"", "chcp %_uwf_codepage% >nul", "endlocal & exit /b %_uwf_exit%"};
+constexpr std::array<std::string_view, 3> kScriptEpilogue{"if not defined _uwf_exit set \"_uwf_exit=0\"", "chcp %_uwf_codepage% >nul",
+                                                          "endlocal & exit /b %_uwf_exit%"};
+constexpr std::array<std::string_view, 3> kLegacyScriptEpilogue{"set \"_uwf_exit=%errorlevel%\"", "chcp %_uwf_codepage% >nul",
+                                                                "endlocal & exit /b %_uwf_exit%"};
+constexpr std::string_view kRecordPositiveExit = "if not defined _uwf_exit if errorlevel 1 set \"_uwf_exit=%errorlevel%\"";
+constexpr std::string_view kRecordNegativeExit = "if not defined _uwf_exit if not errorlevel 0 set \"_uwf_exit=%errorlevel%\"";
 constexpr std::string_view utf8Bom = "\xEF\xBB\xBF";
 std::string_view markerDeclaration(std::string_view line) {
   const auto trimEdges = [&] {
@@ -59,11 +68,11 @@ std::optional<std::string> decodeBatchPercents(const std::string& line) {
   return decoded;
 }
 
-std::string quoteArg(const std::string& value) {
+std::string quoteArg(const std::string_view value) {
   constexpr std::string_view special = R"(&|<>()^[]=;!'+,`~{}")";
   const bool quoted =
       value.empty() || std::ranges::any_of(value, [&](const char c) { return isAsciiWhitespace(c) || special.find(c) != std::string_view::npos; });
-  if (!quoted) return value;
+  if (!quoted) return std::string(value);
 
   std::string result(1, '"');
   std::size_t backslashes = 0;
@@ -86,6 +95,12 @@ std::string quoteArg(const std::string& value) {
   result.append(backslashes * 2U, '\\');
   result += '"';
   return result;
+}
+
+std::string quoteVolumeOperand(std::string_view value) {
+  // uwfmgr takes the volume name, while configuration stores the Win32 volume root.
+  if (value.ends_with('\\') && compat::parseVolumeId(value)) value.remove_suffix(1);
+  return quoteArg(value);
 }
 
 struct TokenizedLine {
@@ -159,6 +174,65 @@ TokenizedLine tokenize(const std::string& line) {
   return result;
 }
 
+bool isCommentLine(const std::string_view trimmed) noexcept {
+  return trimmed.empty() || trimmed.front() == '#' || trimmed.starts_with("::") || trimmed.starts_with("//");
+}
+
+bool isExecutablePrefix(const std::string_view token) {
+  const std::size_t slash = token.find_last_of("\\/");
+  const std::string_view name = slash == std::string_view::npos ? token : token.substr(slash + 1);
+  const std::string lower = toLowerAscii(std::string(name));
+  if (lower != "uwfmgr" && lower != "uwfmgr.exe" && lower != "uwf" && lower != "uwf.exe") return false;
+  if (slash == std::string_view::npos) return true;
+  if (lower.ends_with(".exe")) return true;
+  // Require a path-like prefix when no .exe extension is present so CMD forms
+  // like "echo/uwfmgr" are not mistaken for an executable invocation.
+  const std::string_view prefix = token.substr(0, slash + 1);
+  const bool drivePrefix = prefix.size() >= 3 && ((prefix[0] >= 'A' && prefix[0] <= 'Z') || (prefix[0] >= 'a' && prefix[0] <= 'z')) && prefix[1] == ':' &&
+                           (prefix[2] == '\\' || prefix[2] == '/');
+  if (drivePrefix) return true;
+  return prefix.starts_with('\\') || prefix.starts_with('/') || prefix.starts_with('.') || prefix.starts_with('%');
+}
+
+// CMD suppresses echoing a command line via one or more leading '@' characters
+// (with optional horizontal whitespace). Strip that prefix only when it leads
+// directly into an explicit uwfmgr/uwf invocation so batch lines like "@echo off"
+// or "@rem ..." are not mistaken for UWF commands.
+TokenizedLine tokenizeSegment(const std::string& trimmedSegment) {
+  if (!trimmedSegment.empty() && trimmedSegment.front() == '@') {
+    std::size_t pos = 0;
+    while (pos < trimmedSegment.size() && trimmedSegment[pos] == '@') {
+      ++pos;
+      while (pos < trimmedSegment.size() && (trimmedSegment[pos] == ' ' || trimmedSegment[pos] == '\t')) ++pos;
+    }
+    if (pos < trimmedSegment.size()) {
+      auto tokenized = tokenize(trimmedSegment.substr(pos));
+      if (!tokenized.tokens.empty() && isExecutablePrefix(tokenized.tokens.front())) return tokenized;
+    }
+  }
+  return tokenize(trimmedSegment);
+}
+
+std::vector<std::string> splitCommandChain(const std::string& line) {
+  std::vector<std::string> parts;
+  std::size_t start = 0;
+  bool quoted = false;
+  for (std::size_t index = 0; index < line.size(); ++index) {
+    const char c = line[index];
+    if (!quoted && c == '^' && index + 1 < line.size()) {
+      ++index;
+    } else if (c == '"') {
+      quoted = !quoted;
+    } else if (!quoted && c == '&' && index + 1 < line.size() && line[index + 1] == '&') {
+      parts.push_back(line.substr(start, index - start));
+      start = index + 2;
+      ++index;
+    }
+  }
+  parts.push_back(line.substr(start));
+  return parts;
+}
+
 UwfmgrCommand parseLine(const std::string& rawLine, int lineNo) {
   UwfmgrCommand out;
   out.sourceLineNo = lineNo;
@@ -166,12 +240,12 @@ UwfmgrCommand parseLine(const std::string& rawLine, int lineNo) {
 
   const std::string line = trim(rawLine);
 
-  if (line.empty() || line.front() == '#' || line.starts_with("::") || line.starts_with("//")) {
+  if (isCommentLine(line)) {
     out.parseError = ParseError::Comment;
     return out;
   }
 
-  auto tokenized = tokenize(line);
+  auto tokenized = tokenizeSegment(line);
   auto& tokens = tokenized.tokens;
   if (!tokenized.quotesBalanced) {
     out.parseError = ParseError::MalformedQuoting;
@@ -182,13 +256,10 @@ UwfmgrCommand parseLine(const std::string& rawLine, int lineNo) {
     return out;
   }
 
-  // Accept commands with or without the uwfmgr executable prefix.
-  {
-    const std::string first = toLowerAscii(tokens[0]);
-    if (first == "uwfmgr" || first == "uwfmgr.exe") tokens.erase(tokens.begin());
-  }
+  // Accept commands with or without the uwfmgr/uwf executable prefix.
+  if (isExecutablePrefix(tokens[0])) tokens.erase(tokens.begin());
 
-  if (tokens.size() < 2) {
+  if (tokens.empty()) {
     out.parseError = ParseError::Incomplete;
     return out;
   }
@@ -196,8 +267,12 @@ UwfmgrCommand parseLine(const std::string& rawLine, int lineNo) {
   auto parsed = parseUwfmgrArguments(tokens);
   parsed.sourceLineNo = lineNo;
   parsed.rawLine = rawLine;
-  // Reuse CLI grammar while limiting import to draft configuration commands.
-  if (parsed.parseError == ParseError::None && !isUwfmgrConfigurationCommand(parsed.kind)) {
+  // A bare command family without a subcommand verb (e.g. "filter") is
+  // incomplete in import scripts, whereas complete non-configuration commands
+  // (including single-token "get-config" and explicit help) are unsupported.
+  if (parsed.parseError == ParseError::None && parsed.kind == UwfmgrKind::Help && tokens.size() == 1 && !parsed.args.empty()) {
+    parsed.parseError = ParseError::Incomplete;
+  } else if (parsed.parseError == ParseError::None && !isUwfmgrConfigurationCommand(parsed.kind)) {
     parsed.parseError = ParseError::Unsupported;
   }
   return parsed;
@@ -208,6 +283,24 @@ UwfmgrCommand parseLine(const std::string& rawLine, int lineNo) {
 bool isUwfmgrScriptMarker(const std::string_view line) {
   const auto declaration = markerDeclaration(line);
   return declaration == kUwfmgrScriptMarker || declaration == kLegacyScriptPreamble.front();
+}
+
+bool isImportableUwfmgrLine(const std::string_view rawLine) {
+  const std::string trimmed = trim(std::string(rawLine));
+  if (isCommentLine(trimmed)) return false;
+  for (const auto& part : splitCommandChain(trimmed)) {
+    const std::string segment = trim(part);
+    if (isCommentLine(segment)) continue;
+    auto tokenized = tokenizeSegment(segment);
+    if (tokenized.tokens.empty()) continue;
+    // Keep any line that explicitly addresses uwfmgr/uwf (even if malformed) so
+    // the import report surfaces its syntax error instead of silently dropping it.
+    if (isExecutablePrefix(tokenized.tokens.front())) return true;
+    if (!tokenized.quotesBalanced) continue;
+    const auto parsed = parseUwfmgrArguments(tokenized.tokens);
+    if (parsed.kind != UwfmgrKind::Unknown && parsed.kind != UwfmgrKind::Help) return true;
+  }
+  return false;
 }
 std::string renderUwfmgrCommand(const UwfmgrCommand& cmd) {
   if (!isUwfmgrCommandRepresentable(cmd)) throw std::invalid_argument("uwfmgr command arguments cannot contain ASCII control characters");
@@ -241,13 +334,13 @@ std::string renderUwfmgrCommand(const UwfmgrCommand& cmd) {
     case UwfmgrKind::OverlayCommit:
       return "uwfmgr.exe overlay commit";
     case UwfmgrKind::VolumeProtect:
-      return std::format("uwfmgr.exe volume protect {}", quoteArg(a0));
+      return std::format("uwfmgr.exe volume protect {}", quoteVolumeOperand(a0));
     case UwfmgrKind::VolumeUnprotect:
-      return std::format("uwfmgr.exe volume unprotect {}", quoteArg(a0));
+      return std::format("uwfmgr.exe volume unprotect {}", quoteVolumeOperand(a0));
     case UwfmgrKind::VolumeProtectAll:
       return "uwfmgr.exe volume protect all";
     case UwfmgrKind::VolumeCreateSwapfile:
-      return std::format("uwfmgr.exe volume create-swapfile {}", quoteArg(a0));
+      return std::format("uwfmgr.exe volume create-swapfile {}", quoteVolumeOperand(a0));
     case UwfmgrKind::FileAddExclusion:
       return std::format("uwfmgr.exe file add-exclusion {}", quoteArg(a0));
     case UwfmgrKind::FileRemoveExclusion:
@@ -259,7 +352,6 @@ std::string renderUwfmgrCommand(const UwfmgrCommand& cmd) {
     default:
       return {};
   }
-  return {};
 }
 
 namespace {
@@ -299,6 +391,8 @@ std::string commandScript(const std::vector<UwfmgrCommand>& commands, const std:
       append(negativeGuard(chain));
     } else {
       append(":" + chainLabel(chain));
+      append(kRecordPositiveExit);
+      append(kRecordNegativeExit);
     }
   }
   for (const auto line : kScriptEpilogue) append(line);
@@ -315,36 +409,19 @@ std::vector<UwfmgrCommand> parseUwfmgrText(const std::string& text) {
   std::vector<std::string> lines;
   while (std::getline(ss, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    // Accept a BOM before a file marker, including blocks preceded by loader comments.
-    // Other framing changes remain noncanonical.
+    // Accept a signature at the start of the document or an embedded generated script.
     if (line.starts_with(utf8Bom)) {
       const std::string_view unmarked(line.data() + utf8Bom.size(), line.size() - utf8Bom.size());
-      if (unmarked == kUwfmgrScriptMarker || unmarked == kLegacyScriptPreamble.front()) line.erase(0, utf8Bom.size());
+      if (lines.empty() || unmarked == kUwfmgrScriptMarker || unmarked == kLegacyScriptPreamble.front()) line.erase(0, utf8Bom.size());
     }
     lines.push_back(std::move(line));
   }
   const auto appendLine = [&](const std::string& line, const int lineNo, const bool batch) {
-    const auto trimmed = trim(line);
-    if (trimmed.empty() || trimmed.starts_with('#') || trimmed.starts_with("::") || trimmed.starts_with("//")) {
+    if (isCommentLine(trim(line))) {
       out.push_back(parseLine(line, lineNo));
       return;
     }
-    std::vector<std::string> parts;
-    std::size_t start = 0;
-    bool quoted = false;
-    for (std::size_t index = 0; index < line.size(); ++index) {
-      const char c = line[index];
-      if (!quoted && c == '^' && index + 1 < line.size()) {
-        ++index;
-      } else if (c == '"') {
-        quoted = !quoted;
-      } else if (!quoted && c == '&' && index + 1 < line.size() && line[index + 1] == '&') {
-        parts.push_back(line.substr(start, index - start));
-        start = index + 2;
-        ++index;
-      }
-    }
-    parts.push_back(line.substr(start));
+    const auto parts = splitCommandChain(line);
     if (!tokenize(line).quotesBalanced) {
       auto invalid = parseLine(line, lineNo);
       invalid.parseError = ParseError::MalformedQuoting;
@@ -374,7 +451,11 @@ std::vector<UwfmgrCommand> parseUwfmgrText(const std::string& text) {
     return start + envelope.size() <= lines.size() &&
            std::equal(envelope.begin(), envelope.end(), std::next(lines.begin(), static_cast<std::vector<std::string>::difference_type>(start)));
   };
-  const auto parseGuardedBody = [&](const std::size_t begin, const std::size_t end) -> std::optional<std::vector<UwfmgrCommand>> {
+  struct GuardedBodyResult {
+    std::vector<UwfmgrCommand> commands;
+    std::optional<UwfmgrCommand> invalid;
+  };
+  const auto parseGuardedBody = [&](const std::size_t begin, const std::size_t end, const bool cumulativeExit) -> std::optional<GuardedBodyResult> {
     std::vector<UwfmgrCommand> commands;
     std::size_t chain = 1, index = begin;
     while (index < end) {
@@ -388,15 +469,26 @@ std::vector<UwfmgrCommand> parseUwfmgrText(const std::string& text) {
       for (;;) {
         if (index >= end) return {};
         const auto decoded = decodeBatchPercents(lines[index]);
-        if (!decoded) return {};
+        if (!decoded) {
+          auto invalid = parseLine(lines[index], static_cast<int>(index + 1));
+          invalid.parseError = ParseError::Unsupported;
+          return GuardedBodyResult{{}, std::move(invalid)};
+        }
         auto command = parseLine(*decoded, static_cast<int>(index + 1));
-        if (command.parseError != ParseError::None) return {};
+        if (command.parseError != ParseError::None) {
+          command.rawLine = lines[index];
+          return GuardedBodyResult{{}, std::move(command)};
+        }
         command.rawLine = lines[index];
         command.requiresPrevious = dependent;
         commands.push_back(std::move(command));
         ++index;
         if (index < end && lines[index] == ":" + chainLabel(chain)) {
           ++index;
+          if (cumulativeExit) {
+            if (index + 1 >= end || lines[index] != kRecordPositiveExit || lines[index + 1] != kRecordNegativeExit) return {};
+            index += 2;
+          }
           ++chain;
           break;
         }
@@ -405,24 +497,29 @@ std::vector<UwfmgrCommand> parseUwfmgrText(const std::string& text) {
         dependent = true;
       }
     }
-    return commands;
+    return GuardedBodyResult{std::move(commands), std::nullopt};
   };
   for (std::size_t index = 0; index < lines.size(); ++index) {
     if (isUwfmgrScriptMarker(lines[index])) {
       const bool guarded = markerDeclaration(lines[index]) == kUwfmgrScriptMarker;
-      const bool canonical = guarded ? matches(index, kScriptPreamble) : matches(index, kLegacyScriptPreamble);
+      const bool cumulativeGuarded = guarded && matches(index, kScriptPreamble);
+      const bool legacyGuarded = guarded && !cumulativeGuarded && matches(index, kLegacyGuardedPreamble);
+      const bool canonical = cumulativeGuarded || legacyGuarded || (!guarded && matches(index, kLegacyScriptPreamble));
       const auto start = index;
       auto end = index + 1;
-      while (end < lines.size() && !matches(end, kScriptEpilogue)) ++end;
+      const auto& epilogue = cumulativeGuarded ? kScriptEpilogue : kLegacyScriptEpilogue;
+      while (end < lines.size() && !matches(end, epilogue)) ++end;
       if (!guarded && canonical && end < lines.size()) {
         for (auto command = index + kLegacyScriptPreamble.size(); command < end; ++command) appendLine(lines[command], static_cast<int>(command + 1), true);
-        index = end + kScriptEpilogue.size() - 1;
+        index = end + epilogue.size() - 1;
         continue;
       }
-      const auto parsed =
-          guarded && canonical && end < lines.size() ? parseGuardedBody(index + kScriptPreamble.size(), end) : std::optional<std::vector<UwfmgrCommand>>{};
-      if (parsed) {
-        out.insert(out.end(), parsed->begin(), parsed->end());
+      const auto parsed = guarded && canonical && end < lines.size() ? parseGuardedBody(index + kScriptPreamble.size(), end, cumulativeGuarded)
+                                                                     : std::optional<GuardedBodyResult>{};
+      if (parsed && !parsed->invalid) {
+        out.insert(out.end(), parsed->commands.begin(), parsed->commands.end());
+      } else if (parsed && parsed->invalid) {
+        out.push_back(std::move(*parsed->invalid));
       } else {
         // Reject broken generated framing as a unit so dependency guards cannot be bypassed.
         auto invalid = parseLine(lines[start], static_cast<int>(start + 1));
@@ -430,7 +527,7 @@ std::vector<UwfmgrCommand> parseUwfmgrText(const std::string& text) {
         out.push_back(std::move(invalid));
       }
       if (end == lines.size()) break;
-      index = end + kScriptEpilogue.size() - 1;
+      index = end + epilogue.size() - 1;
       continue;
     }
     appendLine(lines[index], static_cast<int>(index + 1), false);

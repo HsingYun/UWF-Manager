@@ -11,6 +11,7 @@
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QLabel>
+#include <QLocale>
 #include <QMenu>
 #include <QScreen>
 #include <QSignalSpy>
@@ -29,13 +30,14 @@
 
 #include "domain/uwf/model/UwfModel.h"
 #include "foundation/logging/Log.h"
+#include "infrastructure/windows/compatibility/WindowsVersion.h"
 #include "presentation/appearance/I18n.h"
+#include "presentation/platform/windows/taskbar/OverlayTaskbarWidget.h"
+#include "presentation/platform/windows/taskbar/Win11TaskbarEnvironment.h"
+#include "presentation/platform/windows/taskbar/Win11TaskbarLayoutStrategy.h"
 #include "presentation/views/overlay/coordination/OverlayHub.h"
 #include "presentation/views/overlay/hud/OverlayFloatingWidget.h"
 #include "presentation/views/overlay/hud/OverlayHudRenderer.h"
-#include "presentation/views/overlay/hud/OverlayTaskbarWidget.h"
-#include "presentation/views/overlay/taskbar/Win11TaskbarEnvironment.h"
-#include "presentation/views/overlay/taskbar/Win11TaskbarLayoutStrategy.h"
 #include "support/windows/Win11TaskbarLayoutStrategyTestAccess.h"
 
 namespace uwf::ui {
@@ -342,7 +344,7 @@ class VisibilityInvariantMonitor final : public QObject {
 class ProductionUi final {
  public:
   ProductionUi() {
-    auto taskbar = std::make_unique<OverlayTaskbarWidget>();
+    auto taskbar = std::make_unique<OverlayTaskbarWidget>(true);
     taskbarView = taskbar.get();
     m_taskbar = std::move(taskbar);
     auto floating = std::make_unique<OverlayFloatingWidget>();
@@ -504,8 +506,7 @@ class WindowsTaskbarIntegrationTests final : public QObject {
     QVERIFY2(probe.availability == win11_taskbar::RuntimeAvailability::Available && probe.environment,
              "the Windows UI integration gate requires a live compatible Explorer taskbar");
     m_explorerTaskbar = probe.environment->taskbar;
-    OverlayTaskbarWidget compatibilityProbe;
-    QVERIFY2(compatibilityProbe.isCompatible(), "production taskbar strategy is incompatible with this Windows version");
+    QVERIFY2(windows::windowsVersionInfo().family == app::WindowsFamily::Windows11, "the Windows UI integration gate requires Windows 11");
   }
 
   void init() {
@@ -687,7 +688,7 @@ class WindowsTaskbarIntegrationTests final : public QObject {
 
     const auto probe = win11_taskbar::probeEnvironment();
     QVERIFY(probe.availability == win11_taskbar::RuntimeAvailability::Available && probe.environment);
-    Win11TaskbarLayoutStrategy strategy;
+    Win11TaskbarLayoutStrategy strategy(true);
     QVERIFY2(Win11TaskbarLayoutStrategyTestAccess::plantPartialParentCommit(strategy, host.windowHandle(), *probe.environment, host.size()),
              "failed to plant a partial parent-commit injection");
     QVERIFY(Win11TaskbarLayoutStrategyTestAccess::hasLiveAttachment(strategy));
@@ -1208,7 +1209,8 @@ class WindowsTaskbarIntegrationTests final : public QObject {
 
     QVERIFY(QCoreApplication::sendEvent(ui.taskbarView, &enter));
     QVERIFY(waitUntil([]() { return !visibleToolTipText().isEmpty(); }, 1500));
-    QCOMPARE(visibleToolTipText(), QStringLiteral("UWF Manager\n20% (1,024/5,120 MB)"));
+    const QLocale numbers;
+    QCOMPARE(visibleToolTipText(), QStringLiteral("UWF Manager\n%1% (%2/%3 MB)").arg(numbers.toString(20), numbers.toString(1024), numbers.toString(5120)));
 
     QVERIFY(openContextMenu(*ui.taskbarView));
     QVERIFY(waitUntil([]() { return visibleToolTipText().isEmpty(); }, 1000));

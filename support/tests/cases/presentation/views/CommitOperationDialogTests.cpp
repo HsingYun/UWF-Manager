@@ -19,6 +19,7 @@
 #include "presentation/appearance/I18n.h"
 #include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 #include "presentation/views/commit/CommitInteractionAdapter.h"
 #include "presentation/views/commit/CommitOperationDialog.h"
@@ -26,7 +27,6 @@
 #include "support/app/CommitScenario.h"
 #include "support/ui/DialogControls.h"
 #include "support/ui/LayoutSettling.h"
-#include "support/ui/LocalFileDialogs.h"
 #include "support/ui/TextLayoutChecks.h"
 #include "support/visual/AnimationClock.h"
 #include "support/visual/InkBounds.h"
@@ -44,8 +44,8 @@ class CommitOperationDialogTests final : public QObject {
     const auto directory = qEnvironmentVariable("UWF_TEST_SCREENSHOT_DIR");
     if (directory.isEmpty()) return;
     QDir().mkpath(directory);
-    const auto backdrop = dialog.property("systemBackdropActive");
-    dialog.setProperty("systemBackdropActive", false);
+    const bool backdrop = ui::isSystemBackdropActive(&dialog);
+    ui::setSystemBackdropActive(&dialog, false);
     const auto tag = appearance.isEmpty() ? QString::fromLatin1(QTest::currentDataTag()) : appearance;
     const auto frame = [&] {
       if (state == QStringLiteral("preparing") && test::visualComparisonEnabled()) {
@@ -55,7 +55,7 @@ class CommitOperationDialogTests final : public QObject {
       }
       return test::screenshot(dialog);
     }();
-    dialog.setProperty("systemBackdropActive", backdrop);
+    ui::setSystemBackdropActive(&dialog, backdrop);
     QVERIFY(frame.save(QDir(directory).filePath(QStringLiteral("commit-%1-%2.png").arg(tag, state))));
   }
   static void checkGeometry(ui::CommitOperationDialog& dialog) {
@@ -66,7 +66,7 @@ class CommitOperationDialogTests final : public QObject {
       if (widget->isVisible()) {
         QTRY_VERIFY2_WITH_TIMEOUT(dialog.rect().contains(QRect(widget->mapTo(&dialog, QPoint()), widget->size())), qUtf8Printable(widget->objectName()), 2000);
         QTRY_VERIFY2_WITH_TIMEOUT(widget->width() >= widget->fontMetrics().horizontalAdvance(widget->text()) +
-                                                         (widget->property("designRole").toString() == QLatin1String("link") ? 0 : 10),
+                                                         (ui::buttonRole(widget) == ui::ButtonRole::Link ? 0 : 10),
                                   qUtf8Printable(widget->objectName()), 2000);
       }
     for (const auto name : {"commitOperationDescription", "commitOperationCount"}) {
@@ -274,7 +274,8 @@ class CommitOperationDialogTests final : public QObject {
     QCOMPARE(finished.count(), 0);
     backend->releaseWrite = true;
     QTRY_COMPARE(model.phase(), Model::Phase::Canceled);
-    QCOMPARE(model.rows().size(), 1);
+    QCOMPARE(model.rows().size(), 2);
+    QCOMPARE(model.rows()[1].status, presentation::CommitRowStatus::NotProcessed);
     QCOMPARE(backend->writes.load(), 1);
     QVERIFY(dialog.closeButton()->isEnabled());
     QVERIFY(footer->isEnabled());
@@ -297,7 +298,7 @@ class CommitOperationDialogTests final : public QObject {
     request.target.path = QStringLiteral("C:\\A&B<one>\\long-literal-path");
     bool inspected = false;
     QVERIFY(test::driveModalDialog(
-        owner, [&] { ui::commitInteraction(&owner, {}, uwf::test::localFileDialogs()).run(request, backend); },
+        owner, [&] { ui::commitInteraction(&owner, {}, std::make_shared<simulation::FileDialogStub>()).run(request, backend); },
         [&](QDialog& active) {
           auto* dialog = qobject_cast<ui::CommitOperationDialog*>(&active);
           QVERIFY(dialog);
@@ -331,7 +332,7 @@ class CommitOperationDialogTests final : public QObject {
     destroyOwner.start();
     QElapsedTimer elapsed;
     elapsed.start();
-    ui::commitInteraction(owner.get(), {}, uwf::test::localFileDialogs()).run(backend->request(), backend);
+    ui::commitInteraction(owner.get(), {}, std::make_shared<simulation::FileDialogStub>()).run(backend->request(), backend);
     QVERIFY(elapsed.elapsed() < 1000);
     backend->tree->release = true;
     QVERIFY(QThreadPool::globalInstance()->waitForDone(2000));

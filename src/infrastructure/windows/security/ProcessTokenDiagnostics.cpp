@@ -2,7 +2,7 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "infrastructure/windows/security/ProcessTokenDiagnostics.h"
 
-#include "infrastructure/windows/errors/WindowsErrorText.h"
+#include "infrastructure/windows/errors/WindowsSystemError.h"
 
 // MinGW's sddl.h requires Win32 declarations first.
 // clang-format off
@@ -10,7 +10,6 @@
 #include <sddl.h>
 // clang-format on
 
-#include <QScopeGuard>
 #include <QStringList>
 #include <cstddef>
 #include <string>
@@ -19,30 +18,16 @@
 #include <vector>
 
 #include "infrastructure/windows/resources/UniqueHandle.h"
+#include "infrastructure/windows/security/TokenSecurity.h"
 
 namespace uwf::windows {
 
 namespace {
 
-using TokenInformationResult = std::variant<std::vector<BYTE>, DWORD>;
 using TextQueryResult = std::variant<QString, DWORD>;
 
 QString yesNo(const bool value) { return value ? QStringLiteral("yes") : QStringLiteral("no"); }
-
-TokenInformationResult tokenInformation(const HANDLE token, const TOKEN_INFORMATION_CLASS kind) {
-  DWORD bytes = 0;
-  if (GetTokenInformation(token, kind, nullptr, 0, &bytes)) return std::vector<BYTE>{};
-
-  const DWORD sizeQueryError = GetLastError();
-  if (sizeQueryError != ERROR_INSUFFICIENT_BUFFER) return sizeQueryError;
-
-  std::vector<BYTE> result(bytes);
-  if (!GetTokenInformation(token, kind, result.data(), bytes, &bytes)) {
-    const DWORD queryError = GetLastError();
-    return queryError;
-  }
-  return result;
-}
+QString errorText(const std::uint32_t code) { return QString::fromStdString(windowsErrorMessage(code)); }
 
 void addValue(std::vector<app::DiagnosticField>& fields, QString key, QString value) { fields.push_back({std::move(key), std::move(value)}); }
 
@@ -68,21 +53,20 @@ TextQueryResult accountName(const PSID sid) {
 }
 
 TextQueryResult sidText(const PSID sid) {
-  wchar_t* raw = nullptr;
-  if (!ConvertSidToStringSidW(sid, &raw)) {
+  LocalMemory<wchar_t> raw;
+  if (!ConvertSidToStringSidW(sid, raw.put())) {
     const DWORD error = GetLastError();
     return error;
   }
   if (!raw) return static_cast<DWORD>(ERROR_INVALID_DATA);
-  const auto releaseSid = qScopeGuard([raw] { LocalFree(raw); });
-  return QString::fromWCharArray(raw);
+  return QString::fromWCharArray(raw.get());
 }
 
 void addTextQueryResult(std::vector<app::DiagnosticField>& fields, const QString& key, const TextQueryResult& result) {
   if (const auto* value = std::get_if<QString>(&result))
     addValue(fields, key, *value);
   else
-    addValue(fields, key + QStringLiteral(".error"), windowsErrorText(std::get<DWORD>(result)));
+    addValue(fields, key + QStringLiteral(".error"), errorText(std::get<DWORD>(result)));
 }
 
 QString elevationTypeText(const TOKEN_ELEVATION_TYPE type) {
@@ -135,7 +119,7 @@ void appendFixedTokenValue(std::vector<app::DiagnosticField>& fields, const HAND
     return;
   }
   const DWORD error = GetLastError();
-  addValue(fields, key + QStringLiteral(".error"), windowsErrorText(error));
+  addValue(fields, key + QStringLiteral(".error"), errorText(error));
 }
 
 }  // namespace
@@ -145,20 +129,20 @@ std::vector<app::DiagnosticField> collectProcessTokenDiagnostics() {
   HANDLE rawToken = nullptr;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawToken)) {
     const DWORD error = GetLastError();
-    addValue(fields, QStringLiteral("token.error"), windowsErrorText(error));
+    addValue(fields, QStringLiteral("token.error"), errorText(error));
     return fields;
   }
   const windows::UniqueHandle token(rawToken);
 
-  const TokenInformationResult userResult = tokenInformation(token.get(), TokenUser);
-  if (const auto* user = std::get_if<std::vector<BYTE>>(&userResult); user && user->size() >= sizeof(TOKEN_USER)) {
-    const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(user->data());
+  std::vector<BYTE> userBuffer;
+  if (const DWORD userError = queryTokenBuffer(token.get(), TokenUser, userBuffer); userError != ERROR_SUCCESS) {
+    addValue(fields, QStringLiteral("user.error"), errorText(userError));
+  } else if (userBuffer.size() < sizeof(TOKEN_USER)) {
+    addValue(fields, QStringLiteral("user.error"), QStringLiteral("TokenUser returned no data"));
+  } else {
+    const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(userBuffer.data());
     addTextQueryResult(fields, QStringLiteral("user.account"), accountName(tokenUser->User.Sid));
     addTextQueryResult(fields, QStringLiteral("user.sid"), sidText(tokenUser->User.Sid));
-  } else if (const auto* error = std::get_if<DWORD>(&userResult)) {
-    addValue(fields, QStringLiteral("user.error"), windowsErrorText(*error));
-  } else {
-    addValue(fields, QStringLiteral("user.error"), QStringLiteral("TokenUser returned no data"));
   }
 
   TOKEN_ELEVATION elevation{};
@@ -169,9 +153,13 @@ std::vector<app::DiagnosticField> collectProcessTokenDiagnostics() {
   DWORD sessionId = 0;
   appendFixedTokenValue(fields, token.get(), TokenSessionId, QStringLiteral("session.id"), sessionId, [](const DWORD value) { return QString::number(value); });
 
-  const TokenInformationResult integrityResult = tokenInformation(token.get(), TokenIntegrityLevel);
-  if (const auto* integrity = std::get_if<std::vector<BYTE>>(&integrityResult); integrity && integrity->size() >= sizeof(TOKEN_MANDATORY_LABEL)) {
-    const auto* label = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(integrity->data());
+  std::vector<BYTE> integrityBuffer;
+  if (const DWORD integrityError = queryTokenBuffer(token.get(), TokenIntegrityLevel, integrityBuffer); integrityError != ERROR_SUCCESS) {
+    addValue(fields, QStringLiteral("integrity.error"), errorText(integrityError));
+  } else if (integrityBuffer.size() < sizeof(TOKEN_MANDATORY_LABEL)) {
+    addValue(fields, QStringLiteral("integrity.error"), QStringLiteral("TokenIntegrityLevel returned no data"));
+  } else {
+    const auto* label = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(integrityBuffer.data());
     if (IsValidSid(label->Label.Sid)) {
       const DWORD count = *GetSidSubAuthorityCount(label->Label.Sid);
       if (count != 0) {
@@ -182,25 +170,21 @@ std::vector<app::DiagnosticField> collectProcessTokenDiagnostics() {
     } else {
       addValue(fields, QStringLiteral("integrity.error"), QStringLiteral("TokenIntegrityLevel returned an invalid SID"));
     }
-  } else if (const auto* error = std::get_if<DWORD>(&integrityResult)) {
-    addValue(fields, QStringLiteral("integrity.error"), windowsErrorText(*error));
-  } else {
-    addValue(fields, QStringLiteral("integrity.error"), QStringLiteral("TokenIntegrityLevel returned no data"));
   }
 
-  const TokenInformationResult privilegesResult = tokenInformation(token.get(), TokenPrivileges);
-  const auto* privileges = std::get_if<std::vector<BYTE>>(&privilegesResult);
+  std::vector<BYTE> privilegesBuffer;
   constexpr std::size_t kPrivilegesHeaderSize = offsetof(TOKEN_PRIVILEGES, Privileges);
-  if (!privileges || privileges->size() < kPrivilegesHeaderSize) {
-    if (const auto* error = std::get_if<DWORD>(&privilegesResult))
-      addValue(fields, QStringLiteral("privileges.error"), windowsErrorText(*error));
-    else
-      addValue(fields, QStringLiteral("privileges.error"), QStringLiteral("TokenPrivileges returned no data"));
+  if (const DWORD privilegesError = queryTokenBuffer(token.get(), TokenPrivileges, privilegesBuffer); privilegesError != ERROR_SUCCESS) {
+    addValue(fields, QStringLiteral("privileges.error"), errorText(privilegesError));
+    return fields;
+  }
+  if (privilegesBuffer.size() < kPrivilegesHeaderSize) {
+    addValue(fields, QStringLiteral("privileges.error"), QStringLiteral("TokenPrivileges returned no data"));
     return fields;
   }
 
-  const auto* tokenPrivileges = reinterpret_cast<const TOKEN_PRIVILEGES*>(privileges->data());
-  const std::size_t availablePrivileges = (privileges->size() - kPrivilegesHeaderSize) / sizeof(LUID_AND_ATTRIBUTES);
+  const auto* tokenPrivileges = reinterpret_cast<const TOKEN_PRIVILEGES*>(privilegesBuffer.data());
+  const std::size_t availablePrivileges = (privilegesBuffer.size() - kPrivilegesHeaderSize) / sizeof(LUID_AND_ATTRIBUTES);
   if (tokenPrivileges->PrivilegeCount > availablePrivileges) {
     addValue(fields, QStringLiteral("privileges.error"), QStringLiteral("TokenPrivileges returned malformed data"));
     return fields;

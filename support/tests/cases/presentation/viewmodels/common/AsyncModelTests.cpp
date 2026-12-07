@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QLocale>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSignalSpy>
@@ -55,8 +56,11 @@ class AsyncModelTests final : public QObject {
   void completionMayStartANewerRequest();
   void logFilteringRetainsRawRecordsAndCompleteDetails();
   void logClearFailureRetainsTheLastCompleteSnapshot();
+  void logClearCancelsInFlightLoadBeforeModelReset();
   void logClearObserversKeepOwnershipAndTheNewestRequest_data();
   void logClearObserversKeepOwnershipAndTheNewestRequest();
+  void logClearDuringModelResetIsSerializedWithoutNestedReset();
+  void cancelDuringPublicationSuppressesStaleCompletion();
 };
 
 void AsyncModelTests::logClearObserversKeepOwnershipAndTheNewestRequest_data() {
@@ -136,7 +140,7 @@ void AsyncModelTests::overlayReloadDiscardsSupersededResults() {
   QCOMPARE(loaded.count(), 1);
   QCOMPARE(stopped.count(), 1);
   QVERIFY(failed.isEmpty());
-  QCOMPARE(model.entries().front().absolutePath, QStringLiteral("C:\\current.txt"));
+  QCOMPARE(model.index(0, 0).data(presentation::PathRole).toString(), QStringLiteral("C:\\current.txt"));
   QVERIFY(elapsed.elapsed() >= 1000);
 }
 
@@ -152,6 +156,11 @@ void AsyncModelTests::logReloadDiscardsSupersededResults() {
   };
   presentation::LogViewModel model(source);
   QAbstractItemModelTester contract(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+  connect(&model, &QAbstractItemModel::modelReset, this, [&] {
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(model.loadState(), presentation::ContentLoadState::Ready);
+    QVERIFY(!model.loading());
+  });
   QSignalSpy loaded(&model, &presentation::LogViewModel::loadingFinished);
   QSignalSpy failed(&model, &presentation::LogViewModel::loadFailed);
   QElapsedTimer elapsed;
@@ -278,7 +287,9 @@ void AsyncModelTests::backgroundResultsFollowModelThreadAffinity() {
   std::atomic<int> resets{0};
   const auto backgroundRead = std::make_shared<std::atomic<bool>>(false);
   std::atomic<bool> wrongThread{false};
-  QVector<app::OverlayFileEntry> publishedEntries;
+  QStringList publishedPaths;
+  bool firstIsMetadata = false;
+  QString mergedSize;
   if (overlay) {
     auto queries = test::overlayFilesQueryManager([backgroundRead, ownerThread = &owner](const QString&, std::stop_token) {
       *backgroundRead = QThread::currentThread() != ownerThread;
@@ -295,7 +306,9 @@ void AsyncModelTests::backgroundResultsFollowModelThreadAffinity() {
         files.get(), &presentation::OverlayFilesViewModel::entriesLoaded, this,
         [&, target = files.get()] {
           if (QThread::currentThread() != &owner) wrongThread = true;
-          publishedEntries = target->entries();
+          for (int row = 0; row < target->rowCount(); ++row) publishedPaths.append(target->index(row, 0).data(presentation::PathRole).toString());
+          firstIsMetadata = target->index(0, 0).data(presentation::SystemMetadataRole).toBool();
+          mergedSize = target->index(1, 2).data(presentation::FullTextRole).toString();
           ++delivered;
         },
         Qt::DirectConnection);
@@ -336,12 +349,9 @@ void AsyncModelTests::backgroundResultsFollowModelThreadAffinity() {
   QCOMPARE(resets.load(), 1);
   QVERIFY(!wrongThread.load());
   if (overlay) {
-    QCOMPARE(publishedEntries.size(), 3);
-    QCOMPARE(publishedEntries[0].absolutePath, QStringLiteral("C:\\$Mft"));
-    QVERIFY(publishedEntries[0].isSystemMetadata);
-    QCOMPARE(publishedEntries[1].absolutePath, QStringLiteral("C:\\Alpha.txt"));
-    QCOMPARE(publishedEntries[1].fileSize, qulonglong{12288});
-    QCOMPARE(publishedEntries[2].absolutePath, QStringLiteral("C:\\z.txt"));
+    QCOMPARE(publishedPaths, (QStringList{QStringLiteral("C:\\$Mft"), QStringLiteral("C:\\Alpha.txt"), QStringLiteral("C:\\z.txt")}));
+    QVERIFY(firstIsMetadata);
+    QCOMPARE(mergedSize, QLocale().toString(12.0, 'f', 1) + QStringLiteral(" KB"));
   }
 }
 
@@ -497,6 +507,106 @@ void AsyncModelTests::logClearFailureRetainsTheLastCompleteSnapshot() {
   QVERIFY(model.errorText().contains(QStringLiteral("clear rejected")));
   QCOMPARE(model.allRowsToText(), complete);
   QVERIFY(!model.loading());
+}
+void AsyncModelTests::logClearCancelsInFlightLoadBeforeModelReset() {
+  auto gate = std::make_shared<test::WorkerGate>();
+  const auto release = qScopeGuard([&] {
+    gate->release();
+    QThreadPool::globalInstance()->waitForDone(2000);
+  });
+  auto source = std::make_shared<ControlledLogSource>();
+  std::atomic_int reads{0};
+  source->read = [&, gate] {
+    if (++reads == 1) {
+      gate->wait({}, false);
+      return std::vector<std::string>{"[12:00 I main] stale"};
+    }
+    return std::vector<std::string>{};
+  };
+  presentation::LogViewModel model(source);
+  QSignalSpy finished(&model, &presentation::LogViewModel::loadingFinished);
+  model.reload();
+  QTRY_COMPARE(gate->started.load(), 1);
+  QVERIFY(model.loading());
+  bool sawResetDuringClear = false;
+  bool loadingDuringReset = true;
+  connect(&model, &QAbstractItemModel::modelReset, this, [&] {
+    if (!sawResetDuringClear) {
+      sawResetDuringClear = true;
+      loadingDuringReset = model.loading();
+    }
+  });
+  model.clear();
+  QVERIFY(sawResetDuringClear);
+  QVERIFY(!loadingDuringReset);
+  gate->release();
+  QTRY_COMPARE(finished.count(), 1);
+  QCOMPARE(model.rowCount(), 0);
+  QCOMPARE(model.loadState(), presentation::ContentLoadState::Empty);
+}
+void AsyncModelTests::logClearDuringModelResetIsSerializedWithoutNestedReset() {
+  auto source = std::make_shared<ControlledLogSource>();
+  std::atomic_int reads{0};
+  source->read = [&] {
+    return ++reads == 1 ? std::vector<std::string>{"[12:00 I main] stale"} : std::vector<std::string>{};
+  };
+  presentation::LogViewModel model(source);
+  QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+  QSignalSpy finished(&model, &presentation::LogViewModel::loadingFinished);
+  int resetDepth = 0;
+  int maxResetDepth = 0;
+  bool clearedOnce = false;
+  connect(&model, &QAbstractItemModel::modelAboutToBeReset, this, [&] {
+    maxResetDepth = std::max(maxResetDepth, ++resetDepth);
+    if (!clearedOnce) {
+      clearedOnce = true;
+      model.clear();
+    }
+  });
+  connect(&model, &QAbstractItemModel::modelReset, this, [&] { --resetDepth; });
+  model.reload();
+  QTRY_COMPARE(finished.count(), 1);
+  QCOMPARE(resetDepth, 0);
+  QCOMPARE(maxResetDepth, 1);
+  QCOMPARE(source->clears, 1);
+  QCOMPARE(model.rowCount(), 0);
+  QCOMPARE(model.loadState(), presentation::ContentLoadState::Empty);
+}
+void AsyncModelTests::cancelDuringPublicationSuppressesStaleCompletion() {
+  // 1. LogViewModel::cancelLoading() during modelAboutToBeReset aborts publication cleanly.
+  {
+    auto source = std::make_shared<ControlledLogSource>();
+    source->read = [] { return std::vector<std::string>{"[12:00 I main] late"}; };
+    presentation::LogViewModel model(source);
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    QSignalSpy finished(&model, &presentation::LogViewModel::loadingFinished);
+    QSignalSpy canceled(&model, &presentation::LogViewModel::loadingCanceled);
+    connect(&model, &QAbstractItemModel::modelAboutToBeReset, this, [&] { model.cancelLoading(); });
+    model.reload();
+    QTRY_COMPARE(canceled.count(), 1);
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(finished.count(), 0);
+    QCOMPARE(model.rowCount(), 0);
+    QCOMPARE(model.loadState(), presentation::ContentLoadState::Canceled);
+  }
+  // 2. OverlayFilesViewModel::cancelLoading() during modelAboutToBeReset aborts publication cleanly.
+  {
+    presentation::OverlayFilesViewModel model(
+        QStringLiteral("C:"), uwf::test::overlayFilesVolumeGuid(QStringLiteral("C:")),
+        uwf::test::overlayFilesQueryManager([](const QString&, std::stop_token) {
+          return QVector<app::OverlayFileEntry>{{QStringLiteral("\\late.txt"), {}, false, false, 64}};
+        }));
+    QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+    QSignalSpy loaded(&model, &presentation::OverlayFilesViewModel::entriesLoaded);
+    QSignalSpy stopped(&model, &presentation::OverlayFilesViewModel::loadingStopped);
+    connect(&model, &QAbstractItemModel::modelAboutToBeReset, this, [&] { model.cancelLoading(); });
+    model.startLoading();
+    QTRY_COMPARE(stopped.count(), 1);
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(loaded.count(), 0);
+    QCOMPARE(model.rowCount(), 0);
+    QCOMPARE(model.loadState(), presentation::ContentLoadState::Canceled);
+  }
 }
 }  // namespace
 

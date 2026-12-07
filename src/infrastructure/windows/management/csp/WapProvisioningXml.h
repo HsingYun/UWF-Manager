@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace uwf::windows::csp {
-enum class WapAction { GetValue, GetChildren, PutValue, AddCharacteristic, RemoveValue, RemoveCharacteristic };
+enum class WapAction { GetValue, GetChildren, PutValue, AddCharacteristic, RemoveValue };
 struct WapValue {
   QString datatype;
   QString text;

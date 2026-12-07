@@ -14,12 +14,17 @@
 
 namespace uwf::ui {
 namespace {
+
 class PopupAnchor final : public QObject {
+  Q_OBJECT
  public:
-  explicit PopupAnchor(QWidget* popup) : QObject(popup), m_popup(popup) {
+  explicit PopupAnchor(QWidget* popup) : QObject(popup), m_popup(popup), m_globalWatcher(new GlobalWatcher(*this)) {
     setObjectName(QStringLiteral("designPopupAnchor"));
-    qApp->installEventFilter(this);
+    popup->installEventFilter(this);
+    if (popup->isVisible()) attachGlobalFilter();
   }
+  ~PopupAnchor() override { detachGlobalFilter(); }
+
   void setAnchor(QWidget* anchor) {
     m_anchor = anchor;
     reposition();
@@ -27,39 +32,89 @@ class PopupAnchor final : public QObject {
 
  protected:
   bool eventFilter(QObject* object, QEvent* event) override {
-    if (m_positioning || !m_anchor || !m_popup) return false;
+    if (object != m_popup || !m_popup) return false;
     const auto type = event->type();
-    if (type != QEvent::Move && type != QEvent::Resize && type != QEvent::Show && type != QEvent::Hide && type != QEvent::LayoutDirectionChange &&
-        type != QEvent::ScreenChangeInternal && type != QEvent::EnabledChange)
-      return false;
-    auto* widget = qobject_cast<QWidget*>(object);
-    if (!widget || (widget != m_popup && widget != m_anchor && !widget->isAncestorOf(m_anchor))) return false;
-    if (widget != m_popup && (type == QEvent::Hide || (type == QEvent::EnabledChange && !m_anchor->isEnabled())))
-      m_popup->hide();
-    else
+    if (type == QEvent::Show) {
+      attachGlobalFilter();
       reposition();
+      if (m_anchor) m_anchor->update();
+    } else if (type == QEvent::Hide) {
+      detachGlobalFilter();
+      if (m_anchor) m_anchor->update();
+    } else if (type == QEvent::Resize || type == QEvent::LayoutDirectionChange || type == QEvent::ScreenChangeInternal) {
+      reposition();
+    }
     return false;
   }
 
  private:
+  class GlobalWatcher final : public QObject {
+   public:
+    explicit GlobalWatcher(PopupAnchor& owner) : QObject(&owner), m_owner(owner) {}
+
+   protected:
+    bool eventFilter(QObject* object, QEvent* event) override {
+      m_owner.handleGlobalEvent(object, event);
+      return false;
+    }
+
+   private:
+    PopupAnchor& m_owner;
+  };
+
+  void handleGlobalEvent(QObject* object, const QEvent* event) {
+    if (m_positioning || !m_anchor || !m_popup || !m_popup->isVisible() || object == m_popup) return;
+    const auto type = event->type();
+    if (type != QEvent::Move && type != QEvent::Resize && type != QEvent::Show && type != QEvent::Hide && type != QEvent::LayoutDirectionChange &&
+        type != QEvent::ScreenChangeInternal && type != QEvent::EnabledChange)
+      return;
+    const auto* widget = qobject_cast<const QWidget*>(object);
+    if (!widget || (widget != m_anchor && !widget->isAncestorOf(m_anchor))) return;
+    if (type == QEvent::Hide || (type == QEvent::EnabledChange && !m_anchor->isEnabled()))
+      m_popup->hide();
+    else
+      reposition();
+  }
+
+  void attachGlobalFilter() {
+    if (m_globalFilterInstalled || !qApp) return;
+    qApp->installEventFilter(m_globalWatcher);
+    m_globalFilterInstalled = true;
+  }
+
+  void detachGlobalFilter() {
+    if (!m_globalFilterInstalled) return;
+    if (qApp) qApp->removeEventFilter(m_globalWatcher);
+    m_globalFilterInstalled = false;
+  }
+
   void reposition() {
     if (m_positioning || !m_popup || !m_anchor || !m_popup->isVisible()) return;
     const QScopedValueRollback<bool> guard(m_positioning, true);
-    const QRect geometry = anchoredPopupGeometry(QRect(m_anchor->mapToGlobal(QPoint()), m_anchor->size()), m_popup->size(),
-                                                 m_anchor->screen()->availableGeometry(), m_anchor->layoutDirection());
+    const auto* screen = m_anchor->screen();
+    if (!screen) return;
+    const QRect geometry = anchoredPopupGeometry(QRect(m_anchor->mapToGlobal(QPoint()), m_anchor->size()), m_popup->size(), screen->availableGeometry(),
+                                                 m_anchor->layoutDirection());
     if (m_popup->geometry() != geometry) m_popup->setGeometry(geometry);
   }
+
   QPointer<QWidget> m_popup;
   QPointer<QWidget> m_anchor;
+  GlobalWatcher* m_globalWatcher;
   bool m_positioning = false;
+  bool m_globalFilterInstalled = false;
 };
+
 }  // namespace
+
 void bindPopupToAnchor(QWidget* popup, QWidget* anchor) {
-  auto* controller = popup->findChild<QObject*>(QStringLiteral("designPopupAnchor"), Qt::FindDirectChildrenOnly);
+  if (!popup) return;
+  auto* controller = popup->findChild<PopupAnchor*>(QStringLiteral("designPopupAnchor"), Qt::FindDirectChildrenOnly);
   if (!controller && !anchor) return;
   if (!controller) controller = new PopupAnchor(popup);
-  static_cast<PopupAnchor*>(controller)->setAnchor(anchor);
+  controller->setAnchor(anchor);
 }
+
 QRect anchoredPopupGeometry(const QRect& anchor, QSize preferredSize, const QRect& workArea, const Qt::LayoutDirection direction) {
   const int inset = std::min({design::popupScreenInset, std::max(0, (workArea.width() - 1) / 2), std::max(0, (workArea.height() - 1) / 2)});
   const QRect available = workArea.adjusted(inset, inset, -inset, -inset);
@@ -71,4 +126,7 @@ QRect anchoredPopupGeometry(const QRect& anchor, QSize preferredSize, const QRec
   top = std::clamp(top, available.top(), available.bottom() + 1 - preferredSize.height());
   return {QPoint(left, top), preferredSize};
 }
+
 }  // namespace uwf::ui
+
+#include "PopupPlacement.moc"

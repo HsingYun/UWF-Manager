@@ -6,18 +6,17 @@
 #include "application/overlay/contracts/OverlayPolicy.h"
 
 namespace uwf::app {
-enum class ConfigurationArea { Settings, OverlayPolicy };
 // Domain storage boundary. A prepared operation owns its worker dependencies.
 // Implementations route semantic changes and retain authoritative command
 // receipts. Unedited fields are observations, not implicit write intent.
 class ConfigurationRepository {
  public:
-  using WriteOperation = std::function<ConfigurationApplyResult(const OverlayPolicySnapshot&)>;
+  using SettingsWrite = std::function<ConfigurationApplyResult()>;
   virtual ~ConfigurationRepository() = default;
-  [[nodiscard]] virtual bool supports(ConfigurationArea area) const = 0;
   // Published observations only. Execution admission must not refresh a provider.
-  [[nodiscard]] virtual OverlayPolicySnapshot snapshot() const { return {}; }
-  [[nodiscard]] virtual WriteOperation prepareWrite(const ConfigurationPhase& phase, const ConfigurationPlan& plan) = 0;
+  [[nodiscard]] virtual OverlayPolicySnapshot publishedOverlayPolicy() const = 0;
+  [[nodiscard]] virtual SettingsWrite prepareSettings(const ConfigurationSettingsPhase& settings, const std::vector<core::VolumeRecord>& reviewedVolumes) = 0;
+  [[nodiscard]] virtual ConfigurationApplyResult applyOverlayPolicy(const OverlayPolicyDelta& changes, const OverlayPolicySnapshot& baseline) = 0;
   virtual void completeWrite(const ConfigurationApplyResult&) {}
 };
 }  // namespace uwf::app

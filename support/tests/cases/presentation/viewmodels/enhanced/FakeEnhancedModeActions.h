@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QPointer>
+#include <cstdint>
 #include <functional>
 #include <stdexcept>
 
@@ -21,6 +22,9 @@ class FakeEnhancedModeActions final : public app::EnhancedModeActions {
   bool failRead = false;
   bool failWrite = false;
   bool failPublish = false;
+  bool failPostChangeStatus = false;
+  bool removalLeavesRemnants = false;
+  QString postChangeStatusError = QStringLiteral("SCM post-change query failed");
   QString persistenceWarning;
   QString lastDescription;
   int starts = 0;
@@ -31,13 +35,19 @@ class FakeEnhancedModeActions final : public app::EnhancedModeActions {
   std::function<void()> onRead;
   std::function<void()> onPrepare;
   std::function<void()> onPublish;
-  app::EnhancedModeStatus status() const override {
+  void requestRefresh() override {
+    const auto generation = ++m_readGeneration;
+    const QPointer guard(this);
     const auto observed = current;
-    const bool failed = failRead;
     const auto callback = onRead;
-    if (callback) callback();
-    if (failed) throw std::runtime_error("SCM unavailable");
-    return observed;
+    try {
+      if (callback) callback();
+      if (guard && failRead) throw std::runtime_error("SCM unavailable");
+    } catch (...) {
+      if (guard && generation == m_readGeneration) emit refreshFailed(std::current_exception());
+      return;
+    }
+    if (guard && generation == m_readGeneration) emit statusChanged(observed);
   }
   ChangeWork prepareChange(const app::EnhancedModeAction action, const QString& description) override {
     if (action == app::EnhancedModeAction::Disable)
@@ -53,20 +63,37 @@ class FakeEnhancedModeActions final : public app::EnhancedModeActions {
     auto next = current;
     if (action == app::EnhancedModeAction::Remove) {
       next = {};
+      if (removalLeavesRemnants) {
+        auto& service = next.service.emplace();
+        service.exists = true;
+        service.registryPresent = true;
+      }
     } else if (action == app::EnhancedModeAction::Disable) {
       next.state = app::EnhancedModeState::Disabled;
-      next.automaticStart = false;
-      next.startupDisabled = true;
-      next.running = next.preshutdownAccepted = false;
+      auto& service = next.service ? *next.service : next.service.emplace();
+      service.config.automaticStart = false;
+      service.config.startupDisabled = true;
+      service.runtime.running = service.runtime.preshutdownAccepted = false;
     } else {
       next.state = app::EnhancedModeState::Enabled;
-      next.serviceExists = next.serviceRegistryPresent = true;
-      next.ownProcess = next.automaticStart = next.localSystemAccount = true;
-      next.executableMatches = next.preshutdownTimeoutConfigured = next.requiredPrivilegesConfigured = true;
-      next.running = next.preshutdownAccepted = true;
-      next.startupDisabled = false;
+      auto& service = next.service ? *next.service : next.service.emplace();
+      service.exists = service.registryPresent = true;
+      service.config.ownProcess = service.config.automaticStart = service.config.localSystemAccount = true;
+      service.config.executableMatches = service.config.preshutdownTimeoutConfigured = service.config.requiredPrivilegesConfigured = true;
+      service.runtime.running = service.runtime.preshutdownAccepted = true;
+      service.config.startupDisabled = false;
     }
-    ChangeWork work = [failed = failWrite, gate = gate, result = app::EnhancedModeChangeResult{next, persistenceWarning}] {
+    app::EnhancedModeChangeResult change;
+    if (!persistenceWarning.isEmpty()) {
+      change.persistenceFailure = app::OperationFailure{app::OperationFailureKind::Failed, app::WriteEffect::Uncertain, {}};
+      change.persistenceError = persistenceWarning;
+    }
+    if (failPostChangeStatus) {
+      change.statusReadError = postChangeStatusError;
+    } else {
+      change.status = next;
+    }
+    ChangeWork work = [failed = failWrite, gate = gate, result = std::move(change)] {
       if (gate) gate->wait();
       if (failed) throw std::runtime_error("write failed");
       return result;
@@ -76,14 +103,23 @@ class FakeEnhancedModeActions final : public app::EnhancedModeActions {
     return work;
   }
   void acceptChangeResult(app::EnhancedModeChangeResult& result) override {
-    current = result.status;
+    ++m_readGeneration;
     const bool failed = failPublish;
     const auto callback = onPublish;
     const QPointer guard(this);
+    if (!result.status) {
+      if (callback) callback();
+      if (failed) throw std::runtime_error("agent startup failed");
+      return;
+    }
+    current = *result.status;
     if (callback) callback();
     if (failed) throw std::runtime_error("agent startup failed");
     if (!guard) return;
     emit statusChanged(current);
   }
+
+ private:
+  std::uint64_t m_readGeneration = 0;
 };
 }  // namespace uwf::test::viewmodels

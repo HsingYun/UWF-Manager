@@ -12,6 +12,9 @@
 
 #include "application/uwf/UwfRequestPrecheck.h"
 #include "application/uwf/UwfStateUpdates.h"
+#include "domain/uwf/model/OverlayType.h"
+#include "domain/uwf/solvers/UwfFailureSolver.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 
 namespace uwf::test::state_consistency {
@@ -22,7 +25,7 @@ inline constexpr auto volumeD = "66666666-7777-8888-9999-aaaaaaaaaaaa";
 
 inline Fake::State initialState() {
   Fake::State state;
-  state.current.overlayType = static_cast<std::uint32_t>(OverlayType::Disk);
+  state.current.overlayType = static_cast<std::uint32_t>(core::OverlayType::Disk);
   state.current.maximumOverlaySize = 4096;
   state.current.warningThreshold = 400;
   state.current.criticalThreshold = 700;
@@ -31,35 +34,40 @@ inline Fake::State initialState() {
   state.current.volumes.emplace(volumeD, Fake::VolumeConfiguration{.volume = {volumeD, "D:", false, true, false}, .fileExclusions = {"\\Other"}});
   state.current.registryExclusions = {"HKEY_LOCAL_MACHINE\\SOFTWARE\\Existing"};
   state.next = state.current;
-  state.runtime.systemVolumeId = volumeC;
-  state.runtime.controlDevicePresent = true;
-  state.runtime.physicalVolumes = {{volumeC, {true, true}}, {volumeD, {true, true}}};
-  state.runtime.fileMaintenancePrefixes = {{volumeC, "C:"}, {volumeD, "D:"}};
+  state.runtime.host.systemVolumeId = volumeC;
+  state.runtime.host.controlDevicePresent = true;
+  state.runtime.host.physicalVolumes = {{volumeC, {true, true}}, {volumeD, {true, true}}};
+  state.runtime.host.fileMaintenancePrefixes = {{volumeC, "C:"}, {volumeD, "D:"}};
   return state;
 }
 
-inline UwfStateFacts observedFacts(const Fake& backend) { return backend.state(); }
+inline UwfStateFacts observedFacts(const Fake& backend) {
+  Fake machine(backend.snapshot());
+  UwfStateFacts facts;
+  if (auto read = simulation::readSimulatedUwfState(machine, machine, facts); read.failure) throw Error(*read.failure);
+  return facts;
+}
 
 class Comparison {
  public:
   std::string difference;
-  void fact(const Fact<std::vector<std::string>>& actual, const Fact<std::vector<std::string>>& expected, const std::string& name) {
-    if (!difference.empty() || !expected.value) return;
-    if (!actual.value) {
+  void fact(const std::optional<std::vector<std::string>>& actual, const std::optional<std::vector<std::string>>& expected, const std::string& name) {
+    if (!difference.empty() || !expected) return;
+    if (!actual) {
       difference = name;
       return;
     }
     // These collections describe membership, with duplicate entries and original
     // spelling preserved. Getter ordering is tested by CollectionContractTests.
-    auto actualEntries = *actual.value;
-    auto expectedEntries = *expected.value;
+    auto actualEntries = *actual;
+    auto expectedEntries = *expected;
     std::ranges::sort(actualEntries);
     std::ranges::sort(expectedEntries);
     if (actualEntries != expectedEntries) difference = name;
   }
   template <class T>
-  void fact(const Fact<T>& actual, const Fact<T>& expected, const std::string& name) {
-    if (difference.empty() && expected.value && actual.value != expected.value) difference = name;
+  void fact(const std::optional<T>& actual, const std::optional<T>& expected, const std::string& name) {
+    if (difference.empty() && expected && actual != expected) difference = name;
   }
   void bits(const BitFacts& actual, const BitFacts& expected, const std::string& name) {
     if (difference.empty() && (!actual.valid() || (actual.knownMask & expected.knownMask) != expected.knownMask ||
@@ -75,28 +83,29 @@ class Comparison {
     fact(actual.maximumOverlaySize, expected.maximumOverlaySize, prefix + ".maximumOverlaySize");
     fact(actual.savedMode, expected.savedMode, prefix + ".savedMode");
     fact(actual.registryExclusions, expected.registryExclusions, prefix + ".registryExclusions");
-    bits(actual.overlayFlags, expected.overlayFlags, prefix + ".overlayFlags");
-    if (difference.empty() && expected.volumesObserved && !actual.volumesObserved) difference = prefix + ".volumesObserved";
-    for (const auto& [id, volume] : expected.volumes) {
-      const auto found = actual.volumes.find(id);
-      if (found == actual.volumes.end()) {
-        if (difference.empty() && (volume.present.value != false || !actual.volumesObserved || volume.physicalDriveLetter.value))
-          difference = prefix + ".volumes[" + id + "]";
+    if (const auto* expectedBits = expected.overlayFlags.bits()) {
+      if (const auto* actualBits = actual.overlayFlags.bits())
+        bits(*actualBits, *expectedBits, prefix + ".overlayFlags");
+      else if (difference.empty() && expectedBits->knownMask != 0)
+        difference = prefix + ".overlayFlags";
+    }
+    if (difference.empty() && expected.volumes && !actual.volumes) difference = prefix + ".volumes";
+    if (!expected.volumes || !actual.volumes) return;
+    for (const auto& [id, volume] : *expected.volumes.present()) {
+      const auto* found = actual.volumes.find(id);
+      if (!found) {
+        if (difference.empty()) difference = prefix + ".volumes[" + id + "]";
         continue;
       }
       const auto name = prefix + ".volumes[" + id + "]";
-      fact(found->second.present, volume.present, name + ".present");
-      fact(found->second.protectedVolume, volume.protectedVolume, name + ".protectedVolume");
-      fact(found->second.bindByDriveLetter, volume.bindByDriveLetter, name + ".bindByDriveLetter");
-      fact(found->second.driveLetter, volume.driveLetter, name + ".driveLetter");
-      fact(found->second.physicalDriveLetter, volume.physicalDriveLetter, name + ".physicalDriveLetter");
-      fact(found->second.swapfileMarker, volume.swapfileMarker, name + ".swapfileMarker");
-      fact(found->second.fileExclusions, volume.fileExclusions, name + ".fileExclusions");
+      fact(found->protectedVolume, volume.protectedVolume, name + ".protectedVolume");
+      fact(found->bindByDriveLetter, volume.bindByDriveLetter, name + ".bindByDriveLetter");
+      fact(found->driveLetter, volume.driveLetter, name + ".driveLetter");
+      fact(found->swapfileMarker, volume.swapfileMarker, name + ".swapfileMarker");
+      fact(found->fileExclusions, volume.fileExclusions, name + ".fileExclusions");
     }
-    for (const auto& [id, volume] : actual.volumes) {
-      const auto found = expected.volumes.find(id);
-      const bool absent = found == expected.volumes.end() || found->second.present.value == false;
-      if (difference.empty() && expected.volumesObserved && absent && volume.present.value == true) difference = prefix + ".unexpectedVolume[" + id + "]";
+    for (const auto& entry : *actual.volumes.present()) {
+      if (difference.empty() && !expected.volumes.find(entry.first)) difference = prefix + ".unexpectedVolume[" + entry.first + "]";
     }
   }
   void state(const UwfStateFacts& actual, const UwfStateFacts& expected) {
@@ -114,21 +123,27 @@ class Comparison {
     COMPARE_RUNTIME(fullCommit);
     COMPARE_RUNTIME(shutdownPrivilegeAvailable);
     COMPARE_RUNTIME(currentControlSet);
-    COMPARE_RUNTIME(resetState);
+    fact(actual.runtime.resetState.observedValue(), expected.runtime.resetState.observedValue(), "Runtime.resetState");
     COMPARE_RUNTIME(warningThreshold);
     COMPARE_RUNTIME(criticalThreshold);
     COMPARE_RUNTIME(servicingStatus);
-    COMPARE_RUNTIME(savedServicingFilter);
-    COMPARE_RUNTIME(protectScope);
 #undef COMPARE_RUNTIME
+    if (expected.runtime.savedServicingFilter != SavedFilterState::Unknown &&
+        actual.runtime.savedServicingFilter != expected.runtime.savedServicingFilter && difference.empty())
+      difference = "Runtime.savedServicingFilter";
+    if (const auto* expectedScope = knownProtectScope(expected.runtime)) {
+      const auto* actualScope = knownProtectScope(actual.runtime);
+      fact(actualScope ? std::optional{*actualScope} : std::nullopt, std::optional{*expectedScope}, "Runtime.protectScope");
+    }
     bits(actual.runtime.romDisposition, expected.runtime.romDisposition, "Runtime.romDisposition");
     for (const auto& [id, target] : expected.targets) {
-      if (!target.volumeEligibility.value) continue;
+      if (!target.volumeEligibility && !target.physicalDriveLetters) continue;
       const auto found = actual.targets.find(id);
       if (found == actual.targets.end()) {
         if (difference.empty()) difference = "physicalTarget[" + id + "]";
       } else {
         fact(found->second.volumeEligibility, target.volumeEligibility, "physicalTarget[" + id + "].eligibility");
+        fact(found->second.physicalDriveLetters, target.physicalDriveLetters, "physicalTarget[" + id + "].physicalDriveLetters");
       }
     }
   }
@@ -143,29 +158,15 @@ struct Fixture {
   app::PrecheckedUwf system;
   explicit Fixture(Fake::State initial)
       : native(std::make_shared<Fake>(std::move(initial))),
-        system(native->rawBackend(), {}, true, [backend = native, count = refreshes](const Uwf& source, const Context& context) {
-          ++count->value;
-          auto result = app::refreshUwfState(source, context);
-          auto state = source.state();
-          const auto host = observedFacts(*backend);
-          // Do not copy Current/Next or getter-backed fields: the basic refresh
-          // and primitive receipts must publish those themselves.
-          state.administrator = host.administrator;
-          state.systemVolumeId = host.systemVolumeId;
-          state.capturedSettingsAvailable = host.capturedSettingsAvailable;
-          state.runtime.controlDevicePresent = host.runtime.controlDevicePresent;
-          state.runtime.romDisposition = host.runtime.romDisposition;
-          state.runtime.hiberFile = host.runtime.hiberFile;
-          state.runtime.hormVolumesProtected = host.runtime.hormVolumesProtected;
-          state.runtime.shutdownPrivilegeAvailable = host.runtime.shutdownPrivilegeAvailable;
-          state.runtime.currentControlSet = host.runtime.currentControlSet;
-          state.runtime.servicingStatus = host.runtime.servicingStatus;
-          state.runtime.savedServicingFilter = host.runtime.savedServicingFilter;
-          source.updateState(std::move(state));
-          return result;
-        }) {
-    system.updateState(observedFacts(*native));
+        system(native, &compat::inferUwfRequestFailure,
+               [backend = native, count = refreshes](const UwfTransport& source, UwfStateFacts& state, const Context& context) {
+                 ++count->value;
+                 return simulation::readSimulatedUwfState(*backend, source, state, context);
+               }) {
+    if (auto read = system.refreshState(); read.failure) throw Error(*read.failure);
+    refreshes->value = 0;
     native->clearTrace();
+    native->clearPrimitiveRequests();
   }
   std::string difference() const {
     Comparison comparison;

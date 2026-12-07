@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "domain/uwf/model/OverlayType.h"
 #include "infrastructure/uwf/routing/FallbackUwf.h"
 #include "infrastructure/uwf/windows/wmi/WmiUwfBackend.h"
 #include "infrastructure/windows/management/wmi/WmiError.h"
@@ -88,6 +89,7 @@ class Provider final : public WmiOperations {
   mutable std::vector<windows::wmi::WmiPutMode> putModes;
   mutable int inventoryReads = 0;
   mutable int reads = 0;
+  mutable int projectionQueries = 0, locatableQueries = 0;
   mutable int connections = 0, classProbes = 0;
   std::set<std::string> missingClasses;
   mutable int postWriteReads = 0;
@@ -96,6 +98,8 @@ class Provider final : public WmiOperations {
   bool servicingRestoreSucceeds = true;
   mutable std::exception_ptr queryFailure, invocationFailure;
   std::exception_ptr exactFailure;
+  bool emptyFindObject = false;
+  std::set<std::string> emptyFindObjectPaths;
   std::map<std::string, WmiRow> exactRows;
   std::set<std::string> omittedVolumePaths;
   mutable std::vector<std::string> objectReads;
@@ -109,7 +113,7 @@ class Provider final : public WmiOperations {
     for (auto& [name, values] : tables) {
       (void)name;
       for (auto& value : values)
-        if (value.at("__PATH").toString() == path) return value;
+        if (const auto found = value.find("__PATH"); found != value.end() && found->second.isValid() && found->second.toString() == path) return value;
     }
     throw windows::wmi::WmiInfrastructureError(static_cast<std::int32_t>(windows::wmi::WmiErrorCode::NotFound), "find fixture row");
   }
@@ -119,16 +123,27 @@ class Provider final : public WmiOperations {
     ++classProbes;
     return missingClasses.contains(name) ? windows::wmi::WmiClassStatus::Missing : windows::wmi::WmiClassStatus::Present;
   }
-  std::vector<WmiRow> query(const std::string& query) const override { return queryInstances(query); }
-  std::vector<WmiRow> queryInstances(const std::string& query) const override {
+  std::vector<WmiRow> query(const std::string& wql, std::stop_token = {}) const override {
+    ++projectionQueries;
+    return executeQuery(wql);
+  }
+  std::vector<WmiRow> queryInstances(const std::string& wql, std::stop_token = {}) const override {
+    ++locatableQueries;
+    return executeQuery(wql);
+  }
+  std::vector<WmiRow> executeQuery(const std::string& wql) const {
     ++reads;
-    queries.push_back(query);
+    queries.push_back(wql);
     if (!methods.empty()) ++postWriteReads;
     if (queryFailure) std::rethrow_exception(queryFailure);
-    const auto name = query.substr(std::string("SELECT * FROM ").size());
+    const auto name = wql.substr(std::string("SELECT * FROM ").size());
     if (name == "UWF_Volume") ++inventoryReads;
     auto rows = tables.at(name);
-    if (name == "UWF_Volume") std::erase_if(rows, [this](const WmiRow& row) { return omittedVolumePaths.contains(row.at("__PATH").toString()); });
+    if (name == "UWF_Volume")
+      std::erase_if(rows, [this](const WmiRow& row) {
+        const auto found = row.find("__PATH");
+        return found != row.end() && found->second.isValid() && omittedVolumePaths.contains(found->second.toString());
+      });
     if (afterQuery) afterQuery();
     return rows;
   }
@@ -145,6 +160,13 @@ class Provider final : public WmiOperations {
       return row(current ? "volume-current" : "volume-next");
     }
     return row(path);
+  }
+  std::optional<WmiRow> findObject(const std::string& path) const override {
+    if (emptyFindObject || emptyFindObjectPaths.contains(path)) {
+      objectReads.push_back(path);
+      return std::nullopt;
+    }
+    return getObject(path);
   }
   WmiMethodOutput invokeMethod(const std::string& path, const std::string& method, const WmiRow& inputs) const override {
     paths.push_back(path);
@@ -172,8 +194,8 @@ class Provider final : public WmiOperations {
               if (*servicingState.savedFilter) row("filter")["NextEnabled"] = WireValue::fromBool(true);
               servicingState.status = 2;
             } else {
-              // The captured final SetStatusEx receipt can be S_OK even when
-              // restoration failed. Record the actual Failed runtime state.
+              // Servicing exit can report success even when restoration failed.
+              // Record the actual Failed runtime state.
               servicingState.status = 3;
             }
           }
@@ -227,8 +249,8 @@ class AcceptingBackend final : public Backend {
  public:
   mutable int writes = 0;
   std::string name() const override { return "fallback-fixture"; }
-  Capability probe(const Request&) const override { return {Support::Supported, {}}; }
-  Response execute(const Request&, const Context&) const override {
+  Capability probeImpl(const Request&) const override { return {Support::Supported, {}}; }
+  Response dispatch(const Request&, const Context&) const override {
     ++writes;
     return Response::success(std::monostate{}, Effect::Confirmed);
   }
@@ -258,6 +280,27 @@ class WmiUwfBackendTests final : public QObject {
   enum class RegistryMaintenanceOperation { CommitValue, DeleteKey, DeleteValue };
   Q_ENUM(RegistryMaintenanceOperation)
  private slots:
+  void refreshCoalescesDiscoveryAndRowsWithinOneObservation() {
+    Provider provider;
+    const FallbackUwf route({std::make_shared<WmiUwfBackend>(provider)});
+    const GetBoolean request{BooleanProperty::FilterEnabled, Session::Current};
+    const UwfTransport::ReadBatch first(route);
+    QCOMPARE(first.read(request).value, Value{false});
+    QCOMPARE(first.read(GetBoolean{BooleanProperty::FilterEnabled, Session::Next}).value, Value{true});
+    QCOMPARE(provider.classProbes, 1);
+    QCOMPARE(provider.queries, std::vector<std::string>{"SELECT * FROM UWF_Filter"});
+    provider.missingClasses.insert("UWF_Filter");
+    QCOMPARE(route.probe(request).support, Support::Unsupported);
+    provider.missingClasses.clear();
+    provider.row("filter")["CurrentEnabled"] = WireValue::fromBool(true);
+    const UwfTransport::ReadBatch next(route);
+    QCOMPARE(next.read(request).value, Value{true});
+    QCOMPARE(first.read(request).value, Value{false});
+    const auto write = first.read(SetBoolean{BooleanProperty::FilterEnabled, false});
+    QVERIFY(write.failure);
+    QCOMPARE(write.failure->kind, ErrorKind::InvalidArgument);
+    QVERIFY(provider.methods.empty());
+  }
   void mappedCommandReceiptsKeepTheirSpecificWireTarget_data() {
     QTest::addColumn<Request>("request");
     QTest::addColumn<QString>("target");
@@ -279,11 +322,14 @@ class WmiUwfBackendTests final : public QObject {
           << Request{EditRegistryExclusion{registryKey, action}} << QStringLiteral("registry-next") << method << QStringLiteral("RegistryKey")
           << QString::fromLatin1(registryKey);
     }
+    QTest::newRow("remove-legacy-literal-file-exclusion")
+        << Request{EditFileExclusion{volumeId, R"(D:\Legacy)", ExclusionAction::Remove}} << QStringLiteral("volume-next") << QStringLiteral("RemoveExclusion")
+        << QStringLiteral("FileName") << QStringLiteral("D:\\Legacy");
     QTest::newRow("file-commit-current-off") << Request{CommitFile{volumeId, "\\Wire"}} << QStringLiteral("volume-current") << QStringLiteral("CommitFile")
                                              << QStringLiteral("FileName") << QStringLiteral("\\Wire");
     QTest::newRow("registry-commit-current-off") << Request{CommitRegistry{registryKey, std::string("Named")}} << QStringLiteral("registry-current")
                                                  << QStringLiteral("CommitRegistry") << QStringLiteral("RegistryKey") << QString::fromLatin1(registryKey);
-    QTest::newRow("registration") << Request{AddVolume{volumeId, "C:"}} << QStringLiteral("UWF_Volume") << QStringLiteral("PutInstance")
+    QTest::newRow("registration") << Request{AddVolume{volumeId, "c:"}} << QStringLiteral("UWF_Volume") << QStringLiteral("PutInstance")
                                   << QStringLiteral("VolumeName") << QString::fromLatin1(volumeName);
   }
   void mappedCommandReceiptsKeepTheirSpecificWireTarget() {
@@ -303,7 +349,11 @@ class WmiUwfBackendTests final : public QObject {
           }
         },
         request);
-    const auto response = provider.backend().execute(request);
+    UwfStateFacts adminFacts;
+    adminFacts.administrator = true;
+    Context context;
+    if (std::holds_alternative<Power>(request)) context.facts = &adminFacts;
+    const auto response = provider.backend().execute(request, context);
     QVERIFY2(response.succeeded(), response.failure ? response.failure->message.c_str() : "command failed");
     QCOMPARE(response.effect, Effect::Confirmed);
     QVERIFY(std::holds_alternative<std::monostate>(response.value));
@@ -422,8 +472,48 @@ class WmiUwfBackendTests final : public QObject {
     QCOMPARE(provider.row(target.toStdString()).at(field.toStdString()).toUInt(), value);
     QCOMPARE(provider.postWriteReads, 0);
   }
-  void platformErrorsRetainTheirContextAndOriginalCode_data() {
+  void methodReturnValuesFollowTheProviderContract_data() {
+    QTest::addColumn<Request>("request");
+    QTest::addColumn<QString>("method");
     QTest::addColumn<std::uint32_t>("code");
+    QTest::addColumn<int>("kind");
+    const Request disable{SetBoolean{BooleanProperty::FilterEnabled, false}};
+    const auto mi = [&](const char* label, std::uint32_t code, ErrorKind kind) {
+      QTest::newRow(label) << disable << QStringLiteral("Disable") << code << int(kind);
+    };
+    mi("mi-failed", 1, ErrorKind::Failed);
+    mi("mi-access-denied", 2, ErrorKind::AccessDenied);
+    mi("mi-invalid-parameter", 4, ErrorKind::InvalidArgument);
+    mi("mi-not-found", 6, ErrorKind::NotFound);
+    mi("mi-not-supported", 7, ErrorKind::Unsupported);
+    mi("mi-already-exists", 11, ErrorKind::Conflict);
+    mi("mi-method-not-available", 16, ErrorKind::Conflict);
+    mi("mi-server-limits-exceeded", 27, ErrorKind::ResourceExhausted);
+    mi("unknown-mi-value", 183, ErrorKind::Failed);
+    QTest::newRow("maximum-size-mi") << Request{SetNumber{NumberProperty::MaximumOverlaySize, 1024}} << QStringLiteral("SetMaximumSize") << 2u
+                                    << int(ErrorKind::AccessDenied);
+    QTest::newRow("warning-hresult") << Request{SetNumber{NumberProperty::WarningThreshold, 256}} << QStringLiteral("SetWarningThreshold") << 0x80070002u
+                                     << int(ErrorKind::NotFound);
+    QTest::newRow("critical-hresult") << Request{SetNumber{NumberProperty::CriticalThreshold, 512}} << QStringLiteral("SetCriticalThreshold") << 0x80070005u
+                                      << int(ErrorKind::AccessDenied);
+  }
+  void methodReturnValuesFollowTheProviderContract() {
+    QFETCH(Request, request);
+    QFETCH(QString, method);
+    QFETCH(std::uint32_t, code);
+    QFETCH(int, kind);
+    Provider provider;
+    provider.invocationFailure = std::make_exception_ptr(windows::wmi::WmiProviderError(code, method.toStdString()));
+    const auto result = provider.backend().execute(request);
+    QVERIFY(result.failure);
+    QCOMPARE(provider.methods, std::vector<std::string>{method.toStdString()});
+    QCOMPARE(result.failure->kind, static_cast<ErrorKind>(kind));
+    QCOMPARE(result.effect, Effect::Uncertain);
+    QCOMPARE(result.failure->diagnostics.size(), std::size_t{1});
+    QCOMPARE(result.failure->diagnostics.front().code, std::int64_t{code});
+  }
+  void infrastructureHresultsRetainTheirContextAndOriginalCode_data() {
+    QTest::addColumn<std::int32_t>("code");
     QTest::addColumn<bool>("writing");
     QTest::addColumn<int>("kind");
     struct NativeFailure {
@@ -441,24 +531,28 @@ class WmiUwfBackendTests final : public QObject {
                            NativeFailure{5, ErrorKind::AccessDenied, ErrorKind::AccessDenied},
                            NativeFailure{87, ErrorKind::InvalidArgument, ErrorKind::InvalidArgument},
                            NativeFailure{1805, ErrorKind::Conflict, ErrorKind::Conflict}};
-    for (const auto& item : cases)
-      for (const bool writing : {false, true})
-        for (const bool hresult : {false, true}) {
-          const auto code = hresult ? 0x80070000u | item.code : item.code;
-          QTest::newRow(qUtf8Printable(QStringLiteral("%1-%2-%3").arg(code).arg(writing ? "write" : "read").arg(hresult ? "HRESULT" : "Win32")))
-              << code << writing << int(writing ? item.operation : item.observation);
-        }
+    for (const bool writing : {false, true}) {
+      for (const auto& item : cases) {
+        QTest::newRow(qPrintable(QStringLiteral("win32-%1-%2").arg(item.code).arg(writing ? "write" : "read")))
+            << static_cast<std::int32_t>(0x80070000u | item.code) << writing << int(writing ? item.operation : item.observation);
+      }
+      QTest::newRow(writing ? "wbem-denied-write" : "wbem-denied-read")
+          << static_cast<std::int32_t>(windows::wmi::WmiErrorCode::AccessDenied) << writing << int(ErrorKind::AccessDenied);
+      QTest::newRow(writing ? "wbem-timeout-write" : "wbem-timeout-read")
+          << static_cast<std::int32_t>(windows::wmi::WmiErrorCode::TimedOut) << writing << int(ErrorKind::Unavailable);
+      QTest::newRow(writing ? "wbem-provider-timeout-write" : "wbem-provider-timeout-read")
+          << static_cast<std::int32_t>(windows::wmi::WmiErrorCode::ProviderTimedOut) << writing << int(ErrorKind::Unavailable);
+    }
   }
-  void platformErrorsRetainTheirContextAndOriginalCode() {
-    QFETCH(std::uint32_t, code);
+  void infrastructureHresultsRetainTheirContextAndOriginalCode() {
+    QFETCH(std::int32_t, code);
     QFETCH(bool, writing);
     QFETCH(int, kind);
     Provider provider;
-    const auto failure = std::make_exception_ptr(windows::wmi::WmiProviderError(code, writing ? "Disable" : "GetFilter"));
     if (writing)
-      provider.invocationFailure = failure;
+      provider.invocationFailure = std::make_exception_ptr(windows::wmi::WmiInvocationUncertain(code, "Disable"));
     else
-      provider.queryFailure = failure;
+      provider.queryFailure = std::make_exception_ptr(windows::wmi::WmiInfrastructureError(code, "query UWF_Filter"));
     const Request request =
         writing ? Request{SetBoolean{BooleanProperty::FilterEnabled, false}} : Request{GetBoolean{BooleanProperty::FilterEnabled, Session::Current}};
     const auto result = provider.backend().execute(request);
@@ -542,7 +636,7 @@ class WmiUwfBackendTests final : public QObject {
         add(GetBoolean{item.property, session}, Value{current ? item.current : item.next}, scope,
             item.property != BooleanProperty::OverlayCommit && item.property != BooleanProperty::RegistryChangesAlwaysPersisted);
       for (const auto& item : numbers) add(GetNumber{item.property, session}, Value{current ? item.current : item.next}, scope, item.supported);
-      add(GetVolumes{session}, Value{std::vector<Volume>{}}, scope, false);
+      add(GetVolumes{session}, Value{VolumeInventory{{{volumeId, "C:", current, !current, false}}, false}}, scope);
       add(GetVolumeProperty{volumeId, VolumeProperty::Protected, session}, Value{current}, scope);
       add(GetVolumeProperty{volumeId, VolumeProperty::BindByDriveLetter, session}, Value{!current}, scope);
       add(GetFileExclusions{volumeId, session}, Value{current ? std::vector<std::string>{"\\Current", "\\Literal%20"} : std::vector<std::string>{"\\Next"}},
@@ -624,8 +718,8 @@ class WmiUwfBackendTests final : public QObject {
   void hormEnableUsesTheCompleteProviderWithoutPublicFlags_data() {
     QTest::addColumn<quint32>("rawStatus");
     QTest::newRow("complete-success") << quint32{0};
-    QTest::newRow("raw-access-denied") << quint32{0x80070005u};
-    QTest::newRow("raw-invalid-state") << quint32{0x8007070du};
+    QTest::newRow("mi-access-denied") << quint32{2};
+    QTest::newRow("mi-failed") << quint32{1};
   }
   void hormEnableUsesTheCompleteProviderWithoutPublicFlags() {
     QFETCH(quint32, rawStatus);
@@ -644,8 +738,7 @@ class WmiUwfBackendTests final : public QObject {
     QCOMPARE(provider.postWriteReads, 0);
     QCOMPARE(provider.row("filter").at("HORMEnabled").toBool(), rawStatus == 0);
     if (rawStatus) {
-      QCOMPARE(result.failure->kind, rawStatus == 0x80070005u ? ErrorKind::AccessDenied : ErrorKind::Conflict);
-      // WMI ReturnValue is UInt32; do not sign-extend it as a COM HRESULT.
+      QCOMPARE(result.failure->kind, rawStatus == 2 ? ErrorKind::AccessDenied : ErrorKind::Failed);
       QCOMPARE(result.failure->diagnostics.front().code, std::int64_t{rawStatus});
       QVERIFY(result.failure->diagnostics.front().detail.find("original complete HORM workflow rejection") != std::string::npos);
     }
@@ -807,7 +900,7 @@ class WmiUwfBackendTests final : public QObject {
         provider.queryFailure = std::make_exception_ptr(std::runtime_error("read failed"));
         break;
       case Fault::Provider:
-        provider.invocationFailure = std::make_exception_ptr(windows::wmi::WmiProviderError(5, "Disable"));
+        provider.invocationFailure = std::make_exception_ptr(windows::wmi::WmiProviderError(2, "Disable"));
         break;
       case Fault::MissingMethod:
         provider.invocationFailure =
@@ -846,6 +939,19 @@ class WmiUwfBackendTests final : public QObject {
       QCOMPARE(response.succeeded(), missing);
       QCOMPARE(second->writes, missing ? 1 : 0);
     }
+  }
+  void malformedWriteOutputPreservesTheProtocolFailureAndStopsFallback() {
+    Provider provider;
+    windows::wmi::WmiDecodeError failure("Disable", "missing ReturnValue");
+    failure.markWriteUncertain();
+    provider.invocationFailure = std::make_exception_ptr(failure);
+    auto fallback = std::make_shared<AcceptingBackend>();
+    const auto response = FallbackUwf({std::make_shared<WmiUwfBackend>(provider), fallback}).execute(SetBoolean{BooleanProperty::FilterEnabled, false});
+    QVERIFY(response.failure);
+    QCOMPARE(response.failure->kind, ErrorKind::Protocol);
+    QCOMPARE(response.effect, Effect::Uncertain);
+    QCOMPARE(provider.methods, std::vector<std::string>{"Disable"});
+    QCOMPARE(fallback->writes, 0);
   }
   void booleanWritesUseOnlyTheirProviderReceipt_data() {
     QTest::addColumn<int>("property");
@@ -914,12 +1020,13 @@ class WmiUwfBackendTests final : public QObject {
         provider.queryFailure = std::make_exception_ptr(windows::wmi::WmiInfrastructureError(
             static_cast<std::int32_t>(windows::wmi::WmiErrorCode::AccessDenied), "confirmation read", "original observation rejection"));
       };
-    if (fault == 3) provider.afterWrite = [] { throw windows::wmi::WmiProviderError(5, "configuration write", "original write rejection"); };
+    constexpr auto denied = static_cast<std::int32_t>(windows::wmi::WmiErrorCode::AccessDenied);
+    if (fault == 3) provider.afterWrite = [] { throw windows::wmi::WmiInvocationUncertain(denied, "configuration write", "original write rejection"); };
     const std::array requests{Request{SetBoolean{BooleanProperty::FilterEnabled, false}},
                               Request{SetBoolean{BooleanProperty::HormEnabled, true}},
                               Request{SetBoolean{BooleanProperty::ServicingEnabled, true}},
                               Request{SetBoolean{BooleanProperty::PersistDomainSecretKey, true}},
-                              Request{SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(OverlayType::Disk)}},
+                              Request{SetNumber{NumberProperty::OverlayType, static_cast<std::uint32_t>(core::OverlayType::Disk)}},
                               Request{SetNumber{NumberProperty::MaximumOverlaySize, 4096}},
                               Request{SetNumber{NumberProperty::WarningThreshold, 256}},
                               Request{SetVolume{volumeId, VolumeProperty::Protected, true}},
@@ -945,7 +1052,8 @@ class WmiUwfBackendTests final : public QObject {
     const std::string targetClass = classes.at(static_cast<std::size_t>(operation));
     QCOMPARE(provider.queries, targetClass.empty() ? std::vector<std::string>{} : std::vector<std::string>{"SELECT * FROM " + targetClass});
     if (fault == 3) {
-      QCOMPARE(response.failure->diagnostics.front().code, std::int64_t{5});
+      QCOMPARE(response.failure->kind, ErrorKind::AccessDenied);
+      QCOMPARE(response.failure->diagnostics.front().code, std::int64_t{denied});
       QVERIFY(response.failure->diagnostics.front().detail.find("original write rejection") != std::string::npos);
     }
   }
@@ -997,7 +1105,9 @@ class WmiUwfBackendTests final : public QObject {
   void rawRegistrationUsesCreateOnlyWithoutExistenceOrMountQueries() {
     for (const bool duplicate : {false, true}) {
       Provider provider;
-      if (duplicate) provider.invocationFailure = std::make_exception_ptr(windows::wmi::WmiProviderError(183, "CreateOnly"));
+      if (duplicate)
+        provider.invocationFailure = std::make_exception_ptr(
+            windows::wmi::WmiInvocationUncertain(static_cast<std::int32_t>(windows::wmi::WmiErrorCode::AlreadyExists), "write WMI instance UWF_Volume"));
       const WmiUwfBackend backend(provider);
       const auto response = backend.execute(AddVolume{volumeId, {}});
       QCOMPARE(response.succeeded(), !duplicate);
@@ -1005,24 +1115,125 @@ class WmiUwfBackendTests final : public QObject {
       QCOMPARE(provider.methods, std::vector<std::string>{"PutInstance"});
       QVERIFY(provider.queries.empty());
       QVERIFY(provider.objectReads.empty());
-      QVERIFY(!provider.arguments.front().contains("DriveLetter"));
+      QVERIFY(provider.arguments.front().contains("DriveLetter"));
+      QCOMPARE(provider.arguments.front().at("DriveLetter").toString(), std::string{});
       if (duplicate) QCOMPARE(response.failure->kind, ErrorKind::Conflict);
     }
   }
-  void inventoryCannotPromiseThatEnumerationWasComplete() {
+  void volumeEnumerationFiltersSyntheticRowsAndMarksFallbackPreference() {
     Provider provider;
+    const auto backend = provider.backend();
+    QCOMPARE(backend.probe(GetVolumes{Session::Current}).support, Support::Unknown);
+
     provider.row("volume-current")["DriveLetter"] = WireValue{};
     auto synthetic = volumeRow(true);
     synthetic["__PATH"] = WireValue::fromString("synthetic");
     synthetic["VolumeName"] = WireValue::fromString("Volume{unconfigured}");
     synthetic["Protected"] = WireValue{};
     provider.tables["UWF_Volume"].push_back(synthetic);
-    const auto response = provider.backend().execute(GetVolumes{Session::Current});
-    QCOMPARE(provider.backend().probe(GetVolumes{Session::Current}).support, Support::Unsupported);
-    QVERIFY(response.failure);
-    QCOMPARE(response.failure->kind, ErrorKind::Unsupported);
+    auto malformed = volumeRow(true);
+    malformed.erase("__PATH");
+    malformed["VolumeName"] = WireValue::fromString("");
+    provider.tables["UWF_Volume"].push_back(malformed);
+    auto nullName = volumeRow(true);
+    nullName.erase("__PATH");
+    nullName["VolumeName"] = WireValue{};
+    provider.tables["UWF_Volume"].push_back(nullName);
+
+    const auto response = backend.execute(GetVolumes{Session::Current});
+    QVERIFY2(response.succeeded(), response.failure ? response.failure->message.c_str() : "");
     QCOMPARE(response.effect, Effect::None);
-    QCOMPARE(provider.inventoryReads, 0);
+    QCOMPARE(provider.inventoryReads, 1);
+    const auto& inventory = std::get<VolumeInventory>(response.value);
+    QVERIFY(!inventory.complete);
+    const auto& volumes = inventory.volumes;
+    QCOMPARE(volumes.size(), std::size_t{1});
+    QCOMPARE(volumes.front().id, std::string(volumeId));
+    QCOMPARE(volumes.front().driveLetter, std::optional<std::string>{});
+    QCOMPARE(volumes.front().protectedVolume, true);
+    QCOMPARE(volumes.front().bindByDriveLetter, false);
+    QCOMPARE(volumes.front().commitPending, std::optional<bool>{false});
+
+    // Duplicate configured volume GUIDs, malformed/wrong-type DriveLetter, missing/malformed
+    // VolumeName, and missing __PATH all fail with ErrorKind::Protocol and must NEVER
+    // corrupt previously cached Current volume locators.
+    const auto verifyProtocolPreservesCache = [&](WmiRow broken) {
+      const auto readsBefore = provider.inventoryReads;
+      provider.tables["UWF_Volume"].push_back(std::move(broken));
+      const auto badResponse = backend.execute(GetVolumes{Session::Current});
+      QVERIFY(badResponse.failure.has_value());
+      QCOMPARE(badResponse.failure->kind, ErrorKind::Protocol);
+      provider.tables["UWF_Volume"].pop_back();
+      QVERIFY(backend.execute(GetFileExclusions{volumeId, Session::Current}).succeeded());
+      QCOMPARE(provider.inventoryReads, readsBefore + 1);
+    };
+
+    auto duplicate = volumeRow(true);
+    duplicate["__PATH"] = WireValue::fromString("volume-current-dup");
+    verifyProtocolPreservesCache(std::move(duplicate));
+
+    auto badGuid = volumeRow(true);
+    badGuid["__PATH"] = WireValue::fromString("malformed-guid");
+    badGuid["VolumeName"] = WireValue::fromString("not-a-volume-guid");
+    verifyProtocolPreservesCache(std::move(badGuid));
+
+    auto wrongTypeGuid = volumeRow(true);
+    wrongTypeGuid["__PATH"] = WireValue::fromString("wrong-type-guid");
+    wrongTypeGuid["VolumeName"] = WireValue::fromUInt(42);
+    verifyProtocolPreservesCache(std::move(wrongTypeGuid));
+
+    auto missingGuid = volumeRow(true);
+    missingGuid["__PATH"] = WireValue::fromString("missing-guid");
+    missingGuid.erase("VolumeName");
+    verifyProtocolPreservesCache(std::move(missingGuid));
+
+    auto missingPath = volumeRow(true);
+    missingPath["VolumeName"] = WireValue::fromString("Volume{66666666-7777-8888-9999-aaaaaaaaaaaa}");
+    missingPath.erase("__PATH");
+    verifyProtocolPreservesCache(std::move(missingPath));
+
+    auto invalidDrive = volumeRow(true);
+    invalidDrive["__PATH"] = WireValue::fromString("invalid-drive");
+    invalidDrive["VolumeName"] = WireValue::fromString("Volume{66666666-7777-8888-9999-aaaaaaaaaaaa}");
+    invalidDrive["DriveLetter"] = WireValue::fromString("C:\\bad");
+    verifyProtocolPreservesCache(std::move(invalidDrive));
+
+    auto wrongTypeDrive = volumeRow(true);
+    wrongTypeDrive["__PATH"] = WireValue::fromString("wrong-type-drive");
+    wrongTypeDrive["VolumeName"] = WireValue::fromString("Volume{66666666-7777-8888-9999-aaaaaaaaaaaa}");
+    wrongTypeDrive["DriveLetter"] = WireValue::fromUInt(7);
+    verifyProtocolPreservesCache(std::move(wrongTypeDrive));
+
+    // Session::Next validation: Protected==VT_NULL and wrong-type CommitPending fail with Protocol,
+    // and GetVolumes{Next} never disturbs Current locator cache.
+    const auto readsBeforeNext = provider.inventoryReads;
+    auto& nextRow = provider.row("volume-next");
+    const auto savedNextProtected = nextRow["Protected"];
+    nextRow["Protected"] = WireValue{};
+    const auto nextNullProtected = backend.execute(GetVolumes{Session::Next});
+    QVERIFY(nextNullProtected.failure.has_value());
+    QCOMPARE(nextNullProtected.failure->kind, ErrorKind::Protocol);
+    nextRow["Protected"] = savedNextProtected;
+    nextRow["CommitPending"] = WireValue::fromUInt(1);
+    const auto nextBadCommit = backend.execute(GetVolumes{Session::Next});
+    QVERIFY(nextBadCommit.failure.has_value());
+    QCOMPARE(nextBadCommit.failure->kind, ErrorKind::Protocol);
+    nextRow["CommitPending"] = WireValue{};
+    const auto nextValid = backend.execute(GetVolumes{Session::Next});
+    QVERIFY2(nextValid.succeeded(), nextValid.failure ? nextValid.failure->message.c_str() : "");
+    QVERIFY(!std::get<VolumeInventory>(nextValid.value).volumes.front().commitPending.has_value());
+    QVERIFY(backend.execute(GetFileExclusions{volumeId, Session::Current}).succeeded());
+    QCOMPARE(provider.inventoryReads, readsBeforeNext + 3);
+
+    // ReadBatch coalesces UWF_Volume queries across Current/Next GetVolumes and GetFileExclusions.
+    const auto readsBeforeBatch = provider.inventoryReads;
+    {
+      UwfTransport::ReadBatch batch(backend);
+      QVERIFY(batch.read(GetVolumes{Session::Current}).succeeded());
+      QVERIFY(batch.read(GetVolumes{Session::Next}).succeeded());
+      QVERIFY(batch.read(GetFileExclusions{volumeId, Session::Current}).succeeded());
+    }
+    QCOMPARE(provider.inventoryReads, readsBeforeBatch + 1);
   }
   void identityCacheDoesNotCacheBusinessState() {
     Provider provider;
@@ -1037,8 +1248,10 @@ class WmiUwfBackendTests final : public QObject {
     QVERIFY(property.succeeded());
     QVERIFY(!std::get<bool>(property.value));
     QCOMPARE(provider.inventoryReads, 1);
-    QVERIFY(backend.execute(GetVolumes{Session::Current}).failure);
-    QCOMPARE(provider.inventoryReads, 1);
+    const auto volumes = backend.execute(GetVolumes{Session::Current});
+    QVERIFY2(volumes.succeeded(), volumes.failure ? volumes.failure->message.c_str() : "");
+    QCOMPARE(std::get<VolumeInventory>(volumes.value).volumes.front().protectedVolume, false);
+    QCOMPARE(provider.inventoryReads, 2);
   }
   void volumeQueriesValidateOnlyTheirRequiredFields_data() {
     QTest::addColumn<bool>("current");
@@ -1099,7 +1312,8 @@ class WmiUwfBackendTests final : public QObject {
       QCOMPARE(std::get<std::vector<std::string>>(response.value), std::vector<std::string>{"\\Entry"});
     else
       QCOMPARE(std::get<bool>(response.value), operation == 0 ? current : operation == 3);
-    QCOMPARE(provider.inventoryReads, 1);
+    const bool revalidatedUnconfiguredCache = current && cached && name == "Protected" && fault == 1;
+    QCOMPARE(provider.inventoryReads, revalidatedUnconfiguredCache ? 2 : 1);
     QVERIFY(provider.methods.empty());
   }
   void cachedFileMaintenanceResolvesIdentityWithoutReadingBusinessFields() {
@@ -1131,18 +1345,40 @@ class WmiUwfBackendTests final : public QObject {
         row["VolumeName"] = WireValue::fromString("Volume{66666666-7777-8888-9999-aaaaaaaaaaaa}");
       else
         row["CurrentSession"] = WireValue::fromBool(false);
-      const auto response = backend.execute(GetFileExclusions{volumeId, Session::Current});
+      const auto response = backend.execute(CommitFile{volumeId, "\\File"});
       QCOMPARE(response.succeeded(), scenario == 0);
-      QCOMPARE(response.effect, Effect::None);
+      QCOMPARE(response.effect, scenario == 0 ? Effect::Confirmed : Effect::None);
       QCOMPARE(provider.inventoryReads, scenario == 0 ? 2 : 1);
-      if (scenario == 0)
+      if (scenario == 0) {
         QCOMPARE(provider.objectReads, std::vector<std::string>({"volume-current", exactPath}));
-      else {
+      } else {
         QCOMPARE(response.failure->kind, ErrorKind::Protocol);
-        QCOMPARE(provider.readMethods, std::vector<std::string>{"GetExclusions"});
+        QVERIFY(provider.methods.empty());
+        auto relocated = volumeRow(true, true);
+        relocated["__PATH"] = WireValue::fromString("relocated-current");
+        provider.tables["UWF_Volume"].push_back(std::move(relocated));
+        QVERIFY(backend.execute(CommitFile{volumeId, "\\File"}).succeeded());
+        QCOMPARE(provider.inventoryReads, 2);
+        QCOMPARE(provider.objectReads, std::vector<std::string>{"volume-current"});
       }
-      QVERIFY(provider.methods.empty());
+      QCOMPARE(provider.methods, std::vector<std::string>{"CommitFile"});
+      QCOMPARE(provider.paths, std::vector<std::string>{"relocated-current"});
     }
+  }
+  void malformedCachedIdentityDoesNotEvictTheLocator() {
+    Provider provider;
+    const auto backend = provider.backend();
+    const Request request = GetFileExclusions{volumeId, Session::Current};
+    QVERIFY(backend.execute(request).succeeded());
+    auto& identity = provider.row("volume-current")["VolumeName"];
+    identity = WireValue::fromString("malformed");
+    const auto response = backend.execute(request);
+    QVERIFY(response.failure);
+    QCOMPARE(response.failure->kind, ErrorKind::Protocol);
+    identity = WireValue::fromString(volumeName);
+    QVERIFY(backend.execute(request).succeeded());
+    QCOMPARE(provider.inventoryReads, 1);
+    QCOMPARE(provider.objectReads, std::vector<std::string>({"volume-current", "volume-current"}));
   }
   void volumePropertyFailuresDistinguishIdentityFromFields_data() {
     QTest::addColumn<bool>("current");
@@ -1294,13 +1530,17 @@ class WmiUwfBackendTests final : public QObject {
       else if (fault == 3)
         retain(windows::wmi::WmiCancelled("cancel client while provider runs"));
       else if (fault == 4)
-        retain(windows::wmi::WmiProviderError(87, "completed overlay method"));
+        retain(windows::wmi::WmiProviderError(4, "GetOverlayFiles"));
       else
         retain(windows::wmi::WmiTransportError(-1, "overlay transport failure"));
     }
     const auto result = provider.backend().execute(GetOverlayFiles{volumeId});
     QVERIFY(result.failure);
     QCOMPARE(int(result.failure->readCompletion), completion);
+    if (fault == 4) {
+      QCOMPARE(result.failure->kind, ErrorKind::InvalidArgument);
+      QCOMPARE(result.failure->diagnostics.front().code, std::int64_t{4});
+    }
     QCOMPARE(result.effect, Effect::None);
     QCOMPARE(provider.singleReads, fault == 0 ? 0 : 1);
     QCOMPARE(provider.readMethods.size(), fault == 5 ? std::size_t{1} : std::size_t{0});
@@ -1469,11 +1709,234 @@ class WmiUwfBackendTests final : public QObject {
     provider.afterWrite = [] { throw windows::wmi::WmiInvocationUncertain("Restart", "lost"); };
     auto first = std::make_shared<WmiUwfBackend>(provider);
     auto second = std::make_shared<AcceptingBackend>();
-    const auto response = FallbackUwf({first, second}).execute(Power{PowerAction::Restart});
+    UwfStateFacts adminFacts;
+    adminFacts.administrator = true;
+    const auto response = FallbackUwf({first, second}).execute(Power{PowerAction::Restart}, {{}, &adminFacts});
     QVERIFY(!response.succeeded());
     QCOMPARE(response.effect, Effect::Uncertain);
     QCOMPARE(provider.methods.size(), std::size_t{1});
     QCOMPARE(second->writes, 0);
+  }
+  void nonAdminWmiPowerRoutesToNativeWithoutWmiDispatch() {
+    for (const int mode : {0, 1, 2}) {
+      Provider provider;
+      auto first = std::make_shared<WmiUwfBackend>(provider);
+      auto second = std::make_shared<AcceptingBackend>();
+      UwfStateFacts facts;
+      Context context;
+      if (mode == 0) {
+        facts.administrator = false;
+        context.facts = &facts;
+      } else if (mode == 1) {
+        facts.administrator = std::nullopt;
+        context.facts = &facts;
+      }
+      // mode == 2 exercises default Context{} with null facts.
+      for (const auto action : {PowerAction::Restart, PowerAction::Shutdown}) {
+        const auto response = FallbackUwf({first, second}).execute(Power{action}, context);
+        QVERIFY(response.succeeded());
+        QCOMPARE(response.effect, Effect::Confirmed);
+      }
+      QVERIFY(provider.methods.empty());
+      QVERIFY(provider.queries.empty());
+      QCOMPARE(second->writes, 2);
+    }
+  }
+  void wmiNotSupportedBusinessErrorsMapToConflictAndNeverReplay() {
+    const std::array<Request, 2> requests{Request{ResetSettings{}}, Request{SetVolume{volumeId, VolumeProperty::BindByDriveLetter, true}}};
+    const std::array<std::exception_ptr, 3> failures{
+        std::make_exception_ptr(windows::wmi::WmiProviderError(7u, "op", "MI_RESULT_NOT_SUPPORTED")),
+        std::make_exception_ptr(windows::wmi::WmiInfrastructureError(static_cast<std::int32_t>(0x8004100Cu), "op", "WBEM_E_NOT_SUPPORTED")),
+        std::make_exception_ptr(windows::wmi::WmiInfrastructureError(static_cast<std::int32_t>(0x80070032u), "op", "ERROR_NOT_SUPPORTED")),
+    };
+    for (const auto& request : requests) {
+      for (const auto& failure : failures) {
+        Provider provider;
+        provider.invocationFailure = failure;
+        auto first = std::make_shared<WmiUwfBackend>(provider);
+        auto second = std::make_shared<AcceptingBackend>();
+        const auto response = FallbackUwf({first, second}).execute(request);
+        QVERIFY(!response.succeeded());
+        QVERIFY(response.failure.has_value());
+        QCOMPARE(response.failure->kind, ErrorKind::Conflict);
+        QCOMPARE(second->writes, 0);
+      }
+    }
+  }
+  void currentVolumeZeroInstanceFindObjectMapsToNotFound() {
+    Provider provider;
+    provider.omittedVolumePaths.insert("volume-current");
+    provider.emptyFindObject = true;
+    const auto response = provider.backend().execute(GetVolumeProperty{volumeId, VolumeProperty::Protected, Session::Current});
+    QVERIFY(response.failure.has_value());
+    QCOMPARE(response.failure->kind, ErrorKind::NotFound);
+    QCOMPARE(response.effect, Effect::None);
+    QCOMPARE(provider.objectReads.size(), std::size_t{1});
+  }
+  void staleCachedCurrentVolumeFallsThroughAndRefreshesCache() {
+    // 1. Stale cached path returns 0 instances (std::nullopt) while SELECT * FROM UWF_Volume returns the relocated row.
+    {
+      Provider provider;
+      const auto backend = provider.backend();
+      QVERIFY(backend.execute(GetFileExclusions{volumeId, Session::Current}).succeeded());
+      QCOMPARE(provider.inventoryReads, 1);
+
+      auto& row = provider.row("volume-current");
+      row["__PATH"] = WireValue::fromString("relocated-current");
+      row["DriveLetter"] = WireValue::fromString("D:");
+      provider.emptyFindObjectPaths.insert("volume-current");
+
+      const auto first = backend.execute(CommitFile{volumeId, "\\File"});
+      QVERIFY2(first.succeeded(), first.failure ? first.failure->message.c_str() : "relocated lookup failed");
+      QCOMPARE(first.effect, Effect::Confirmed);
+      QCOMPARE(provider.inventoryReads, 2);
+      QCOMPARE(provider.objectReads, std::vector<std::string>{"volume-current"});
+      QCOMPARE(provider.paths, std::vector<std::string>{"relocated-current"});
+
+      // Refreshed cache serves subsequent Current requests without another inventory query.
+      const auto second = backend.execute(CommitFile{volumeId, "\\Second"});
+      QVERIFY2(second.succeeded(), second.failure ? second.failure->message.c_str() : "refreshed cache lookup failed");
+      QCOMPARE(provider.inventoryReads, 2);
+      QCOMPARE(provider.objectReads, (std::vector<std::string>{"volume-current", "relocated-current"}));
+      QCOMPARE(provider.paths, (std::vector<std::string>{"relocated-current", "relocated-current"}));
+    }
+
+    // 2. Stale cached path returns 0 instances and enumeration omits the relocated row -> exact GUID fallback succeeds.
+    {
+      Provider provider;
+      const auto backend = provider.backend();
+      QVERIFY(backend.execute(GetFileExclusions{volumeId, Session::Current}).succeeded());
+      auto& row = provider.row("volume-current");
+      row["__PATH"] = WireValue::fromString("relocated-current");
+      row["DriveLetter"] = WireValue::fromString("D:");
+      provider.emptyFindObjectPaths.insert("volume-current");
+      provider.omittedVolumePaths.insert("relocated-current");
+      const std::string exactPath = std::string("UWF_Volume.CurrentSession=TRUE,DriveLetter=\"\",VolumeName=\"") + volumeName + '"';
+      provider.exactRows[exactPath] = row;
+
+      const auto response = backend.execute(CommitFile{volumeId, "\\File"});
+      QVERIFY2(response.succeeded(), response.failure ? response.failure->message.c_str() : "exact fallback failed");
+      QCOMPARE(provider.inventoryReads, 2);
+      QCOMPARE(provider.objectReads, (std::vector<std::string>{"volume-current", exactPath}));
+      QCOMPARE(provider.paths, std::vector<std::string>{"relocated-current"});
+    }
+
+    // 3. Stale cached path returns a synthetic (unconfigured) row while the relocated configured row exists in inventory.
+    {
+      Provider provider;
+      const auto backend = provider.backend();
+      QVERIFY(backend.execute(GetFileExclusions{volumeId, Session::Current}).succeeded());
+      provider.row("volume-current")["Protected"] = WireValue{};
+      auto relocated = volumeRow(true, true);
+      relocated["__PATH"] = WireValue::fromString("relocated-current");
+      relocated["DriveLetter"] = WireValue::fromString("D:");
+      provider.tables["UWF_Volume"].push_back(std::move(relocated));
+
+      const auto first = backend.execute(CommitFile{volumeId, "\\File"});
+      QVERIFY2(first.succeeded(), first.failure ? first.failure->message.c_str() : "synthetic fallback failed");
+      QCOMPARE(provider.inventoryReads, 2);
+      QCOMPARE(provider.objectReads, std::vector<std::string>{"volume-current"});
+      QCOMPARE(provider.paths, std::vector<std::string>{"relocated-current"});
+
+      const auto second = backend.execute(CommitFile{volumeId, "\\Second"});
+      QVERIFY2(second.succeeded(), second.failure ? second.failure->message.c_str() : "refreshed synthetic lookup failed");
+      QCOMPARE(provider.inventoryReads, 2);
+      QCOMPARE(provider.objectReads, (std::vector<std::string>{"volume-current", "relocated-current"}));
+    }
+  }
+  void missingNullAndEmptyDriveLetterStayDistinct() {
+    struct Case {
+      const char* name;
+      std::optional<WireValue> wire;
+      std::optional<std::string> expected;
+    };
+    const std::array cases{
+        Case{"missing-property", std::nullopt, std::nullopt},
+        Case{"null-property", WireValue{}, std::nullopt},
+        Case{"explicit-empty-string", WireValue::fromString(""), std::optional<std::string>{std::string{}}},
+        Case{"lowercase-drive-letter", WireValue::fromString("c:"), std::optional<std::string>{"C:"}},
+    };
+    for (const auto& item : cases) {
+      Provider provider;
+      auto& row = provider.row("volume-current");
+      if (item.wire)
+        row["DriveLetter"] = *item.wire;
+      else
+        row.erase("DriveLetter");
+      const auto response = provider.backend().execute(GetVolumes{Session::Current});
+      QVERIFY2(response.succeeded(), item.name);
+      const auto& inventory = std::get<VolumeInventory>(response.value);
+      QVERIFY(!inventory.complete);
+      QCOMPARE(inventory.volumes.size(), std::size_t{1});
+      QCOMPARE(inventory.volumes.front().driveLetter, item.expected);
+    }
+  }
+  void unrelatedCorruptedVolumeRowsDoNotBlockTargetedOperations() {
+    Provider provider;
+    // Inject four unrelated corrupted UWF_Volume rows before the valid target rows:
+    // missing VolumeName, malformed GUID, missing __PATH, and invalid CurrentSession type.
+    auto missingName = volumeRow(true, true);
+    missingName.erase("VolumeName");
+    missingName["__PATH"] = WireValue::fromString("corrupt-missing-name");
+
+    auto badGuid = volumeRow(true, true);
+    badGuid["VolumeName"] = WireValue::fromString("not-a-volume-guid");
+    badGuid["__PATH"] = WireValue::fromString("corrupt-bad-guid");
+
+    auto missingPath = volumeRow(false, true);
+    missingPath["VolumeName"] = WireValue::fromString("Volume{22222222-3333-4444-5555-666666666666}");
+    missingPath.erase("__PATH");
+
+    auto badSession = volumeRow(false, true);
+    badSession["CurrentSession"] = WireValue::fromString("not-a-bool");
+    badSession["VolumeName"] = WireValue::fromString("Volume{33333333-4444-5555-6666-777777777777}");
+    badSession["__PATH"] = WireValue::fromString("corrupt-bad-session");
+
+    auto& rows = provider.tables["UWF_Volume"];
+    rows.insert(rows.begin(), {missingName, badGuid, missingPath, badSession});
+
+    const auto backend = provider.backend();
+    // Full GetVolumes retains strict full-table validation (fails with Protocol on malformed rows).
+    const auto allNext = backend.execute(GetVolumes{Session::Next});
+    QVERIFY(allNext.failure.has_value());
+    QCOMPARE(allNext.failure->kind, ErrorKind::Protocol);
+
+    // Targeted operations against the valid target volume succeed despite unrelated broken rows.
+    const auto exactCurrent = backend.execute(GetVolume{volumeId, Session::Current});
+    QVERIFY2(exactCurrent.succeeded(), exactCurrent.failure ? exactCurrent.failure->message.c_str() : "");
+    QCOMPARE(std::get<Volume>(exactCurrent.value).id, std::string(volumeId));
+
+    const auto addExclusion = backend.execute(EditFileExclusion{volumeId, "\\Isolated\\File.bin", ExclusionAction::Add});
+    QVERIFY2(addExclusion.succeeded(), addExclusion.failure ? addExclusion.failure->message.c_str() : "");
+    QCOMPARE(addExclusion.effect, Effect::Confirmed);
+
+    const auto setProtection = backend.execute(SetVolume{volumeId, VolumeProperty::Protected, true});
+    QVERIFY2(setProtection.succeeded(), setProtection.failure ? setProtection.failure->message.c_str() : "");
+    QCOMPARE(setProtection.effect, Effect::Confirmed);
+
+    const auto commitFile = backend.execute(CommitFile{volumeId, "\\Isolated\\File.bin"});
+    QVERIFY2(commitFile.succeeded(), commitFile.failure ? commitFile.failure->message.c_str() : "");
+    QCOMPARE(commitFile.effect, Effect::Confirmed);
+    // UWF_Volume queries must keep WBEM_FLAG_ENSURE_LOCATABLE (queryInstances) while allowing per-row __PATH checks.
+    QVERIFY(provider.locatableQueries > 0);
+    QCOMPARE(provider.projectionQueries, 0);
+
+    // Corrupting the TARGET volume's own required __PATH still fails strictly with Protocol.
+    Provider brokenTarget;
+    brokenTarget.row("volume-next").erase("__PATH");
+    const auto brokenWrite = brokenTarget.backend().execute(EditFileExclusion{volumeId, "\\Broken.bin", ExclusionAction::Add});
+    QVERIFY(brokenWrite.failure.has_value());
+    QCOMPARE(brokenWrite.failure->kind, ErrorKind::Protocol);
+    QCOMPARE(brokenWrite.effect, Effect::None);
+  }
+  void emptyDriveLetterRejectsCommitFileWithoutSilentNoOp() {
+    Provider provider;
+    provider.row("volume-current")["DriveLetter"] = WireValue::fromString("");
+    const auto response = provider.backend().execute(CommitFile{volumeId, "\\File"});
+    QVERIFY(response.failure.has_value());
+    QCOMPARE(response.failure->kind, ErrorKind::Unsupported);
+    QCOMPARE(response.effect, Effect::None);
+    QVERIFY(provider.methods.empty());
   }
 };
 QTEST_APPLESS_MAIN(WmiUwfBackendTests)

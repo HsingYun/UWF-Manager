@@ -9,15 +9,16 @@
 #include <stdexcept>
 #include <utility>
 
-#include "application/configuration/execution/CompositeConfigurationRepository.h"
 #include "application/configuration/execution/ConfigurationExecutor.h"
-#include "application/overlay/policy/OverlayPolicyRepository.h"
 #include "application/uwf/UwfRequestPrecheck.h"
 #include "application/uwf/adapters/UwfConfigurationRepository.h"
 #include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
-#include "application/uwf/adapters/UwfOverlayOperations.h"
+#include "domain/uwf/policies/UwfConstraints.h"
 #include "application/uwf/adapters/UwfReadState.h"
+#include "composition/uwf/UwfSession.h"
+#include "domain/uwf/model/OverlayType.h"
 #include "infrastructure/uwf/routing/FallbackUwf.h"
+#include "simulation/app/SimulatedUwf.h"
 #include "simulation/uwf/FakeUwfBackend.h"
 
 enum class ObjectIdentityTarget { File, RegistryKey, RegistryValue };
@@ -53,10 +54,10 @@ auto identitySpellings() {
                     IdentitySpelling{"different-utf8-length", QStringLiteral("\u023A"), QStringLiteral("\u2C65"), false}};
 }
 
-Fake::State configured(const bool enabled = false, const std::uint32_t type = static_cast<std::uint32_t>(compat::OverlayType::Ram),
+Fake::State configured(const bool enabled = false, const std::uint32_t type = static_cast<std::uint32_t>(core::OverlayType::RAM),
                        const std::uint32_t flags = 0) {
   Fake::State state;
-  state.runtime.systemVolumeId = volumeC;
+  state.runtime.host.systemVolumeId = volumeC;
   state.current.filterEnabled = enabled;
   state.current.overlayType = type;
   state.current.overlayFlags = flags;
@@ -64,7 +65,8 @@ Fake::State configured(const bool enabled = false, const std::uint32_t type = st
   state.current.volumes.emplace(volumeD, Fake::VolumeConfiguration{.volume = {volumeD, "D:", true, false, false}, .fileExclusions = {}, .swapfileSize = 0});
   state.next = state.current;
   state.capturedSettings = state.next;
-  state.runtime.fileMaintenancePrefixes = {{volumeC, "C:"}, {volumeD, "D:"}};
+  state.runtime.host.physicalVolumes = {{volumeC, {true, true}}, {volumeD, {true, true}}};
+  state.runtime.host.fileMaintenancePrefixes = {{volumeC, "C:"}, {volumeD, "D:"}};
   return state;
 }
 
@@ -94,14 +96,14 @@ Fake::State readObservationState() {
   state.next.volumes.emplace(volumeC,
                              Fake::VolumeConfiguration{.volume = {volumeC, "D:", false, true, true}, .fileExclusions = {"\\NextOnly"}, .swapfileSize = 1});
   state.next.registryExclusions = {"HKEY_LOCAL_MACHINE\\SOFTWARE\\Next"};
-  state.runtime.administrator = false;
-  state.runtime.systemVolumeId = volumeC;
-  state.runtime.controlDevicePresent = true;
-  state.runtime.shutdownPending = true;
-  state.runtime.romDisposition = 4;
-  state.runtime.resetPersistentState = 1;
-  state.runtime.usageOverride = compat::OverlayUsage{7, 121};
-  state.runtime.diagnosticCandidateReports[volumeC] = {{"\\Candidate.bin:stream:$DATA", 4096}, {"\\$MFT", 8192}};
+  state.runtime.host.administrator = false;
+  state.runtime.host.systemVolumeId = volumeC;
+  state.runtime.host.controlDevicePresent = true;
+  state.runtime.host.shutdownPending = true;
+  state.runtime.horm.romDisposition = 4;
+  state.runtime.reset.state = 1;
+  state.runtime.diagnostics.usageOverride = compat::OverlayUsage{7, 121};
+  state.runtime.diagnostics.candidateReports[volumeC] = {{"\\Candidate.bin:stream:$DATA", 4096}, {"\\$MFT", 8192}};
   return state;
 }
 
@@ -109,6 +111,7 @@ struct ReadObservationCase {
   std::string id;
   compat::Request request;
   compat::Value expected;
+  bool readsBackend = true;
 };
 const std::vector<ReadObservationCase>& readObservationCases() {
   using namespace compat;
@@ -131,8 +134,8 @@ const std::vector<ReadObservationCase>& readObservationCases() {
                                   BooleanObservation{"registry-persistence", BooleanProperty::RegistryChangesAlwaysPersisted, false, false}};
     static_assert(booleans.size() == static_cast<std::size_t>(BooleanProperty::Count));
     for (const auto& item : booleans) {
-      result.push_back({std::string(item.name) + "-current", GetBoolean{item.property, Session::Current}, item.current});
-      result.push_back({std::string(item.name) + "-next", GetBoolean{item.property, Session::Next}, item.next});
+      result.push_back({std::string(item.name) + "-current", GetBoolean{item.property, Session::Current}, item.current, item.property != BooleanProperty::RegistryChangesAlwaysPersisted});
+      result.push_back({std::string(item.name) + "-next", GetBoolean{item.property, Session::Next}, item.next, item.property != BooleanProperty::RegistryChangesAlwaysPersisted});
     }
     struct NumberObservation {
       const char* name;
@@ -153,20 +156,20 @@ const std::vector<ReadObservationCase>& readObservationCases() {
       result.push_back({std::string(item.name) + "-next", GetNumber{item.property, Session::Next}, item.next});
     }
     result.push_back({"usage-explicit-observation", GetOverlayUsage{}, OverlayUsage{7, 121}});
-    result.push_back({"volumes-current", GetVolumes{Session::Current}, std::vector<Volume>{{volumeC, "C:", true, false, std::nullopt}}});
-    result.push_back({"volumes-next", GetVolumes{Session::Next}, std::vector<Volume>{{volumeC, "D:", false, true, true}}});
+    result.push_back({"volumes-current", GetVolumes{Session::Current}, VolumeInventory{{{volumeC, "C:", true, false, std::nullopt}}, true}});
+    result.push_back({"volumes-next", GetVolumes{Session::Next}, VolumeInventory{{{volumeC, "D:", false, true, true}}, true}});
     result.push_back({"protection-current", GetVolumeProperty{volumeC, VolumeProperty::Protected, Session::Current}, true});
     result.push_back({"protection-next", GetVolumeProperty{volumeC, VolumeProperty::Protected, Session::Next}, false});
     result.push_back({"binding-current", GetVolumeProperty{volumeC, VolumeProperty::BindByDriveLetter, Session::Current}, false});
     result.push_back({"binding-next", GetVolumeProperty{volumeC, VolumeProperty::BindByDriveLetter, Session::Next}, true});
     result.push_back({"file-list-current", GetFileExclusions{volumeC, Session::Current}, std::vector<std::string>{"\\Case\\Entry", "\\CurrentOnly"}});
     result.push_back({"file-list-next", GetFileExclusions{volumeC, Session::Next}, std::vector<std::string>{"\\NextOnly"}});
-    result.push_back({"file-find-current", FindFileExclusion{volumeC, "\\case\\entry", Session::Current}, true});
-    result.push_back({"file-find-next", FindFileExclusion{volumeC, "\\case\\entry", Session::Next}, false});
+    result.push_back({"file-find-current", FindFileExclusion{volumeC, "\\case\\entry", Session::Current}, true, false});
+    result.push_back({"file-find-next", FindFileExclusion{volumeC, "\\case\\entry", Session::Next}, false, false});
     result.push_back({"registry-list-current", GetRegistryExclusions{Session::Current}, std::vector<std::string>{"HKLM\\SOFTWARE\\Current"}});
     result.push_back({"registry-list-next", GetRegistryExclusions{Session::Next}, std::vector<std::string>{"HKEY_LOCAL_MACHINE\\SOFTWARE\\Next"}});
-    result.push_back({"registry-find-current", FindRegistryExclusion{"hklm\\software\\current", Session::Current}, true});
-    result.push_back({"registry-find-next", FindRegistryExclusion{"hklm\\software\\current", Session::Next}, false});
+    result.push_back({"registry-find-current", FindRegistryExclusion{"hklm\\software\\current", Session::Current}, true, false});
+    result.push_back({"registry-find-next", FindRegistryExclusion{"hklm\\software\\current", Session::Next}, false, false});
     result.push_back({"diagnostic-candidates", GetOverlayFiles{volumeC}, std::vector<OverlayFile>{{"\\$MFT", 8192}, {"\\Candidate.bin:stream:$DATA", 4096}}});
     result.push_back({"swap-marker-current", GetSwapfileSize{volumeC, Session::Current}, std::uint32_t{0}});
     result.push_back({"swap-marker-next", GetSwapfileSize{volumeC, Session::Next}, std::uint32_t{1}});
@@ -175,24 +178,40 @@ const std::vector<ReadObservationCase>& readObservationCases() {
   return cases;
 }
 
+struct SingleBackend {
+  std::shared_ptr<Fake> backend;
+  std::shared_ptr<compat::Uwf> system;
+};
+SingleBackend singleBackend(Fake::State state = {}, std::string name = "FakeUWF", Fake::Profile profile = {}) {
+  auto backend = std::make_shared<Fake>(std::move(state), std::move(name), profile);
+  auto system = simulation::makeSimulatedUwf(backend);
+  // The following assertions count dispatches for the operation under test.
+  backend->clearTrace();
+  backend->clearPrimitiveRequests();
+  return {std::move(backend), std::move(system)};
+}
+
 struct Scenario {
   explicit Scenario(Fake::State state) {
     const auto simulated = Fake::createSystem(std::move(state));
     // Provider views share one simulated system state.
     for (std::size_t index = 0; index < views.size(); ++index)
       views[index] = std::make_shared<Fake>(simulated, std::array{"Fake-primary", "Fake-secondary", "Fake-tertiary"}[index]);
-    std::vector<std::shared_ptr<compat::Backend>> raw;
-    for (const auto& view : views) raw.push_back(view->rawBackend());
-    auto operations = std::make_shared<app::PrecheckedUwf>(std::make_shared<compat::FallbackUwf>(std::move(raw)));
-    operations->updateState(views.front()->state());
-    system = std::move(operations);
-    policy = app::uwfOverlayPolicy(system);
-    repository = std::make_shared<app::CompositeConfigurationRepository>(
-        std::vector<std::shared_ptr<app::ConfigurationRepository>>{app::uwfConfigurationRepository(system), app::overlayPolicyRepository(policy)});
+    const auto route = std::make_shared<compat::FallbackUwf>(std::vector<std::shared_ptr<compat::Backend>>(views.begin(), views.end()));
+    system = composition::makeUwfSession(route, [host = views.front()](const auto& transport, auto& facts, const auto& context) {
+      return simulation::readSimulatedUwfState(*host, transport, facts, context);
+    });
+    (void)system->refreshState();
+    for (const auto& view : views) {
+      view->clearTrace();
+      view->clearPrimitiveRequests();
+    }
+    repository = app::uwfConfigurationRepository(system);
   }
   app::ConfigurationApplyResult apply(const app::ConfigurationChanges& changes) const {
     const auto snapshot = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
-    return app::ConfigurationExecutor(repository).apply(app::planApplicationConfiguration(changes, snapshot, policy->snapshot()));
+    return app::ConfigurationExecutor(repository).apply(
+        app::planApplicationConfiguration({.changes = changes, .snapshot = snapshot, .policy = repository->publishedOverlayPolicy()}));
   }
   std::size_t flagWrites() const {
     std::size_t count = 0;
@@ -203,7 +222,6 @@ struct Scenario {
   }
   std::array<std::shared_ptr<Fake>, 3> views;
   std::shared_ptr<compat::Uwf> system;
-  std::shared_ptr<app::OverlayPolicyActions> policy;
   std::shared_ptr<app::ConfigurationRepository> repository;
 };
 std::shared_ptr<app::UwfVolumeTarget> systemVolume(const std::shared_ptr<app::UwfMaintenanceRepository>& repository) {
@@ -217,6 +235,68 @@ std::shared_ptr<app::UwfVolumeTarget> systemVolume(const std::shared_ptr<app::Uw
 class UwfFakeIntegrationTests final : public QObject {
   Q_OBJECT
  private slots:
+  void onlyACompleteRefreshReopensSimulatedWrites() {
+    using namespace compat;
+    const auto [backend, system] = singleBackend(configured());
+    const auto healthy = system->stateSnapshot();
+    const Request getter = GetVolumes{Session::Next};
+    const Request setter = SetBoolean{BooleanProperty::PersistDomainSecretKey, true};
+    backend->inject({getter, {}, Fake::FaultTiming::Before, ErrorKind::Unavailable, "Next inventory unavailable"});
+    const auto failed = system->refreshState();
+    QVERIFY(failed.failure);
+    QVERIFY(system->stateSnapshot()->refreshFailure);
+    QVERIFY(!healthy->refreshFailure);
+    QVERIFY(system->execute(getter).succeeded());
+    system->updateState(*healthy);
+    backend->clearTrace();
+    for (const auto& request : {setter, Request{ProtectAll{}}, Request{EditRegistryExclusion{{}, ExclusionAction::Clear}},
+                                Request{CommitFile{volumeC, relativeFile}}}) {
+      const auto blocked = system->execute(request, {{}, healthy.get()});
+      QVERIFY(blocked.failure);
+      QCOMPARE(blocked.failure->kind, ErrorKind::Unavailable);
+      QCOMPARE(blocked.effect, Effect::None);
+      QVERIFY(blocked.failure->message.find(failed.failure->message) != std::string::npos);
+    }
+    QVERIFY(backend->trace().empty());
+    QVERIFY(!backend->snapshot().next.persistDomainSecretKey);
+    QVERIFY(system->refreshState().succeeded());
+    QVERIFY(!system->stateSnapshot()->refreshFailure);
+    QVERIFY(system->execute(setter).succeeded());
+    QVERIFY(backend->snapshot().next.persistDomainSecretKey);
+  }
+
+  void unreadableCurrentFilterCannotEstablishHostFactsFromThePreviousBoot() {
+    using namespace compat;
+    auto initial = configured(false);
+    initial.next.filterEnabled = true;
+    const auto [backend, system] = singleBackend(std::move(initial));
+    const auto before = system->stateSnapshot();
+    QCOMPARE(before->runtime.controlDevicePresent, std::optional{false});
+    QVERIFY(compat::knownProtectScope(before->runtime) != nullptr);
+
+    backend->simulateRestart();
+    const Request currentFilter = GetBoolean{BooleanProperty::FilterEnabled, Session::Current};
+    backend->inject({currentFilter, {}, Fake::FaultTiming::Before, ErrorKind::Unavailable, "Cannot read Current filter"});
+    const auto failed = system->refreshState();
+    QVERIFY(failed.failure);
+    QCOMPARE(failed.failure->kind, ErrorKind::Unavailable);
+    const auto after = system->stateSnapshot();
+    // An interrupted refresh discards its partial candidate and keeps the last
+    // complete baseline intact while stamping refreshFailure as a write barrier.
+    QVERIFY(after->refreshFailure.has_value());
+    QCOMPARE(after->current.filterEnabled, before->current.filterEnabled);
+    QCOMPARE(after->runtime.controlDevicePresent, before->runtime.controlDevicePresent);
+    QCOMPARE(after->runtime.protectScope, before->runtime.protectScope);
+    QCOMPARE(std::ranges::count(backend->trace(), currentFilter, &Fake::TraceEntry::request), std::ptrdiff_t{1});
+
+    QVERIFY(system->refreshState().succeeded());
+    const auto recovered = system->stateSnapshot();
+    QVERIFY(!recovered->refreshFailure);
+    QCOMPARE(recovered->current.filterEnabled, std::optional{true});
+    QCOMPARE(recovered->runtime.controlDevicePresent, std::optional{true});
+    QVERIFY(compat::knownProtectScope(recovered->runtime) != nullptr);
+  }
+
   void publicReadsKeepSelectedSessionAndObservedState_data() {
     QTest::addColumn<int>("caseIndex");
     QCOMPARE(readObservationCases().size(), std::size_t{48});
@@ -226,18 +306,25 @@ class UwfFakeIntegrationTests final : public QObject {
   void publicReadsKeepSelectedSessionAndObservedState() {
     QFETCH(int, caseIndex);
     const auto& item = readObservationCases()[static_cast<std::size_t>(caseIndex)];
-    Fake backend(readObservationState());
-    const auto before = backend.snapshot();
-    const auto capability = backend.probe(item.request);
+    auto state = readObservationState();
+    // UWF_Overlay.GetOverlayFiles requires administrator privileges.
+    if (std::holds_alternative<compat::GetOverlayFiles>(item.request)) state.runtime.host.administrator = true;
+    const auto [backend, system] = singleBackend(std::move(state));
+    const auto before = backend->snapshot();
+    const auto capability = system->probe(item.request);
     QVERIFY(capability.support == compat::Support::Supported || capability.support == compat::Support::Unknown);
-    const auto response = backend.execute(item.request);
+    const auto response = system->execute(item.request);
     QVERIFY2(response.succeeded(), response.failure ? response.failure->message.c_str() : "Successful observation expected");
     QVERIFY(response.value == item.expected);
     QCOMPARE(response.effect, compat::Effect::None);
-    QVERIFY(backend.snapshot() == before);
-    const auto trace = backend.trace();
-    QCOMPARE(trace.size(), std::size_t{1});
-    QVERIFY(!trace.front().capturedPrimitive);
+    QVERIFY(backend->snapshot() == before);
+    const auto trace = backend->trace();
+    if (item.readsBackend) {
+      QCOMPARE(trace.size(), std::size_t{1});
+      QVERIFY(trace.front().request == item.request);
+    } else {
+      QVERIFY(trace.empty());
+    }
   }
   void builtInPersistenceWritesConfirmOnlyNextSetting_data() {
     QTest::addColumn<bool>("domain");
@@ -259,21 +346,21 @@ class UwfFakeIntegrationTests final : public QObject {
     state.current.persistTscal = true;
     state.next.persistDomainSecretKey = domain ? before : !before;
     state.next.persistTscal = domain ? !before : before;
-    Fake backend(state);
-    auto expected = backend.snapshot();
+    const auto [backend, system] = singleBackend(state);
+    auto expected = backend->snapshot();
     if (domain)
       expected.next.persistDomainSecretKey = desired;
     else
       expected.next.persistTscal = desired;
     const compat::Request request =
         compat::SetBoolean{domain ? compat::BooleanProperty::PersistDomainSecretKey : compat::BooleanProperty::PersistTscal, desired};
-    const auto response = backend.execute(request);
+    const auto response = system->execute(request);
     QVERIFY(response.succeeded());
     // These settings dispatch even when their selected scalar already matches.
     // Confirmed acknowledges that dispatch, not a changed-field count.
     QCOMPARE(response.effect, compat::Effect::Confirmed);
-    QVERIFY(backend.snapshot() == expected);
-    const auto dispatched = backend.primitiveRequests();
+    QVERIFY(backend->snapshot() == expected);
+    const auto dispatched = backend->primitiveRequests();
     QCOMPARE(std::ranges::count(dispatched, request), std::ptrdiff_t{1});
   }
   void scalarAndMembershipWritesHaveIndependentPostconditions_data() {
@@ -295,10 +382,10 @@ class UwfFakeIntegrationTests final : public QObject {
     state.next.maximumOverlaySize = 2048;
     state.next.volumes.at(volumeC).fileExclusions = {"\\SelectedOnly"};
     state.next.volumes.at(volumeC).swapfileSize = 1;
-    Fake backend(state);
-    backend.seedFile(volumeC, relativeFile, "durable content");
-    backend.seedFile(volumeC, relativeFile, "unrelated pending content", Fake::Storage::Overlay);
-    auto expected = backend.snapshot();
+    const auto [backend, system] = singleBackend(state);
+    backend->seedFile(volumeC, relativeFile, "durable content");
+    backend->seedFile(volumeC, relativeFile, "unrelated pending content", Fake::Storage::Overlay);
+    auto expected = backend->snapshot();
     const auto request = [&]() -> compat::Request {
       if (intent == 0) {
         expected.next.maximumOverlaySize = 3072;
@@ -312,15 +399,15 @@ class UwfFakeIntegrationTests final : public QObject {
       expected.next.volumes.erase(volumeC);
       return compat::RemoveVolume{volumeC};
     }();
-    const auto response = backend.execute(request);
+    const auto response = system->execute(request);
     QVERIFY(response.succeeded());
     QCOMPARE(response.effect, compat::Effect::Confirmed);
     QVERIFY(response.warnings.empty());
-    QVERIFY(backend.snapshot() == expected);
-    const auto dispatched = backend.primitiveRequests();
+    QVERIFY(backend->snapshot() == expected);
+    const auto dispatched = backend->primitiveRequests();
     QCOMPARE(std::ranges::count(dispatched, request), std::ptrdiff_t{1});
     QCOMPARE(std::ranges::count_if(dispatched, [](const auto& primitive) { return compat::isWrite(primitive); }), std::ptrdiff_t{1});
-    const auto trace = backend.trace();
+    const auto trace = backend->trace();
     QCOMPARE(trace.size(), std::size_t{1});
     QVERIFY(trace.front().request == request);
     QVERIFY(!trace.front().capturedPrimitive);
@@ -336,10 +423,10 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(int, outcome);
     auto state = configured();
     state.windowsUpdateOutcome = static_cast<compat::WindowsUpdateOutcome>(outcome);
-    Fake backend(state);
-    auto expected = backend.snapshot();
+    const auto [backend, system] = singleBackend(state);
+    auto expected = backend->snapshot();
     ++expected.windowsUpdates;
-    const auto response = backend.execute(compat::UpdateWindows{});
+    const auto response = system->execute(compat::UpdateWindows{});
     if (outcome < 3) {
       QVERIFY(response.succeeded());
       QVERIFY(response.value == compat::Value{static_cast<compat::WindowsUpdateOutcome>(outcome)});
@@ -349,9 +436,9 @@ class UwfFakeIntegrationTests final : public QObject {
       QCOMPARE(response.failure->kind, compat::ErrorKind::Protocol);
       QCOMPARE(response.effect, compat::Effect::Uncertain);
     }
-    QVERIFY(backend.snapshot() == expected);
-    QVERIFY(backend.snapshot().powerRequests.empty());
-    QCOMPARE(backend.snapshot().restarts, std::uint32_t{0});
+    QVERIFY(backend->snapshot() == expected);
+    QVERIFY(backend->snapshot().powerRequests.empty());
+    QCOMPARE(backend->snapshot().restarts, std::uint32_t{0});
   }
   void existingRegistryPatternsCannotBypassAddSchema_data() {
     QTest::addColumn<QString>("pattern");
@@ -371,21 +458,22 @@ class UwfFakeIntegrationTests final : public QObject {
     auto initial = configured();
     // This is an observed legacy user-list entry, not a newly accepted Add.
     initial.next.registryExclusions = {unrelated, original};
-    Fake backend(initial);
-    const auto before = backend.snapshot();
-    const auto result = backend.execute(compat::EditRegistryExclusion{original, compat::ExclusionAction::Add});
+    const auto [backend, system] = singleBackend(initial);
+    const auto before = backend->snapshot();
+    const auto result = system->execute(compat::EditRegistryExclusion{original, compat::ExclusionAction::Add});
     QVERIFY(result.failure);
     QCOMPARE(result.failure->kind, compat::ErrorKind::InvalidArgument);
     QCOMPARE(result.effect, compat::Effect::None);
-    QVERIFY(backend.snapshot() == before);
-    QVERIFY(compat::call(backend, compat::FindRegistryExclusion{original, compat::Session::Next}));
-    const auto removed = backend.execute(compat::EditRegistryExclusion{original, compat::ExclusionAction::Remove});
+    QVERIFY(backend->snapshot() == before);
+    QVERIFY(compat::call(*system, compat::FindRegistryExclusion{original, compat::Session::Next}));
+    const auto removed = system->execute(compat::EditRegistryExclusion{original, compat::ExclusionAction::Remove});
     QVERIFY(removed.succeeded());
     QCOMPARE(removed.effect, compat::Effect::Confirmed);
-    QCOMPARE(compat::call(backend, compat::GetRegistryExclusions{compat::Session::Next}), std::vector<std::string>{unrelated});
-    QVERIFY(backend.snapshot().current == before.current);
-    backend.simulateRestart();
-    QCOMPARE(compat::call(backend, compat::GetRegistryExclusions{compat::Session::Current}), std::vector<std::string>{unrelated});
+    QCOMPARE(compat::call(*system, compat::GetRegistryExclusions{compat::Session::Next}), std::vector<std::string>{unrelated});
+    QVERIFY(backend->snapshot().current == before.current);
+    backend->simulateRestart();
+    QVERIFY(system->refreshState().succeeded());
+    QCOMPARE(compat::call(*system, compat::GetRegistryExclusions{compat::Session::Current}), std::vector<std::string>{unrelated});
   }
   void fileAddNameValidationPreservesOriginalConfiguration_data() {
     QTest::addColumn<QString>("pattern");
@@ -419,27 +507,27 @@ class UwfFakeIntegrationTests final : public QObject {
     auto& entries = initial.next.volumes.at(volumeC).fileExclusions;
     entries = {"\\Unrelated"};
     if (existing) entries.push_back(original);
-    Fake backend(initial);
-    const auto before = backend.snapshot();
+    const auto [backend, system] = singleBackend(initial);
+    const auto before = backend->snapshot();
     const compat::Request add = compat::EditFileExclusion{volumeC, original, compat::ExclusionAction::Add};
-    const auto result = backend.execute(add);
+    const auto result = system->execute(add);
     QCOMPARE(result.succeeded(), allowed);
     if (!allowed) {
       QVERIFY(result.failure);
       QCOMPARE(result.failure->kind, compat::ErrorKind::InvalidArgument);
       QCOMPARE(result.effect, compat::Effect::None);
-      QVERIFY(backend.snapshot() == before);
+      QVERIFY(backend->snapshot() == before);
     } else {
       QCOMPARE(result.effect, existing ? compat::Effect::None : compat::Effect::Confirmed);
-      QCOMPARE(backend.snapshot().next.volumes.at(volumeC).fileExclusions, (std::vector<std::string>{"\\Unrelated", original}));
-      QVERIFY(backend.snapshot().current == before.current);
+      QCOMPARE(backend->snapshot().next.volumes.at(volumeC).fileExclusions, (std::vector<std::string>{"\\Unrelated", original}));
+      QVERIFY(backend->snapshot().current == before.current);
     }
-    QCOMPARE(compat::call(backend, compat::FindFileExclusion{volumeC, original, compat::Session::Next}), allowed || existing);
-    const auto removed = backend.execute(compat::EditFileExclusion{volumeC, original, compat::ExclusionAction::Remove});
+    QCOMPARE(compat::call(*system, compat::FindFileExclusion{volumeC, original, compat::Session::Next}), allowed || existing);
+    const auto removed = system->execute(compat::EditFileExclusion{volumeC, original, compat::ExclusionAction::Remove});
     QVERIFY(removed.succeeded());
     QCOMPARE(removed.effect, allowed || existing ? compat::Effect::Confirmed : compat::Effect::None);
-    QCOMPARE(compat::call(backend, compat::GetFileExclusions{volumeC, compat::Session::Next}), std::vector<std::string>{"\\Unrelated"});
-    QVERIFY(backend.snapshot().current == before.current);
+    QCOMPARE(compat::call(*system, compat::GetFileExclusions{volumeC, compat::Session::Next}), std::vector<std::string>{"\\Unrelated"});
+    QVERIFY(backend->snapshot().current == before.current);
   }
   void invalidFileAddCannotRewriteOrReuseAnObservedPattern_data() {
     QTest::addColumn<std::string>("pattern");
@@ -458,28 +546,26 @@ class UwfFakeIntegrationTests final : public QObject {
     auto& exclusions = initial.next.volumes.at(volumeC).fileExclusions;
     exclusions = {native};
     if (existing) exclusions.push_back(pattern);
-    Fake backend(initial);
+    const auto [backend, system] = singleBackend(initial);
     const std::vector<std::string> observed = existing ? std::vector<std::string>{pattern, native} : std::vector<std::string>{native};
-    QCOMPARE(compat::call(backend, compat::GetFileExclusions{volumeC, compat::Session::Next}), observed);
-    QCOMPARE(compat::call(backend, compat::FindFileExclusion{volumeC, pattern, compat::Session::Next}), existing);
-    QVERIFY(compat::call(backend, compat::FindFileExclusion{volumeC, native, compat::Session::Next}));
-    const auto before = backend.snapshot();
-    backend.clearTrace();
+    QCOMPARE(compat::call(*system, compat::GetFileExclusions{volumeC, compat::Session::Next}), observed);
+    QCOMPARE(compat::call(*system, compat::FindFileExclusion{volumeC, pattern, compat::Session::Next}), existing);
+    QVERIFY(compat::call(*system, compat::FindFileExclusion{volumeC, native, compat::Session::Next}));
+    const auto before = backend->snapshot();
+    backend->clearTrace();
     const compat::Request add = compat::EditFileExclusion{volumeC, pattern, compat::ExclusionAction::Add};
-    const auto rejected = backend.execute(add);
+    const auto rejected = system->execute(add);
     QVERIFY(rejected.failure);
     QCOMPARE(rejected.failure->kind, compat::ErrorKind::InvalidArgument);
     QCOMPARE(rejected.effect, compat::Effect::None);
-    QCOMPARE(backend.snapshot(), before);
-    const auto trace = backend.trace();
-    QCOMPARE(trace.size(), std::size_t{1});
-    QVERIFY(trace.front().request == add);
+    QCOMPARE(backend->snapshot(), before);
+    QVERIFY(backend->trace().empty());
     // Find/Remove preserve the observed identity, including legacy entries rejected by Add.
-    const auto removed = backend.execute(compat::EditFileExclusion{volumeC, pattern, compat::ExclusionAction::Remove});
+    const auto removed = system->execute(compat::EditFileExclusion{volumeC, pattern, compat::ExclusionAction::Remove});
     QVERIFY(removed.succeeded());
     QCOMPARE(removed.effect, existing ? compat::Effect::Confirmed : compat::Effect::None);
-    QCOMPARE(compat::call(backend, compat::GetFileExclusions{volumeC, compat::Session::Next}), std::vector<std::string>{native});
-    QVERIFY(!compat::call(backend, compat::FindFileExclusion{volumeC, pattern, compat::Session::Next}));
+    QCOMPARE(compat::call(*system, compat::GetFileExclusions{volumeC, compat::Session::Next}), std::vector<std::string>{native});
+    QVERIFY(!compat::call(*system, compat::FindFileExclusion{volumeC, pattern, compat::Session::Next}));
   }
   void registryPersistenceFollowsTheSystemVolume_data() {
     QTest::addColumn<bool>("filter");
@@ -500,7 +586,7 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(SystemProtection, systemProtection);
     QFETCH(bool, otherProtected);
     QFETCH(bool, rom);
-    auto initial = configured(filter, static_cast<std::uint32_t>(compat::OverlayType::Ram), rom ? compat::flags::readOnlyMedia : 0);
+    auto initial = configured(filter, static_cast<std::uint32_t>(core::OverlayType::RAM), rom ? compat::flags::readOnlyMedia : 0);
     if (systemProtection == SystemProtection::Absent)
       initial.current.volumes.erase(volumeC);
     else
@@ -509,45 +595,47 @@ class UwfFakeIntegrationTests final : public QObject {
     // Deliberately disagree with Current; the readonly fact is not Next policy.
     initial.next.filterEnabled = !filter;
     initial.next.volumes.at(volumeC).volume.protectedVolume = systemProtection != SystemProtection::Protected;
-    Fake backend(initial);
+    const auto [backend, system] = singleBackend(initial);
     const bool persisted = !filter || systemProtection != SystemProtection::Protected;
-    const auto before = backend.snapshot();
+    const auto before = backend->snapshot();
     for (const auto session : {compat::Session::Current, compat::Session::Next}) {
-      const auto response = backend.execute(compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted, session});
+      const auto response = system->execute(compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted, session});
       QVERIFY(response.succeeded());
       QCOMPARE(std::get<bool>(response.value), persisted);
       QCOMPARE(response.effect, compat::Effect::None);
     }
-    QCOMPARE(backend.snapshot(), before);
-    backend.seedRegistryValue(key, valueName, "old");
-    backend.writeRegistryValue(key, valueName, "new");
-    QCOMPARE(backend.visibleRegistryValue(key, valueName), std::optional<std::string>{"new"});
-    QCOMPARE(backend.readRegistryValue(key, valueName, Fake::Storage::Durable), std::optional<std::string>{persisted ? "new" : "old"});
-    backend.deleteRegistryValue(key, valueName);
-    QVERIFY(!backend.visibleRegistryValue(key, valueName));
-    QCOMPARE(backend.readRegistryValue(key, valueName, Fake::Storage::Durable).has_value(), !persisted);
-    backend.simulateRestart();
-    QCOMPARE(backend.visibleRegistryValue(key, valueName), persisted ? std::nullopt : std::optional<std::string>{"old"});
+    QCOMPARE(backend->snapshot(), before);
+    backend->seedRegistryValue(key, valueName, "old");
+    backend->writeRegistryValue(key, valueName, "new");
+    QCOMPARE(backend->visibleRegistryValue(key, valueName), std::optional<std::string>{"new"});
+    QCOMPARE(backend->readRegistryValue(key, valueName, Fake::Storage::Durable), std::optional<std::string>{persisted ? "new" : "old"});
+    backend->deleteRegistryValue(key, valueName);
+    QVERIFY(!backend->visibleRegistryValue(key, valueName));
+    QCOMPARE(backend->readRegistryValue(key, valueName, Fake::Storage::Durable).has_value(), !persisted);
+    backend->simulateRestart();
+    QVERIFY(system->refreshState().succeeded());
+    QCOMPARE(backend->visibleRegistryValue(key, valueName), persisted ? std::nullopt : std::optional<std::string>{"old"});
   }
   void registryPersistenceRequiresAnExplicitSystemIdentity() {
     auto initial = configured(true);
-    initial.runtime.systemVolumeId.reset();
-    Fake backend(initial);
-    const auto before = backend.snapshot();
-    const auto response = backend.execute(compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted});
+    initial.runtime.host.systemVolumeId.reset();
+    const auto [backend, system] = singleBackend(initial);
+    const auto before = backend->snapshot();
+    const auto response = system->execute(compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted});
     QVERIFY(response.failure);
     QCOMPARE(response.failure->kind, compat::ErrorKind::Unavailable);
     QCOMPARE(response.effect, compat::Effect::None);
-    QCOMPARE(backend.snapshot(), before);
+    QCOMPARE(backend->snapshot(), before);
     // Disabling the global filter supplies a sufficient fact by itself.
     initial.current.filterEnabled = false;
-    backend.seed(initial);
-    QVERIFY(compat::call(backend, compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted}));
+    backend->seed(initial);
+    QVERIFY(system->refreshState().succeeded());
+    QVERIFY(compat::call(*system, compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted}));
   }
   void registryPersistenceUsesPublishedStateWithoutAuxiliaryFallback() {
     auto first = std::make_shared<Fake>(configured(true), "first");
     auto secondState = configured(false);
-    secondState.runtime.systemVolumeId.reset();  // Filter OFF needs no volume fact.
+    secondState.runtime.host.systemVolumeId.reset();  // Filter OFF needs no volume fact.
     auto second = std::make_shared<Fake>(secondState, "second");
     first->inject({.request = compat::GetVolumeProperty{volumeC, compat::VolumeProperty::Protected, compat::Session::Current},
                    .operation = {},
@@ -556,15 +644,18 @@ class UwfFakeIntegrationTests final : public QObject {
                    .message = "Current system-volume observation failed",
                    .code = 1722});
     const auto firstBefore = first->snapshot();
-    const auto response = compat::FallbackUwf({first, second}).execute(compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted});
+    const auto router = std::make_shared<compat::FallbackUwf>(std::vector<std::shared_ptr<compat::Backend>>{first, second});
+    app::PrecheckedUwf system(router);
+    system.updateState(simulation::makeSimulatedUwf(first)->state());
+    first->clearTrace();
+    const auto response = system.execute(compat::GetBoolean{compat::BooleanProperty::RegistryChangesAlwaysPersisted});
     QVERIFY(response.succeeded());
     QVERIFY(!std::get<bool>(response.value));
     QCOMPARE(response.effect, compat::Effect::None);
     QCOMPARE(first->snapshot(), firstBefore);
     QCOMPARE(second->snapshot(), secondState);
-    QCOMPARE(first->trace().size(), std::size_t{1});
+    QVERIFY(first->trace().empty());
     QVERIFY(second->trace().empty());
-    QVERIFY(std::holds_alternative<compat::GetBoolean>(first->trace().front().request));
   }
   void maintenanceNullTargetsCannotCommitOrDeleteAPrefix_data() {
     QTest::addColumn<ObjectIdentityTarget>("target");
@@ -581,7 +672,7 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(ObjectIdentityTarget, target);
     QFETCH(bool, deletion);
     QFETCH(bool, overrideSupported);
-    const auto backend = std::make_shared<Fake>(configured(true));
+    const auto [backend, system] = singleBackend(configured(true));
     const auto selectedFile = std::string(relativeFile) + '\0' + "After";
     const auto selectedKey = target == ObjectIdentityTarget::RegistryKey ? std::string(key) + '\0' + "After" : std::string(key);
     const auto selectedValue = target == ObjectIdentityTarget::RegistryValue ? std::string(valueName) + '\0' + "After" : std::string(valueName);
@@ -589,7 +680,7 @@ class UwfFakeIntegrationTests final : public QObject {
     backend->writeFile(volumeC, relativeFile, "file-pending");
     backend->seedRegistryValue(key, valueName, "registry-base");
     backend->writeRegistryValue(key, valueName, "registry-pending");
-    const auto repository = app::uwfMaintenanceRepository(backend);
+    const auto repository = app::uwfMaintenanceRepository(system);
     const auto volume = systemVolume(repository);
     const auto registry = repository->prepareRegistryMaintenance();
     const compat::Request request = target == ObjectIdentityTarget::File ? (deletion ? compat::Request{compat::CommitFileDeletion{volumeC, selectedFile}}
@@ -597,7 +688,7 @@ class UwfFakeIntegrationTests final : public QObject {
                                     : deletion                           ? compat::Request{compat::CommitRegistryDeletion{selectedKey, selectedValue}}
                                                                          : compat::Request{compat::CommitRegistry{selectedKey, selectedValue}};
     if (overrideSupported) backend->setCapability(request, {compat::Support::Supported, "Availability cannot change exact target semantics"});
-    QCOMPARE(backend->probe(request).support, compat::Support::Unsupported);
+    QCOMPARE(system->probe(request).support, compat::Support::Unsupported);
     const std::string sentinel = "The prefix dispatch must remain pending";
     backend->inject({{}, compat::operationName(request), Fake::FaultTiming::Before, compat::ErrorKind::Failed, sentinel});
     backend->clearTrace();
@@ -624,7 +715,7 @@ class UwfFakeIntegrationTests final : public QObject {
                                                                                     : compat::Request{compat::CommitFile{volumeC, relativeFile}})
                                    : deletion                           ? compat::Request{compat::CommitRegistryDeletion{key, valueName}}
                                                                         : compat::Request{compat::CommitRegistry{key, valueName}};
-    const auto pending = backend->execute(prefix);
+    const auto pending = system->execute(prefix);
     QVERIFY(pending.failure);
     QCOMPARE(pending.failure->kind, compat::ErrorKind::Failed);
     QCOMPARE(pending.failure->message, sentinel);
@@ -633,10 +724,49 @@ class UwfFakeIntegrationTests final : public QObject {
     std::vector<Fake::TraceEntry> writes;
     for (const auto& entry : backend->trace())
       if (compat::isWrite(entry.request)) writes.push_back(entry);
-    QCOMPARE(writes.size(), std::size_t{2});
-    QVERIFY(writes.front().request == request);
-    QCOMPARE(writes.front().response.failure->kind, compat::ErrorKind::Unsupported);
-    QVERIFY(writes.back().request == prefix);
+    QCOMPARE(writes.size(), std::size_t{1});
+    QVERIFY(writes.front().request == prefix);
+  }
+
+  void missingPowerObservationLeavesThePowerDecisionToTheProvider() {
+    auto initial = configured();
+    auto fake = std::make_shared<Fake>(initial);
+    const compat::Request power = compat::Power{compat::PowerAction::Shutdown};
+    fake->setCapability(power, {compat::Support::Unsupported, "Power entry point unavailable"});
+    const auto system = simulation::makeSimulatedUwf(fake);
+    auto facts = system->state();
+    facts.runtime.shutdownPrivilegeAvailable = {};
+    system->updateState(facts);
+    fake->clearPrimitiveRequests();
+    const auto response = system->execute(power);
+    QVERIFY(response.failure);
+    QCOMPARE(response.failure->kind, compat::ErrorKind::Unsupported);
+    QCOMPARE(response.effect, compat::Effect::None);
+    QVERIFY(fake->primitiveRequests().empty());
+    fake->clearCapabilityOverrides();
+    const auto accepted = system->execute(power);
+    QVERIFY(accepted.succeeded());
+    QCOMPARE(fake->snapshot().powerRequests, std::vector{compat::PowerAction::Shutdown});
+  }
+
+  void rejectedPublicWriteLeavesItsInjectedDispatchFaultPending() {
+    auto initial = configured();
+    initial.runtime.host.administrator = false;
+    const auto [backend, system] = singleBackend(initial);
+    const compat::Request request = compat::SetBoolean{compat::BooleanProperty::PersistDomainSecretKey, true};
+    backend->inject({request, {}, Fake::FaultTiming::Before, compat::ErrorKind::Failed, "Injected provider failure"});
+    const auto denied = system->execute(request);
+    QVERIFY(denied.failure);
+    QCOMPARE(denied.failure->kind, compat::ErrorKind::AccessDenied);
+    QCOMPARE(denied.effect, compat::Effect::None);
+    QVERIFY(backend->primitiveRequests().empty());
+    initial.runtime.host.administrator = true;
+    backend->seed(initial);
+    QVERIFY(system->refreshState().succeeded());
+    const auto admitted = system->execute(request);
+    QVERIFY(admitted.failure);
+    QCOMPARE(admitted.failure->message, std::string("Injected provider failure"));
+    QCOMPARE(backend->snapshot(), initial);
   }
 
   void compositeBeforeFaultsApplyToKnownAndUnknownCapabilities_data() {
@@ -649,31 +779,30 @@ class UwfFakeIntegrationTests final : public QObject {
   void compositeBeforeFaultsApplyToKnownAndUnknownCapabilities() {
     QFETCH(bool, unknown);
     QFETCH(bool, swapfile);
-    Fake backend(configured());
+    const auto [backend, system] = singleBackend(configured());
     const compat::Request request = swapfile ? compat::Request{compat::CreateSwapfile{volumeD, "D:", true}}
                                              : compat::Request{compat::SetOverlayOption{compat::OverlayOption::Passthrough, true}};
-    backend.setCapability(request, {unknown ? compat::Support::Unknown : compat::Support::Supported, "Explicit capability observation"});
-    const auto before = backend.snapshot();
-    const std::string sentinel = "The public composite failed before dispatch";
-    backend.inject({request, {}, Fake::FaultTiming::Before, compat::ErrorKind::Failed, sentinel});
-    const auto failed = backend.execute(request);
+    const compat::Request primitive = swapfile ? request : compat::Request{compat::SetNumber{compat::NumberProperty::OverlayFlags, compat::flags::passthrough}};
+    backend->setCapability(primitive, {unknown ? compat::Support::Unknown : compat::Support::Supported, "Primitive capability"});
+    const auto before = backend->snapshot();
+    const std::string sentinel = "The primitive failed before changing state";
+    backend->inject({primitive, {}, Fake::FaultTiming::Before, compat::ErrorKind::Failed, sentinel});
+    const auto failed = system->execute(request);
     QVERIFY(failed.failure);
     QCOMPARE(failed.failure->kind, compat::ErrorKind::Failed);
     QCOMPARE(failed.failure->message, sentinel);
     QCOMPARE(failed.effect, compat::Effect::None);
-    QVERIFY(backend.snapshot() == before);
-    const auto completed = backend.execute(request);
+    QVERIFY(backend->snapshot() == before);
+    const auto completed = system->execute(request);
     QVERIFY2(completed.succeeded(), completed.failure ? completed.failure->message.c_str() : "");
     QCOMPARE(completed.effect, compat::Effect::Confirmed);
-    const auto after = backend.snapshot();
+    const auto after = backend->snapshot();
     QCOMPARE(after.next.overlayFlags & compat::flags::passthrough, compat::flags::passthrough);
-    QCOMPARE(after.next.overlayType, static_cast<std::uint32_t>(swapfile ? compat::OverlayType::Disk : compat::OverlayType::Ram));
+    QCOMPARE(after.next.overlayType, static_cast<std::uint32_t>(swapfile ? core::OverlayType::Disk : core::OverlayType::RAM));
     QCOMPARE(after.next.volumes.at(volumeD).swapfileSize, swapfile ? std::uint32_t{1} : std::uint32_t{0});
     QVERIFY(after.current == before.current);
-    const auto trace = backend.trace();
-    QCOMPARE(trace.size(), std::size_t{2});
-    QVERIFY(trace.front().request == request);
-    QVERIFY(trace.back().request == request);
+    const auto trace = backend->trace();
+    QCOMPARE(std::ranges::count(trace, primitive, &Fake::TraceEntry::request), std::ptrdiff_t{2});
   }
 
   void unicodeObjectIdentityPreservesExactCommitTargets_data() {
@@ -692,31 +821,31 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(ObjectIdentityTarget, target);
     QFETCH(QString, stored);
     QFETCH(QString, alternate);
-    Fake backend(configured(true));
+    const auto [backend, system] = singleBackend(configured(true));
     if (target == ObjectIdentityTarget::File) {
       const auto original = "\\Data\\" + stored.toStdString() + "\\Item.txt";
       const auto query = "\\data\\" + alternate.toStdString() + "\\item.TXT";
-      backend.seedFile(volumeC, original, "base");
-      backend.seedFile(volumeC, original + ".sibling", "unrelated", Fake::Storage::Overlay);
-      backend.writeFile(volumeC, query, "changed");
-      QCOMPARE(backend.visibleFile(volumeC, original), std::optional<std::string>{"changed"});
-      (void)compat::call(backend, compat::CommitFile{volumeC, query});
-      QCOMPARE(backend.readFile(volumeC, original), std::optional<std::string>{"changed"});
-      QVERIFY(!backend.readFile(volumeC, original, Fake::Storage::Overlay));
-      QCOMPARE(backend.readFile(volumeC, original + ".sibling", Fake::Storage::Overlay), std::optional<std::string>{"unrelated"});
+      backend->seedFile(volumeC, original, "base");
+      backend->seedFile(volumeC, original + ".sibling", "unrelated", Fake::Storage::Overlay);
+      backend->writeFile(volumeC, query, "changed");
+      QCOMPARE(backend->visibleFile(volumeC, original), std::optional<std::string>{"changed"});
+      (void)compat::call(*system, compat::CommitFile{volumeC, query});
+      QCOMPARE(backend->readFile(volumeC, original), std::optional<std::string>{"changed"});
+      QVERIFY(!backend->readFile(volumeC, original, Fake::Storage::Overlay));
+      QCOMPARE(backend->readFile(volumeC, original + ".sibling", Fake::Storage::Overlay), std::optional<std::string>{"unrelated"});
     } else {
       const auto originalKey = target == ObjectIdentityTarget::RegistryKey ? std::string(key) + "\\" + stored.toStdString() : std::string(key);
       const auto queryKey = target == ObjectIdentityTarget::RegistryKey ? std::string(key) + "\\" + alternate.toStdString() : std::string(key);
       const auto originalValue = target == ObjectIdentityTarget::RegistryValue ? stored.toStdString() : std::string(valueName);
       const auto queryValue = target == ObjectIdentityTarget::RegistryValue ? alternate.toStdString() : std::string(valueName);
-      backend.seedRegistryValue(originalKey, originalValue, "base");
-      backend.seedRegistryValue(originalKey, originalValue + ".sibling", "unrelated", Fake::Storage::Overlay);
-      backend.writeRegistryValue(queryKey, queryValue, "changed");
-      QCOMPARE(backend.visibleRegistryValue(originalKey, originalValue), std::optional<std::string>{"changed"});
-      (void)compat::call(backend, compat::CommitRegistry{queryKey, queryValue});
-      QCOMPARE(backend.readRegistryValue(originalKey, originalValue), std::optional<std::string>{"changed"});
-      QVERIFY(!backend.readRegistryValue(originalKey, originalValue, Fake::Storage::Overlay));
-      QCOMPARE(backend.readRegistryValue(originalKey, originalValue + ".sibling", Fake::Storage::Overlay), std::optional<std::string>{"unrelated"});
+      backend->seedRegistryValue(originalKey, originalValue, "base");
+      backend->seedRegistryValue(originalKey, originalValue + ".sibling", "unrelated", Fake::Storage::Overlay);
+      backend->writeRegistryValue(queryKey, queryValue, "changed");
+      QCOMPARE(backend->visibleRegistryValue(originalKey, originalValue), std::optional<std::string>{"changed"});
+      (void)compat::call(*system, compat::CommitRegistry{queryKey, queryValue});
+      QCOMPARE(backend->readRegistryValue(originalKey, originalValue), std::optional<std::string>{"changed"});
+      QVERIFY(!backend->readRegistryValue(originalKey, originalValue, Fake::Storage::Overlay));
+      QCOMPARE(backend->readRegistryValue(originalKey, originalValue + ".sibling", Fake::Storage::Overlay), std::optional<std::string>{"unrelated"});
     }
   }
 
@@ -763,31 +892,31 @@ class UwfFakeIntegrationTests final : public QObject {
       initial.current.registryExclusions = initial.next.registryExclusions = {original};
     else
       initial.current.volumes.at(volumeC).fileExclusions = initial.next.volumes.at(volumeC).fileExclusions = {original};
-    Fake backend(initial);
+    const auto [backend, system] = singleBackend(initial);
     const compat::Request find = registry ? compat::Request{compat::FindRegistryExclusion{query, compat::Session::Next}}
                                           : compat::Request{compat::FindFileExclusion{volumeC, query, compat::Session::Next}};
-    auto found = backend.execute(find);
+    auto found = system->execute(find);
     QVERIFY(found.succeeded());
     QCOMPARE(std::get<bool>(found.value), configuredEqual);
     const compat::Request add = registry ? compat::Request{compat::EditRegistryExclusion{query, compat::ExclusionAction::Add}}
                                          : compat::Request{compat::EditFileExclusion{volumeC, query, compat::ExclusionAction::Add}};
-    const auto added = backend.execute(add);
+    const auto added = system->execute(add);
     QVERIFY(added.succeeded());
     QCOMPARE(added.effect, configuredEqual ? compat::Effect::None : compat::Effect::Confirmed);
-    const auto afterAdd = backend.snapshot();
+    const auto afterAdd = backend->snapshot();
     QCOMPARE(registry ? afterAdd.next.registryExclusions.size() : afterAdd.next.volumes.at(volumeC).fileExclusions.size(),
              configuredEqual ? std::size_t{1} : std::size_t{2});
     const compat::Request remove = registry ? compat::Request{compat::EditRegistryExclusion{query, compat::ExclusionAction::Remove}}
                                             : compat::Request{compat::EditFileExclusion{volumeC, query, compat::ExclusionAction::Remove}};
-    QVERIFY(backend.execute(remove).succeeded());
-    const auto afterRemove = backend.snapshot();
+    QVERIFY(system->execute(remove).succeeded());
+    const auto afterRemove = backend->snapshot();
     QCOMPARE(registry ? afterRemove.next.registryExclusions.size() : afterRemove.next.volumes.at(volumeC).fileExclusions.size(),
              configuredEqual ? std::size_t{0} : std::size_t{1});
     const auto list = registry ? compat::Request{compat::GetRegistryExclusions{compat::Session::Next}}
                                : compat::Request{compat::GetFileExclusions{volumeC, compat::Session::Next}};
-    QCOMPARE(std::get<std::vector<std::string>>(backend.execute(list).value),
+    QCOMPARE(std::get<std::vector<std::string>>(system->execute(list).value),
              configuredEqual ? std::vector<std::string>{} : std::vector<std::string>{original});
-    QCOMPARE(std::get<bool>(backend.execute(find).value), false);
+    QCOMPARE(std::get<bool>(system->execute(find).value), false);
 
     const auto objectRoot = [](std::string path) {
       while (path.ends_with('\\')) path.pop_back();
@@ -799,75 +928,71 @@ class UwfFakeIntegrationTests final : public QObject {
     // Current driver coverage uses Unicode identity and component boundaries,
     // independently of those Next-session management-list operations.
     if (registry) {
-      backend.seedRegistryValue(originalRoot + "\\Child", valueName, "base");
-      backend.seedRegistryValue(queryRoot + "Sibling\\Child", valueName, "base");
-      backend.writeRegistryValue(queryRoot + "\\child", valueName, "persisted");
-      backend.writeRegistryValue(queryRoot + "Sibling\\Child", valueName, "pending");
-      QCOMPARE(backend.readRegistryValue(originalRoot + "\\Child", valueName), std::optional<std::string>{driverCovered ? "persisted" : "base"});
-      QCOMPARE(backend.readRegistryValue(queryRoot + "\\child", valueName, Fake::Storage::Overlay),
+      backend->seedRegistryValue(originalRoot + "\\Child", valueName, "base");
+      backend->seedRegistryValue(queryRoot + "Sibling\\Child", valueName, "base");
+      backend->writeRegistryValue(queryRoot + "\\child", valueName, "persisted");
+      backend->writeRegistryValue(queryRoot + "Sibling\\Child", valueName, "pending");
+      QCOMPARE(backend->readRegistryValue(originalRoot + "\\Child", valueName), std::optional<std::string>{driverCovered ? "persisted" : "base"});
+      QCOMPARE(backend->readRegistryValue(queryRoot + "\\child", valueName, Fake::Storage::Overlay),
                driverCovered ? std::optional<std::string>{} : std::optional<std::string>{"persisted"});
-      QCOMPARE(backend.readRegistryValue(queryRoot + "Sibling\\Child", valueName), std::optional<std::string>{"base"});
-      QCOMPARE(backend.readRegistryValue(queryRoot + "Sibling\\Child", valueName, Fake::Storage::Overlay), std::optional<std::string>{"pending"});
+      QCOMPARE(backend->readRegistryValue(queryRoot + "Sibling\\Child", valueName), std::optional<std::string>{"base"});
+      QCOMPARE(backend->readRegistryValue(queryRoot + "Sibling\\Child", valueName, Fake::Storage::Overlay), std::optional<std::string>{"pending"});
     } else {
-      backend.seedFile(volumeC, originalRoot + "\\Child.txt", "base");
-      backend.seedFile(volumeC, queryRoot + "Sibling\\Child.txt", "base");
-      backend.writeFile(volumeC, queryRoot + "\\child.TXT", "persisted");
-      backend.writeFile(volumeC, queryRoot + "Sibling\\Child.txt", "pending");
-      QCOMPARE(backend.readFile(volumeC, originalRoot + "\\Child.txt"), std::optional<std::string>{driverCovered ? "persisted" : "base"});
-      QCOMPARE(backend.readFile(volumeC, queryRoot + "\\child.TXT", Fake::Storage::Overlay),
+      backend->seedFile(volumeC, originalRoot + "\\Child.txt", "base");
+      backend->seedFile(volumeC, queryRoot + "Sibling\\Child.txt", "base");
+      backend->writeFile(volumeC, queryRoot + "\\child.TXT", "persisted");
+      backend->writeFile(volumeC, queryRoot + "Sibling\\Child.txt", "pending");
+      QCOMPARE(backend->readFile(volumeC, originalRoot + "\\Child.txt"), std::optional<std::string>{driverCovered ? "persisted" : "base"});
+      QCOMPARE(backend->readFile(volumeC, queryRoot + "\\child.TXT", Fake::Storage::Overlay),
                driverCovered ? std::optional<std::string>{} : std::optional<std::string>{"persisted"});
-      QCOMPARE(backend.readFile(volumeC, queryRoot + "Sibling\\Child.txt"), std::optional<std::string>{"base"});
-      QCOMPARE(backend.readFile(volumeC, queryRoot + "Sibling\\Child.txt", Fake::Storage::Overlay), std::optional<std::string>{"pending"});
+      QCOMPARE(backend->readFile(volumeC, queryRoot + "Sibling\\Child.txt"), std::optional<std::string>{"base"});
+      QCOMPARE(backend->readFile(volumeC, queryRoot + "Sibling\\Child.txt", Fake::Storage::Overlay), std::optional<std::string>{"pending"});
     }
 
     // ROM ignores driver exclusions, while the management precheck may still skip an ASCII-matching entry.
     auto romState = initial;
     romState.current.overlayFlags = compat::flags::readOnlyMedia;
     // The filesystem backing view is an independent fact, not implied by the ROM flag.
-    romState.runtime.defaultFileCommitView = Fake::PersistentView::NotReady;
-    Fake rom(std::move(romState));
+    romState.runtime.commits.defaultFileView = Fake::PersistentView::NotReady;
+    const auto [rom, romSystem] = singleBackend(std::move(romState));
     if (registry) {
-      rom.seedRegistryValue(originalRoot + "\\Child", valueName, "base");
-      rom.writeRegistryValue(queryRoot + "\\child", valueName, "pending");
+      rom->seedRegistryValue(originalRoot + "\\Child", valueName, "base");
+      rom->writeRegistryValue(queryRoot + "\\child", valueName, "pending");
       const compat::Request request = compat::CommitRegistry{queryRoot + "\\child", valueName};
-      const auto publicReceipt = rom.execute(request);
-      QVERIFY(publicReceipt.failure);
-      QCOMPARE(publicReceipt.failure->kind, compat::ErrorKind::AccessDenied);
-      QCOMPARE(publicReceipt.effect, compat::Effect::None);
-      QCOMPARE(rom.executeCapturedPrimitiveForTest(request).succeeded(), managementCovered);
-      QCOMPARE(rom.readRegistryValue(originalRoot + "\\Child", valueName), std::optional<std::string>{"base"});
+      const auto publicReceipt = romSystem->execute(request);
+      QCOMPARE(publicReceipt.succeeded(), managementCovered);
+      QCOMPARE(rom->executeCapturedPrimitiveForTest(request).succeeded(), managementCovered);
+      QCOMPARE(rom->readRegistryValue(originalRoot + "\\Child", valueName), std::optional<std::string>{"base"});
     } else {
-      rom.seedFile(volumeC, originalRoot + "\\Child.txt", "base");
-      rom.writeFile(volumeC, queryRoot + "\\child.TXT", "pending");
+      rom->seedFile(volumeC, originalRoot + "\\Child.txt", "base");
+      rom->writeFile(volumeC, queryRoot + "\\child.TXT", "pending");
       const compat::Request request = compat::CommitFile{volumeC, queryRoot + "\\child.TXT"};
-      const auto publicReceipt = rom.execute(request);
-      QVERIFY(publicReceipt.failure);
-      QCOMPARE(publicReceipt.failure->kind, compat::ErrorKind::AccessDenied);
-      QCOMPARE(publicReceipt.effect, compat::Effect::None);
-      QCOMPARE(rom.executeCapturedPrimitiveForTest(request).succeeded(), managementCovered);
-      QCOMPARE(rom.readFile(volumeC, originalRoot + "\\Child.txt"), std::optional<std::string>{"base"});
+      const auto publicReceipt = romSystem->execute(request);
+      QCOMPARE(publicReceipt.succeeded(), managementCovered);
+      QCOMPARE(rom->executeCapturedPrimitiveForTest(request).succeeded(), managementCovered);
+      QCOMPARE(rom->readFile(volumeC, originalRoot + "\\Child.txt"), std::optional<std::string>{"base"});
     }
   }
 
   void exactCommitsKeepCaseInsensitiveIdentityAndUnrelatedPendingChanges() {
-    Fake backend(configured(true));
-    backend.seedFile(volumeC, relativeFile, "base");
-    backend.writeFile(volumeC, "\\DATA\\SAMPLE.TXT", "changed");
-    backend.seedFile(volumeD, "\\other.bin", "other-change", Fake::Storage::Overlay);
-    backend.seedRegistryValue(key, valueName, "base");
-    backend.writeRegistryValue(key, "ANSWER", "changed");
-    backend.seedRegistryValue(key, "Sibling", "sibling-change", Fake::Storage::Overlay);
+    const auto [backend, system] = singleBackend(configured(true));
+    backend->seedFile(volumeC, relativeFile, "base");
+    backend->writeFile(volumeC, "\\DATA\\SAMPLE.TXT", "changed");
+    backend->seedFile(volumeD, "\\other.bin", "other-change", Fake::Storage::Overlay);
+    backend->seedRegistryValue(key, valueName, "base");
+    backend->writeRegistryValue(key, "ANSWER", "changed");
+    backend->seedRegistryValue(key, "Sibling", "sibling-change", Fake::Storage::Overlay);
 
-    (void)compat::call(backend, compat::CommitFile{volumeC, "\\Data\\Sample.txt"});
-    (void)compat::call(backend, compat::CommitRegistry{"hklm\\software\\uwffake", "answer"});
+    (void)compat::call(*system, compat::CommitFile{volumeC, "\\Data\\Sample.txt"});
+    (void)compat::call(*system, compat::CommitRegistry{"hklm\\software\\uwffake", "answer"});
 
-    QCOMPARE(backend.readFile(volumeC, relativeFile), std::optional<std::string>{"changed"});
-    QVERIFY(!backend.readFile(volumeC, relativeFile, Fake::Storage::Overlay));
-    QCOMPARE(backend.readFile(volumeD, "\\OTHER.BIN", Fake::Storage::Overlay), std::optional<std::string>{"other-change"});
-    QCOMPARE(backend.readRegistryValue(key, valueName), std::optional<std::string>{"changed"});
-    QVERIFY(!backend.readRegistryValue(key, valueName, Fake::Storage::Overlay));
-    QCOMPARE(backend.readRegistryValue(key, "sibling", Fake::Storage::Overlay), std::optional<std::string>{"sibling-change"});
-    const auto observed = backend.snapshot();
+    QCOMPARE(backend->readFile(volumeC, relativeFile), std::optional<std::string>{"changed"});
+    QVERIFY(!backend->readFile(volumeC, relativeFile, Fake::Storage::Overlay));
+    QCOMPARE(backend->readFile(volumeD, "\\OTHER.BIN", Fake::Storage::Overlay), std::optional<std::string>{"other-change"});
+    QCOMPARE(backend->readRegistryValue(key, valueName), std::optional<std::string>{"changed"});
+    QVERIFY(!backend->readRegistryValue(key, valueName, Fake::Storage::Overlay));
+    QCOMPARE(backend->readRegistryValue(key, "sibling", Fake::Storage::Overlay), std::optional<std::string>{"sibling-change"});
+    const auto observed = backend->snapshot();
     QCOMPARE(observed.current.volumes.at(volumeC).volume.commitPending, std::optional<bool>{false});
     QCOMPARE(observed.current.volumes.at(volumeD).volume.commitPending, std::optional<bool>{true});
   }
@@ -884,7 +1009,7 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, toDisk);
     QFETCH(bool, explicitFlags);
     const auto initialFlags = unknownFlag | (toDisk ? 0 : compat::flags::passthrough | (explicitFlags ? compat::flags::persistent : 0));
-    Scenario scenario(configured(false, static_cast<std::uint32_t>(toDisk ? compat::OverlayType::Ram : compat::OverlayType::Disk), initialFlags));
+    Scenario scenario(configured(false, static_cast<std::uint32_t>(toDisk ? core::OverlayType::RAM : core::OverlayType::Disk), initialFlags));
     // One simulated OS is visible through all providers, while a missing WMI
     // operation routes only the corresponding request to another provider.
     scenario.views[0]->setOperationCapability(compat::operationName(compat::GetNumber{compat::NumberProperty::OverlayFlags}),
@@ -909,12 +1034,12 @@ class UwfFakeIntegrationTests final : public QObject {
       const auto observedState = view->snapshot();
       QCOMPARE(observedState.next.overlayFlags, expected);
       QCOMPARE(observedState.current.overlayFlags, initialFlags);
-      QCOMPARE(observedState.current.overlayType, static_cast<std::uint32_t>(toDisk ? compat::OverlayType::Ram : compat::OverlayType::Disk));
+      QCOMPARE(observedState.current.overlayType, static_cast<std::uint32_t>(toDisk ? core::OverlayType::RAM : core::OverlayType::Disk));
     }
     QCOMPARE(scenario.flagWrites(), explicitFlags ? (toDisk ? std::size_t{1} : std::size_t{2}) : std::size_t{0});
     QVERIFY(result.observedOverlayPolicy);
-    QVERIFY(result.observedOverlayPolicy->next.flags.value);
-    QCOMPARE(result.observedOverlayPolicy->next.flags.value->raw, expected);
+    QVERIFY(result.observedOverlayPolicy->next.flags.valuePtr());
+    QCOMPARE(result.observedOverlayPolicy->next.flags.valuePtr()->raw, expected);
     const auto observed = app::publishedUwfSnapshot(scenario.system->state(), app::UwfCapability::Available, true, {});
     QCOMPARE(observed.next.overlay.type, toDisk ? core::OverlayType::Disk : core::OverlayType::RAM);
     QCOMPARE(scenario.views[1]->trace().empty(), !explicitFlags);
@@ -923,19 +1048,85 @@ class UwfFakeIntegrationTests final : public QObject {
         if (const auto* number = std::get_if<compat::GetNumber>(&entry.request)) QVERIFY(number->property != compat::NumberProperty::OverlayFlags);
   }
 
+  void registeredVolumesHaveNativeCreationDefaultsAndRejectDuplicates_data() {
+    QTest::addColumn<QString>("driveLetter");
+    QTest::addColumn<QString>("expectedLetter");
+    QTest::newRow("guid-only") << QString{} << QString{};
+    QTest::newRow("lowercase-drive-letter") << QStringLiteral("c:") << QStringLiteral("C:");
+  }
   void registeredVolumesHaveNativeCreationDefaultsAndRejectDuplicates() {
-    Fake backend;
-    QVERIFY(backend.execute(compat::AddVolume{volumeC, {}}).succeeded());
-    const auto after = backend.snapshot();
+    QFETCH(QString, driveLetter);
+    QFETCH(QString, expectedLetter);
+    Fake::State state;
+    state.runtime.host.physicalVolumes[volumeC] = {true, true};
+    const auto [backend, system] = singleBackend(std::move(state));
+    QVERIFY(system->execute(compat::AddVolume{volumeC, driveLetter.toStdString()}).succeeded());
+    const auto after = backend->snapshot();
     const auto& added = after.next.volumes.at(volumeC).volume;
     QVERIFY(!added.protectedVolume);
     QVERIFY(!added.bindByDriveLetter);
-    QVERIFY(added.driveLetter.empty());
     QVERIFY(after.current.volumes.empty());
-    const auto duplicate = backend.execute(compat::AddVolume{volumeC, "C:"});
+    QCOMPARE(system->stateSnapshot()->next.volumes.find(volumeC)->driveLetter, std::optional{expectedLetter.toStdString()});
+    const auto inventory = system->execute(compat::GetVolumes{compat::Session::Next});
+    QVERIFY(inventory.succeeded());
+    const auto& volumeInventory = std::get<compat::GetVolumes::Result>(inventory.value);
+    QVERIFY(volumeInventory.complete);
+    const auto& volumes = volumeInventory.volumes;
+    QCOMPARE(volumes.size(), std::size_t{1});
+    QCOMPARE(volumes.front().id, std::string(volumeC));
+    QCOMPARE(volumes.front().driveLetter, std::optional<std::string>{expectedLetter.toStdString()});
+    const auto duplicate = system->execute(compat::AddVolume{volumeC, "C:"});
     QCOMPARE(duplicate.failure->kind, compat::ErrorKind::Conflict);
     QCOMPARE(duplicate.effect, compat::Effect::None);
-    QVERIFY(backend.snapshot() == after);
+    QVERIFY(backend->snapshot() == after);
+  }
+
+  void driveBoundRegistrationByGuidWorksWithoutAPublishedMount() {
+    Fake::State initial;
+    initial.runtime.host.physicalVolumes[volumeC] = {true, true};
+    const auto [backend, system] = singleBackend(initial);
+    const auto result = system->execute(compat::SetVolume{volumeC, compat::VolumeProperty::Protected, true, {}, true});
+    QVERIFY(result.succeeded());
+    const auto added = backend->snapshot().next.volumes.at(volumeC).volume;
+    QVERIFY(added.protectedVolume && added.bindByDriveLetter);
+    QCOMPARE(added.driveLetter, std::optional<std::string>{std::string{}});
+  }
+
+  void matchingVolumeBindingStillRequiresWriteAccess() {
+    auto initial = configured();
+    initial.runtime.host.administrator = false;
+    const auto [backend, system] = singleBackend(initial);
+    const compat::Request request = compat::SetVolume{volumeC, compat::VolumeProperty::BindByDriveLetter, false};
+    const auto prechecked = system->execute(request);
+    QVERIFY(prechecked.failure);
+    QCOMPARE(prechecked.failure->kind, compat::ErrorKind::AccessDenied);
+    QCOMPARE(prechecked.effect, compat::Effect::None);
+    QVERIFY(backend->primitiveRequests().empty());
+    auto facts = system->state();
+    facts.administrator = std::nullopt;
+    const auto result = system->execute(request, {{}, &facts});
+    QVERIFY(result.failure);
+    QCOMPARE(result.failure->kind, compat::ErrorKind::AccessDenied);
+    QCOMPARE(result.effect, compat::Effect::Uncertain);
+    auto dispatched = backend->primitiveRequests();
+    std::erase_if(dispatched, [](const auto& primitive) { return !compat::isWrite(primitive); });
+    QCOMPARE(dispatched, std::vector<compat::Request>{request});
+    QVERIFY(backend->snapshot() == initial);
+  }
+
+  void unknownBindingOnNonfixedMediaKeepsTheDispatchedFailure() {
+    auto initial = configured();
+    initial.runtime.host.physicalVolumes[volumeC] = {false, false};
+    const auto [backend, system] = singleBackend(initial);
+    auto facts = system->state();
+    facts.next.volumes.findMutable(volumeC)->bindByDriveLetter = std::nullopt;
+    const compat::Request request = compat::SetVolume{volumeC, compat::VolumeProperty::BindByDriveLetter, true};
+    const auto result = system->execute(request, {{}, &facts});
+    QVERIFY(result.failure);
+    QCOMPARE(result.failure->kind, compat::ErrorKind::Conflict);
+    QCOMPARE(result.effect, compat::Effect::Uncertain);
+    QVERIFY(backend->snapshot().next.volumes.at(volumeC).volume.bindByDriveLetter);
+    QVERIFY(system->execute(request, {{}, &facts}).succeeded());
   }
 
   void overlayTypeEffectsDistinguishRealTransitionsFromSameTypeCommands_data() {
@@ -949,18 +1140,18 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, fromDisk);
     QFETCH(bool, toDisk);
     const auto initialFlags = unknownFlag | compat::flags::persistent | compat::flags::readOnlyMedia | (fromDisk ? 0 : compat::flags::passthrough);
-    auto initial = configured(false, static_cast<std::uint32_t>(fromDisk ? compat::OverlayType::Disk : compat::OverlayType::Ram), initialFlags);
+    auto initial = configured(false, static_cast<std::uint32_t>(fromDisk ? core::OverlayType::Disk : core::OverlayType::RAM), initialFlags);
     initial.next.volumes.at(volumeC).swapfileSize = 1;
-    Fake backend(initial);
-    const auto response = backend.execute(
-        compat::SetNumber{compat::NumberProperty::OverlayType, static_cast<std::uint32_t>(toDisk ? compat::OverlayType::Disk : compat::OverlayType::Ram)});
+    const auto [backend, system] = singleBackend(initial);
+    const auto response = system->execute(
+        compat::SetNumber{compat::NumberProperty::OverlayType, static_cast<std::uint32_t>(toDisk ? core::OverlayType::Disk : core::OverlayType::RAM)});
     QVERIFY(response.succeeded());
-    const auto after = backend.snapshot();
+    const auto after = backend->snapshot();
     const auto expectedFlags = fromDisk == toDisk ? initialFlags
                                : toDisk           ? initialFlags | compat::flags::passthrough
                                                   : initialFlags & ~(compat::flags::passthrough | compat::flags::persistent);
     QCOMPARE(after.next.overlayFlags, expectedFlags);
-    QCOMPARE(after.next.overlayType, static_cast<std::uint32_t>(toDisk ? compat::OverlayType::Disk : compat::OverlayType::Ram));
+    QCOMPARE(after.next.overlayType, static_cast<std::uint32_t>(toDisk ? core::OverlayType::Disk : core::OverlayType::RAM));
     // Type changes do not rewrite the configured swapfile host marker. That is
     // a separate configuration field, despite backing-file lifecycle changes.
     QCOMPARE(after.next.volumes.at(volumeC).swapfileSize, std::uint32_t{1});
@@ -978,14 +1169,14 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, fromDisk);
     QFETCH(bool, sameHost);
     const auto initialFlags = unknownFlag | compat::flags::persistent | compat::flags::readOnlyMedia;
-    auto initial = configured(false, static_cast<std::uint32_t>(fromDisk ? compat::OverlayType::Disk : compat::OverlayType::Ram), initialFlags);
+    auto initial = configured(false, static_cast<std::uint32_t>(fromDisk ? core::OverlayType::Disk : core::OverlayType::RAM), initialFlags);
     initial.next.volumes.at(volumeC).swapfileSize = 1;
-    Fake backend(initial);
+    const auto [backend, system] = singleBackend(initial);
     const auto target = sameHost ? volumeC : volumeD;
-    const auto response = backend.execute(compat::CreateSwapfile{target});
+    const auto response = system->execute(compat::CreateSwapfile{target});
     QVERIFY(response.succeeded());
-    const auto after = backend.snapshot();
-    QCOMPARE(after.next.overlayType, static_cast<std::uint32_t>(compat::OverlayType::Disk));
+    const auto after = backend->snapshot();
+    QCOMPARE(after.next.overlayType, static_cast<std::uint32_t>(core::OverlayType::Disk));
     QCOMPARE(after.next.overlayFlags, (initialFlags & ~(fromDisk ? compat::flags::persistent : 0)) | compat::flags::passthrough);
     QCOMPARE(after.next.volumes.at(target).swapfileSize, std::uint32_t{1});
     QCOMPARE(after.next.volumes.at(sameHost ? volumeD : volumeC).swapfileSize, std::uint32_t{0});
@@ -1018,37 +1209,34 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(std::uint32_t, value);
     QFETCH(std::uint32_t, currentSaved);
     QFETCH(std::uint32_t, nextSaved);
-    auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Disk), unknownFlag | compat::flags::persistent);
-    initial.next.overlayType = static_cast<std::uint32_t>(nextDisk ? compat::OverlayType::Disk : compat::OverlayType::Ram);
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::Disk), unknownFlag | compat::flags::persistent);
+    initial.next.overlayType = static_cast<std::uint32_t>(nextDisk ? core::OverlayType::Disk : core::OverlayType::RAM);
     initial.current.resetPersistentStateSavedMode = currentSaved;
     initial.next.resetPersistentStateSavedMode = nextSaved;
-    initial.runtime.controlDevicePresent = controlPresent;
-    initial.runtime.persistentRollbackState = 2;
-    Fake backend(initial);
-    const auto response = backend.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, value});
+    initial.runtime.host.controlDevicePresent = controlPresent;
+    initial.runtime.reset.rollbackState = 2;
+    const auto [backend, system] = singleBackend(initial);
+    QCOMPARE(system->state().refreshFailure.has_value(), !controlPresent);
+    const auto response = system->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, value});
     const auto resolved = value == 255 ? currentSaved : value;
     const bool invalidPublicSelector = value == 2 || (controlPresent && value == 255 && currentSaved > 1);
     const bool accepted = controlPresent && !invalidPublicSelector;
     QCOMPARE(response.succeeded(), accepted);
     if (!accepted) {
-      QCOMPARE(response.failure->kind, invalidPublicSelector ? compat::ErrorKind::InvalidArgument : compat::ErrorKind::Unavailable);
-      QCOMPARE(response.effect, controlPresent && value == 255 && currentSaved > 1 ? compat::Effect::Uncertain : compat::Effect::None);
-      QCOMPARE(backend.snapshot(), initial);
-      const auto primitives = backend.primitiveRequests();
-      const compat::Request reset = compat::SetNumber{compat::NumberProperty::ResetPersistentState, value};
-      const bool rejectedByRawSavedResolution = controlPresent && value == 255 && currentSaved > 1;
-      QCOMPARE(std::ranges::count(primitives, reset), rejectedByRawSavedResolution ? std::ptrdiff_t{1} : std::ptrdiff_t{0});
-      QVERIFY(std::ranges::none_of(primitives, [&](const auto& primitive) { return compat::isWrite(primitive) && primitive != reset; }));
+      QCOMPARE(response.failure->kind, (value == 2 || controlPresent) ? compat::ErrorKind::InvalidArgument : compat::ErrorKind::Unavailable);
+      QCOMPARE(response.effect, compat::Effect::None);
+      QCOMPARE(backend->snapshot(), initial);
+      QVERIFY(backend->primitiveRequests().empty());
     }
-    const auto after = backend.snapshot();
+    const auto after = backend->snapshot();
     QVERIFY(after.current == initial.current);
     QCOMPARE(after.next.overlayType, initial.next.overlayType);
     QCOMPARE(after.next.overlayFlags, initial.next.overlayFlags);
     QCOMPARE(after.current.resetPersistentStateSavedMode, currentSaved);
     QCOMPARE(after.next.resetPersistentStateSavedMode, nextSaved);
-    QCOMPARE(compat::call(backend, compat::GetNumber{compat::NumberProperty::ResetPersistentState}), controlPresent && !invalidPublicSelector ? resolved : 0u);
-    QCOMPARE(after.runtime.persistentRollbackState, controlPresent && !invalidPublicSelector ? resolved : 2u);
-    // Retain captured absent-device behavior for raw selector 2 and Saved resolving to 2, independently of public validation.
+    QCOMPARE(compat::call(*system, compat::GetNumber{compat::NumberProperty::ResetPersistentState}), controlPresent && !invalidPublicSelector ? resolved : 0u);
+    QCOMPARE(after.runtime.reset.rollbackState, controlPresent && !invalidPublicSelector ? resolved : 2u);
+    // Retain absent-device behavior for raw selector 2 and Saved resolving to 2, independently of public validation.
     Fake raw(initial);
     const auto rawReceipt = raw.executeCapturedPrimitiveForTest(compat::SetNumber{compat::NumberProperty::ResetPersistentState, value});
     QCOMPARE(rawReceipt.succeeded(), !controlPresent || resolved < 2);
@@ -1070,40 +1258,55 @@ class UwfFakeIntegrationTests final : public QObject {
   void savedRuntimeResetDoesNotRequirePublicSavedModeGetter() {
     QFETCH(int, savedGetterSupport);
     QFETCH(std::uint32_t, currentSaved);
-    auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Disk), compat::flags::persistent);
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::Disk), compat::flags::persistent);
     initial.current.resetPersistentStateSavedMode = currentSaved;
     initial.next.resetPersistentStateSavedMode = currentSaved == 0 ? 1u : 0u;
-    initial.runtime.resetPersistentState = currentSaved == 0 ? 1u : 0u;
-    initial.runtime.persistentRollbackState = 2;
+    initial.runtime.reset.state = currentSaved == 0 ? 1u : 0u;
+    initial.runtime.reset.rollbackState = 2;
     const compat::Request getter = compat::GetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, compat::Session::Current};
     const compat::Request setter = compat::SetNumber{compat::NumberProperty::ResetPersistentState, 255};
     const auto support = static_cast<compat::Support>(savedGetterSupport);
-    Fake backend(initial);
-    backend.setCapability(getter, {support, "Independent public SavedMode getter capability"});
-    const auto read = backend.execute(getter);
+    const auto [backend, system] = singleBackend(initial);
+    backend->setCapability(getter, {support, "Independent public SavedMode getter capability"});
+    const auto read = system->execute(getter);
     QCOMPARE(read.succeeded(), support == compat::Support::Supported);
     if (read.failure)
       QCOMPARE(read.failure->kind, support == compat::Support::Unsupported ? compat::ErrorKind::Unsupported : compat::ErrorKind::Unavailable);
     else
       QCOMPARE(std::get<std::uint32_t>(read.value), currentSaved);
-    backend.clearPrimitiveRequests();
-    QCOMPARE(backend.probe(setter).support, compat::Support::Supported);
-    const auto response = backend.execute(setter);
+    backend->clearPrimitiveRequests();
+    QCOMPARE(system->probe(setter).support, compat::Support::Supported);
+    backend->clearTrace();
+    // With no published SavedMode the native setter resolves its own
+    // selector, independently of whether the public getter is available.
+    auto published = system->state();
+    published.current.savedMode = {};
+    const auto response = system->execute(setter, {{}, &published});
     const bool accepted = currentSaved < 2;
+    const bool optionalDegraded = support != compat::Support::Supported;
     QCOMPARE(response.succeeded(), accepted);
     QCOMPARE(response.effect, accepted ? compat::Effect::Confirmed : compat::Effect::Uncertain);
-    if (!accepted) QCOMPARE(response.failure->kind, compat::ErrorKind::InvalidArgument);
-    const auto primitives = backend.primitiveRequests();
+    if (!accepted)
+      QCOMPARE(response.failure->kind, compat::ErrorKind::InvalidArgument);
+    else if (optionalDegraded)
+      QVERIFY(!response.warnings.empty());
+    QVERIFY(!system->state().refreshFailure.has_value());
+    const auto trace = backend->trace();
+    QVERIFY(!trace.empty());
+    QCOMPARE(trace.front().request, setter);
+    QCOMPARE(trace.front().response.succeeded(), accepted);
+    QCOMPARE(std::ranges::count(trace, getter, &Fake::TraceEntry::request), std::ptrdiff_t{1});  // Full refresh after the setter receipt.
+    const auto primitives = backend->primitiveRequests();
     QCOMPARE(std::ranges::count(primitives, setter), std::ptrdiff_t{1});
-    QCOMPARE(std::ranges::count(primitives, getter), std::ptrdiff_t{0});
-    const auto after = backend.snapshot();
+    QCOMPARE(std::ranges::count(primitives, getter), !optionalDegraded ? std::ptrdiff_t{1} : std::ptrdiff_t{0});
+    const auto after = backend->snapshot();
     QCOMPARE(after.current, initial.current);
     QCOMPARE(after.next, initial.next);
-    QCOMPARE(after.runtime.resetPersistentState, accepted ? currentSaved : initial.runtime.resetPersistentState);
-    QCOMPARE(after.runtime.persistentRollbackState, accepted ? currentSaved : initial.runtime.persistentRollbackState);
+    QCOMPARE(after.runtime.reset.state, accepted ? currentSaved : initial.runtime.reset.state);
+    QCOMPARE(after.runtime.reset.rollbackState, accepted ? currentSaved : initial.runtime.reset.rollbackState);
     if (!accepted) QCOMPARE(after, initial);
 
-    // Captured selector 255 resolves Current SavedMode privately; the active-device path rejects 2 and UINT32_MAX.
+    // Selector 255 resolves Current SavedMode internally; the active-device path rejects 2 and UINT32_MAX.
     Fake raw(initial);
     raw.setCapability(getter, {support, "Independent public SavedMode getter capability"});
     const auto captured = raw.executeCapturedPrimitiveForTest(setter);
@@ -1115,21 +1318,23 @@ class UwfFakeIntegrationTests final : public QObject {
   }
 
   void changingFutureSavedModeDoesNotChangeCurrentResetSelection() {
-    auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Disk), compat::flags::passthrough | compat::flags::persistent);
-    Fake backend(initial);
-    backend.seedFile(volumeC, relativeFile, "base");
-    backend.writeFile(volumeC, relativeFile, "pending");
-    QVERIFY(backend.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, 1}).succeeded());
-    QCOMPARE(compat::call(backend, compat::GetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, compat::Session::Current}), std::uint32_t{0});
-    QCOMPARE(compat::call(backend, compat::GetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, compat::Session::Next}), std::uint32_t{1});
-    QVERIFY(backend.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 255}).succeeded());
-    QCOMPARE(backend.snapshot().runtime.persistentRollbackState, std::uint32_t{0});
-    backend.simulateRestart();
-    QCOMPARE(backend.visibleFile(volumeC, relativeFile), std::optional<std::string>{"pending"});
-    QVERIFY(backend.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 255}).succeeded());
-    QCOMPARE(backend.snapshot().runtime.persistentRollbackState, std::uint32_t{1});
-    backend.simulateRestart();
-    QCOMPARE(backend.visibleFile(volumeC, relativeFile), std::optional<std::string>{"base"});
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::Disk), compat::flags::passthrough | compat::flags::persistent);
+    const auto [backend, system] = singleBackend(initial);
+    backend->seedFile(volumeC, relativeFile, "base");
+    backend->writeFile(volumeC, relativeFile, "pending");
+    QVERIFY(system->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, 1}).succeeded());
+    QCOMPARE(compat::call(*system, compat::GetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, compat::Session::Current}), std::uint32_t{0});
+    QCOMPARE(compat::call(*system, compat::GetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, compat::Session::Next}), std::uint32_t{1});
+    QVERIFY(system->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 255}).succeeded());
+    QCOMPARE(backend->snapshot().runtime.reset.rollbackState, std::uint32_t{0});
+    backend->simulateRestart();
+    QVERIFY(system->refreshState().succeeded());
+    QCOMPARE(backend->visibleFile(volumeC, relativeFile), std::optional<std::string>{"pending"});
+    QVERIFY(system->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 255}).succeeded());
+    QCOMPARE(backend->snapshot().runtime.reset.rollbackState, std::uint32_t{1});
+    backend->simulateRestart();
+    QVERIFY(system->refreshState().succeeded());
+    QCOMPARE(backend->visibleFile(volumeC, relativeFile), std::optional<std::string>{"base"});
   }
   void unsupportedSavedModeProfileKeepsRuntimePolicyIndependent_data() {
     QTest::addColumn<int>("intent");
@@ -1144,11 +1349,11 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(int, intent);
     auto state = configured(true, 1u, compat::flags::persistent);
     state.current.resetPersistentStateSavedMode = 1;
-    state.runtime.resetPersistentState = 1;
-    state.runtime.persistentRollbackState = 1;
+    state.runtime.reset.state = 1;
+    state.runtime.reset.rollbackState = 1;
     Fake::Profile profile;
     profile.savedMode = Fake::SavedModeProfile::Unsupported;
-    Fake backend(state, "No-SavedMode", profile);
+    const auto [backend, system] = singleBackend(state, "No-SavedMode", profile);
     const std::array<compat::Request, 6> requests{compat::GetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, compat::Session::Current},
                                                   compat::GetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, compat::Session::Next},
                                                   compat::SetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, 1},
@@ -1157,24 +1362,45 @@ class UwfFakeIntegrationTests final : public QObject {
                                                   compat::SetNumber{compat::NumberProperty::ResetPersistentState, 1}};
     const auto& request = requests.at(static_cast<std::size_t>(intent));
     const bool runtimePolicy = intent >= 4;
-    QCOMPARE(backend.probe(request).support, runtimePolicy ? compat::Support::Supported : compat::Support::Unsupported);
-    const auto response = backend.execute(request);
+    QCOMPARE(system->probe(request).support, runtimePolicy ? compat::Support::Supported : compat::Support::Unsupported);
+    QVERIFY(!system->state().refreshFailure.has_value());
+    const auto published = system->execute(request);
+    if (runtimePolicy) {
+      auto publishedExpected = state;
+      QVERIFY(published.succeeded());
+      QCOMPARE(published.effect, compat::Effect::Confirmed);
+      publishedExpected.runtime.reset.state = intent == 4 ? 0u : 1u;
+      publishedExpected.runtime.reset.rollbackState = intent == 4 ? 0u : 1u;
+      QVERIFY(backend->snapshot() == publishedExpected);
+      // Restore initial state before verifying raw backend behavior independently below.
+      backend->seed(state);
+    } else {
+      QVERIFY(published.failure);
+      QCOMPARE(published.effect, compat::Effect::None);
+      QCOMPARE(published.failure->kind, compat::ErrorKind::Unsupported);
+      QCOMPARE(backend->trace().size(), std::size_t{1});
+      QCOMPARE(backend->snapshot(), state);
+    }
+
+    backend->clearTrace();
+    backend->clearPrimitiveRequests();
+    const auto response = backend->execute(request);
     auto expected = state;
     if (runtimePolicy) {
       QVERIFY(response.succeeded());
       QCOMPARE(response.effect, compat::Effect::Confirmed);
-      expected.runtime.resetPersistentState = intent == 4 ? 0u : 1u;
-      expected.runtime.persistentRollbackState = intent == 4 ? 0u : 1u;
-      const auto dispatched = backend.primitiveRequests();
+      expected.runtime.reset.state = intent == 4 ? 0u : 1u;
+      expected.runtime.reset.rollbackState = intent == 4 ? 0u : 1u;
+      const auto dispatched = backend->primitiveRequests();
       QCOMPARE(std::ranges::count(dispatched, request), std::ptrdiff_t{1});
     } else {
       QVERIFY(response.failure);
       QCOMPARE(response.failure->kind, compat::ErrorKind::Unsupported);
       QCOMPARE(response.effect, compat::Effect::None);
-      QVERIFY(backend.primitiveRequests().empty());
+      QVERIFY(backend->primitiveRequests().empty());
     }
-    QVERIFY(backend.snapshot() == expected);
-    const auto trace = backend.trace();
+    QVERIFY(backend->snapshot() == expected);
+    const auto trace = backend->trace();
     QCOMPARE(trace.size(), std::size_t{1});
     QVERIFY(!trace.front().capturedPrimitive);
   }
@@ -1194,18 +1420,18 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, controlPresent);
     QFETCH(bool, restart);
     auto initial = configured(currentEnabled);
-    initial.runtime.controlDevicePresent = controlPresent;
-    initial.runtime.shutdownPending = !currentEnabled && controlPresent;
-    Fake backend(initial);
+    initial.runtime.host.controlDevicePresent = controlPresent;
+    initial.runtime.host.shutdownPending = !currentEnabled && controlPresent;
+    const auto [backend, system] = singleBackend(initial);
     const auto action = restart ? compat::PowerAction::Restart : compat::PowerAction::Shutdown;
-    const auto response = backend.execute(compat::Power{action});
+    const auto response = system->execute(compat::Power{action});
     const bool accepted = !currentEnabled || controlPresent;
     QCOMPARE(response.succeeded(), accepted);
     QCOMPARE(response.effect, accepted ? compat::Effect::Confirmed : compat::Effect::None);
-    const auto after = backend.snapshot();
+    const auto after = backend->snapshot();
     if (accepted) {
       QCOMPARE(after.powerRequests, std::vector{action});
-      QCOMPARE(after.runtime.shutdownPending, currentEnabled || initial.runtime.shutdownPending);
+      QCOMPARE(after.runtime.host.shutdownPending, currentEnabled || initial.runtime.host.shutdownPending);
       QVERIFY(after.current == initial.current);
       QVERIFY(after.next == initial.next);
     } else {
@@ -1215,21 +1441,113 @@ class UwfFakeIntegrationTests final : public QObject {
   }
 
   void composedCommandsKeepPublicCapabilityFaultAndTraceBoundaries() {
-    Fake backend(configured());
+    const auto [backend, system] = singleBackend(configured());
     const compat::Request command = compat::SetOverlayOption{compat::OverlayOption::Persistent, true};
-    backend.setCapability(command, {compat::Support::Unsupported, "This provider has no persistent option"});
-    QCOMPARE(backend.probe(command).support, compat::Support::Unsupported);
-    QCOMPARE(backend.execute(command).failure->kind, compat::ErrorKind::Unsupported);
-    QCOMPARE(backend.trace().size(), std::size_t{1});
-    QVERIFY(backend.trace().front().request == command);
-    backend.clearCapabilityOverrides();
-    backend.clearTrace();
-    backend.inject({command, {}, Fake::FaultTiming::AfterEffect, compat::ErrorKind::Failed, "The command response was lost"});
-    const auto response = backend.execute(command);
+    const compat::Request setter = compat::SetNumber{compat::NumberProperty::OverlayFlags, compat::flags::persistent};
+    backend->setOperationCapability(compat::operationName(setter), {compat::Support::Unsupported, "This provider cannot write overlay flags"});
+    QCOMPARE(system->probe(command).support, compat::Support::Unsupported);
+    QCOMPARE(system->execute(command).failure->kind, compat::ErrorKind::Unsupported);
+    QVERIFY(backend->primitiveRequests().empty());
+    backend->clearCapabilityOverrides();
+    backend->clearTrace();
+    backend->inject({setter, {}, Fake::FaultTiming::AfterEffect, compat::ErrorKind::Failed, "The setter reply was lost"});
+    const auto response = system->execute(command);
     QCOMPARE(response.effect, compat::Effect::Uncertain);
-    QCOMPARE(backend.snapshot().next.overlayFlags, compat::flags::persistent);
-    QCOMPARE(backend.trace().size(), std::size_t{1});
-    QVERIFY(backend.trace().front().request == command);
+    QCOMPARE(backend->snapshot().next.overlayFlags, compat::flags::persistent);
+    const auto trace = backend->trace();
+    QCOMPARE(std::ranges::count(trace, setter, &Fake::TraceEntry::request), 1);
+    QCOMPARE(std::ranges::count(trace, command, &Fake::TraceEntry::request), 0);
+  }
+
+  void rawBackendRejectsComposedOperationsBeforeDispatch() {
+    using namespace compat;
+    Fake backend(configured());
+    const std::vector<Request> commands{SetOverlayOption{OverlayOption::Persistent, true},
+                                        GetBoolean{BooleanProperty::RegistryChangesAlwaysPersisted},
+                                        FindFileExclusion{volumeC, "\\entry"},
+                                        FindRegistryExclusion{key},
+                                        EditFileExclusion{volumeC, {}, ExclusionAction::Clear},
+                                        EditRegistryExclusion{{}, ExclusionAction::Clear},
+                                        GetAllProtected{},
+                                        GetAllUnprotected{},
+                                        ProtectAll{},
+                                        UnprotectAll{}};
+    for (const auto& command : commands) {
+      backend.setCapability(command, {Support::Supported, "Public command is available"});
+      QCOMPARE(backend.probe(command).support, Support::Unsupported);
+      for (const auto& response : {backend.execute(command), backend.executeCapturedPrimitiveForTest(command)}) {
+        QVERIFY(response.failure);
+        QCOMPARE(response.failure->kind, ErrorKind::Unsupported);
+        QCOMPARE(response.effect, Effect::None);
+      }
+      backend.setCapability(command, {Support::Unsupported, "Public command is unavailable"});
+      QCOMPARE(backend.probe(command).support, Support::Unsupported);
+      const auto refused = backend.execute(command);
+      QVERIFY(refused.failure);
+      QCOMPARE(refused.failure->kind, ErrorKind::Unsupported);
+      QCOMPARE(refused.effect, Effect::None);
+    }
+    QVERIFY(backend.primitiveRequests().empty());
+  }
+
+  void filterOffReportsOverlayCommitWithoutRequiringOrDispatchingTheGetter() {
+    using namespace compat;
+    const auto [backend, system] = singleBackend(configured(false));
+    const Request getter = GetBoolean{BooleanProperty::OverlayCommit};
+    backend->setCapability(getter, {Support::Unavailable, "Provider getter unavailable"});
+    backend->inject({getter, {}, Fake::FaultTiming::Before, ErrorKind::Failed, "Getter dispatch reached"});
+    QCOMPARE(system->probe(getter).support, Support::Supported);
+    const auto observed = system->execute(getter);
+    QVERIFY(observed.succeeded());
+    QCOMPARE(std::get<bool>(observed.value), false);
+    QCOMPARE(observed.effect, Effect::None);
+    QVERIFY(backend->primitiveRequests().empty());
+
+    backend->seed(configured(true));
+    QVERIFY(system->refreshState().failure);
+    QCOMPARE(system->probe(getter).support, Support::Unavailable);
+    const auto unavailable = system->execute(getter);
+    QVERIFY(unavailable.failure);
+    QCOMPARE(unavailable.failure->kind, ErrorKind::Unavailable);
+    backend->clearCapabilityOverrides();
+    const auto dispatched = system->execute(getter);
+    QVERIFY(dispatched.failure);
+    QCOMPARE(dispatched.failure->message, std::string("Getter dispatch reached"));
+  }
+
+  void removingAnAbsentExclusionAcknowledgesOnlyDispatchedWrites() {
+    using namespace compat;
+    const auto [backend, system] = singleBackend(configured());
+    const auto before = backend->snapshot();
+    const auto& raw = backend;
+    for (const auto& request :
+         {Request{EditFileExclusion{volumeC, "\\absent", ExclusionAction::Remove}}, Request{EditRegistryExclusion{key, ExclusionAction::Remove}}}) {
+      const auto knownAbsent = system->execute(request);
+      QVERIFY(knownAbsent.succeeded());
+      QCOMPARE(knownAbsent.effect, Effect::None);
+      const auto submitted = raw->execute(request);
+      QVERIFY(submitted.succeeded());
+      QCOMPARE(submitted.effect, Effect::Confirmed);
+    }
+    QCOMPARE(backend->snapshot(), before);
+  }
+
+  void fileDeletionResolvesTheCurrentRegistrationBeforeOverlayChecks() {
+    using namespace compat;
+    auto state = configured(true);
+    state.current.volumes.erase(volumeC);
+    const auto [backend, system] = singleBackend(state);
+    const Request request = CommitFileDeletion{volumeC, "\\entry"};
+    const auto published = system->execute(request);
+    const auto raw = backend->execute(request);
+    const auto captured = backend->executeCapturedPrimitiveForTest(request);
+    for (const auto* response : {&published, &raw, &captured}) {
+      QVERIFY(response->failure);
+      QCOMPARE(response->failure->kind, ErrorKind::NotFound);
+    }
+    QCOMPARE(published.effect, Effect::None);
+    QCOMPARE(raw.effect, Effect::Uncertain);
+    QCOMPARE(captured.effect, Effect::None);
   }
 
   void clearExclusionEffectsFollowSubmittedDeletes_data() {
@@ -1254,14 +1572,20 @@ class UwfFakeIntegrationTests final : public QObject {
       initial.next.volumes.at(volumeC).fileExclusions = {"\\first", "\\second"};
       initial.next.registryExclusions = {key, "HKEY_LOCAL_MACHINE\\Software\\Second"};
     }
-    Fake backend(initial);
+    const auto [backend, system] = singleBackend(initial);
     const compat::Request command = registry ? compat::Request{compat::EditRegistryExclusion{{}, compat::ExclusionAction::Clear}}
                                              : compat::Request{compat::EditFileExclusion{volumeC, {}, compat::ExclusionAction::Clear}};
-    if (lostReply) backend.inject({command, {}, Fake::FaultTiming::AfterEffect, compat::ErrorKind::Failed, "The clear reply was lost"});
-    const auto response = backend.execute(command);
-    QCOMPARE(response.succeeded(), !lostReply);
+    if (populated && lostReply) {
+      const auto observed = system->stateSnapshot();
+      const compat::Request lastRemoval = registry
+          ? compat::Request{compat::EditRegistryExclusion{observed->next.registryExclusions->back(), compat::ExclusionAction::Remove}}
+          : compat::Request{compat::EditFileExclusion{volumeC, observed->next.volumes.find(volumeC)->fileExclusions->back(), compat::ExclusionAction::Remove}};
+      backend->inject({lastRemoval, {}, Fake::FaultTiming::AfterEffect, compat::ErrorKind::Failed, "The final deletion reply was lost"});
+    }
+    const auto response = system->execute(command);
+    QCOMPARE(response.succeeded(), !populated || !lostReply);
     QCOMPARE(response.effect, !populated ? compat::Effect::None : lostReply ? compat::Effect::Uncertain : compat::Effect::Confirmed);
-    const auto after = backend.snapshot();
+    const auto after = backend->snapshot();
     QVERIFY(after.current == initial.current);
     if (registry) {
       QVERIFY(after.next.registryExclusions.empty());
@@ -1270,7 +1594,7 @@ class UwfFakeIntegrationTests final : public QObject {
       QVERIFY(after.next.volumes.at(volumeC).fileExclusions.empty());
       QCOMPARE(after.next.registryExclusions, initial.next.registryExclusions);
     }
-    const auto repeated = backend.execute(command);
+    const auto repeated = system->execute(command);
     QVERIFY(repeated.succeeded());
     QCOMPARE(repeated.effect, compat::Effect::None);
   }
@@ -1289,6 +1613,7 @@ class UwfFakeIntegrationTests final : public QObject {
     QTest::newRow("enter-preserves-disabled-next-filter") << 0 << true << false << -1 << 1 << false << 0 << true << true;
     QTest::newRow("not-started-disable-is-normalized") << 0 << false << true << -1 << 0 << true << -1 << true << true;
     QTest::newRow("started-enable-keeps-saved-filter") << 1 << true << false << 1 << 1 << false << 1 << true << true;
+    QTest::newRow("started-enable-keeps-next-filter-enabled") << 1 << true << true << 0 << 1 << true << 0 << true << true;
     QTest::newRow("exit-restores-enabled-filter") << 1 << false << false << 1 << 2 << true << 1 << true << true;
     QTest::newRow("exit-keeps-disabled-filter") << 1 << false << false << 0 << 2 << false << 0 << true << true;
     QTest::newRow("exit-saved-zero-does-not-disable-filter") << 1 << false << true << 0 << 2 << true << 0 << true << true;
@@ -1311,8 +1636,8 @@ class UwfFakeIntegrationTests final : public QObject {
     auto initial = configured();
     initial.next.filterEnabled = nextFilter;
     initial.next.servicingEnabled = !enabled;
-    initial.runtime.servicingStatus = static_cast<Fake::ServicingStatus>(status);
-    if (savedFilter >= 0) initial.runtime.servicingSavedFilterEnabled = savedFilter != 0;
+    initial.runtime.servicing.status = static_cast<Fake::ServicingStatus>(status);
+    if (savedFilter >= 0) initial.runtime.servicing.savedFilterEnabled = savedFilter != 0;
     Fake backend(initial);
     const compat::Request request = compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, enabled};
     const auto response = backend.executeCapturedPrimitiveForTest(request);
@@ -1322,50 +1647,54 @@ class UwfFakeIntegrationTests final : public QObject {
     QVERIFY(after.current == initial.current);
     QCOMPARE(after.next.servicingEnabled, enabled);
     QCOMPARE(after.next.filterEnabled, expectedFilter);
-    QCOMPARE(static_cast<int>(after.runtime.servicingStatus), expectedStatus);
-    QCOMPARE(after.runtime.servicingSavedFilterEnabled, expectedSavedFilter < 0 ? std::nullopt : std::optional<bool>{expectedSavedFilter != 0});
+    QCOMPARE(static_cast<int>(after.runtime.servicing.status), expectedStatus);
+    QCOMPARE(after.runtime.servicing.savedFilterEnabled, expectedSavedFilter < 0 ? std::nullopt : std::optional<bool>{expectedSavedFilter != 0});
     if (!success) {
       QCOMPARE(response.failure->kind, compat::ErrorKind::Failed);
       QCOMPARE(response.failure->diagnostics.front().code, static_cast<std::int64_t>(static_cast<std::int32_t>(0x8007000du)));
     }
-    Fake publicBackend(initial);
-    const auto publicReceipt = publicBackend.execute(request);
+    const auto [publicBackend, publicBackendSystem] = singleBackend(initial);
+    const auto publicReceipt = publicBackendSystem->execute(request);
     QCOMPARE(publicReceipt.succeeded(), publicSuccess);
     if (!publicSuccess) {
       QCOMPARE(publicReceipt.failure->kind, compat::ErrorKind::Conflict);
       QCOMPARE(publicReceipt.effect, compat::Effect::None);
-      QCOMPARE(publicBackend.snapshot(), initial);
-      QVERIFY(publicBackend.primitiveRequests().empty());
+      QCOMPARE(publicBackend->snapshot(), initial);
+      QVERIFY(publicBackend->primitiveRequests().empty());
     } else
-      QCOMPARE(publicBackend.snapshot(), after);
+      QCOMPARE(publicBackend->snapshot(), after);
   }
 
   void servicingFilterChangesUseRomDispositionAndFailuresKeepEarlierWrites() {
-    auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Ram), compat::flags::readOnlyMedia);
-    Fake backend(initial);
-    const auto enabled = backend.execute(compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, true});
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::RAM), compat::flags::readOnlyMedia);
+    const auto [backend, system] = singleBackend(initial);
+    const auto enabled = system->execute(compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, true});
     QVERIFY(enabled.succeeded());
     QCOMPARE(enabled.effect, compat::Effect::Confirmed);
-    QCOMPARE(backend.snapshot().runtime.romDisposition, std::uint32_t{1});
-    QVERIFY(!backend.snapshot().next.filterEnabled);
-    const auto disabled = backend.execute(compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, false});
+    QCOMPARE(backend->snapshot().runtime.horm.romDisposition, std::uint32_t{1});
+    QVERIFY(!backend->snapshot().next.filterEnabled);
+    const auto disabled = system->execute(compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, false});
     QVERIFY(disabled.succeeded());
-    QVERIFY(backend.snapshot().next.filterEnabled);
-    QCOMPARE(backend.snapshot().runtime.servicingStatus, Fake::ServicingStatus::Completed);
+    QVERIFY(backend->snapshot().next.filterEnabled);
+    QCOMPARE(backend->snapshot().runtime.servicing.status, Fake::ServicingStatus::Completed);
 
-    initial.runtime.controlDevicePresent = false;
-    Fake missingControl(initial);
-    const auto failed = missingControl.execute(compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, true});
+    const auto [missingControl, missingControlSystem] = singleBackend(initial);
+    QVERIFY(!missingControlSystem->state().refreshFailure);
+    // Lose the device after the last successful observation, while the transition can still be dispatched.
+    initial.runtime.host.controlDevicePresent = false;
+    missingControl->seed(initial);
+    const auto failed = missingControlSystem->execute(compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, true});
     QVERIFY(failed.failure);
     QCOMPARE(failed.effect, compat::Effect::Uncertain);
-    QVERIFY(missingControl.snapshot().next.servicingEnabled);
-    QVERIFY(missingControl.snapshot().next.filterEnabled);
-    QCOMPARE(missingControl.snapshot().runtime.servicingStatus, Fake::ServicingStatus::Failed);
+    QVERIFY(missingControlSystem->state().refreshFailure);
+    QVERIFY(missingControl->snapshot().next.servicingEnabled);
+    QVERIFY(missingControl->snapshot().next.filterEnabled);
+    QCOMPARE(missingControl->snapshot().runtime.servicing.status, Fake::ServicingStatus::Failed);
     Fake raw(initial);
     const auto rawFailure = raw.executeCapturedPrimitiveForTest(compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, true});
     QVERIFY(rawFailure.failure);
     QCOMPARE(rawFailure.effect, compat::Effect::Uncertain);
-    QCOMPARE(missingControl.snapshot(), raw.snapshot());
+    QCOMPARE(missingControl->snapshot(), raw.snapshot());
   }
 
   void filterChangesRespectRomDispositionBeforeWritingNextConfiguration_data() {
@@ -1387,33 +1716,34 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(std::uint32_t, disposition);
     QFETCH(bool, success);
     QFETCH(std::uint32_t, expectedDisposition);
-    auto initial = configured(currentEnabled, static_cast<std::uint32_t>(compat::OverlayType::Ram), rom ? compat::flags::readOnlyMedia : 0);
+    auto initial = configured(currentEnabled, static_cast<std::uint32_t>(core::OverlayType::RAM), rom ? compat::flags::readOnlyMedia : 0);
     initial.next.filterEnabled = true;
-    initial.runtime.romDisposition = disposition;
-    Fake backend(initial);
-    backend.seedFile(volumeC, relativeFile, "base");
-    backend.writeFile(volumeC, relativeFile, "changed");
-    const auto before = backend.snapshot();
-    const auto response = backend.execute(compat::SetBoolean{compat::BooleanProperty::FilterEnabled, false});
+    initial.runtime.horm.romDisposition = disposition;
+    const auto [backend, system] = singleBackend(initial);
+    backend->seedFile(volumeC, relativeFile, "base");
+    backend->writeFile(volumeC, relativeFile, "changed");
+    const auto before = backend->snapshot();
+    const auto response = system->execute(compat::SetBoolean{compat::BooleanProperty::FilterEnabled, false});
     QCOMPARE(response.succeeded(), success);
-    QCOMPARE(response.effect, success ? compat::Effect::Confirmed : compat::Effect::Uncertain);
-    const auto after = backend.snapshot();
+    QCOMPARE(response.effect, success ? compat::Effect::Confirmed : compat::Effect::None);
+    if (!success) QVERIFY(backend->primitiveRequests().empty());
+    const auto after = backend->snapshot();
     QVERIFY(after.current == before.current);
     QVERIFY(after.durable == before.durable);
     QVERIFY(after.overlay == before.overlay);
     QCOMPARE(after.next.filterEnabled, !success);
-    QCOMPARE(after.runtime.romDisposition, expectedDisposition);
+    QCOMPARE(after.runtime.horm.romDisposition, expectedDisposition);
     if (!success) {
       QCOMPARE(response.failure->kind, compat::ErrorKind::Conflict);
       QVERIFY(after == before);
     }
     if (expectedDisposition == 1) {
-      const auto fullCommit = backend.execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true});
+      const auto fullCommit = system->execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true});
       QVERIFY(fullCommit.failure);
       QCOMPARE(fullCommit.failure->kind, compat::ErrorKind::Conflict);
       QCOMPARE(fullCommit.effect, compat::Effect::None);
-      QCOMPARE(backend.readFile(volumeC, relativeFile), std::optional<std::string>{"base"});
-      QCOMPARE(backend.visibleFile(volumeC, relativeFile), std::optional<std::string>{"changed"});
+      QCOMPARE(backend->readFile(volumeC, relativeFile), std::optional<std::string>{"base"});
+      QCOMPARE(backend->visibleFile(volumeC, relativeFile), std::optional<std::string>{"changed"});
     }
   }
 
@@ -1461,20 +1791,20 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, rootDirectory);
     auto initial = configured();
     if (environment) {
-      initial.runtime.systemVolumeId = volumeC;
-      initial.runtime.windowsDirectory = "\\Windows";
+      initial.runtime.host.systemVolumeId = volumeC;
+      initial.runtime.host.windowsDirectory = "\\Windows";
     }
-    Fake backend(initial);
-    if (rootDirectory) backend.seedDirectory(volumeC, "\\");
+    const auto [backend, system] = singleBackend(initial);
+    if (rootDirectory) backend->seedDirectory(volumeC, "\\");
     const compat::Request command = registry ? compat::Request{compat::EditRegistryExclusion{path, compat::ExclusionAction::Add}}
                                              : compat::Request{compat::EditFileExclusion{volumeC, path, compat::ExclusionAction::Add}};
-    const auto before = backend.snapshot();
-    const auto response = backend.execute(command);
+    const auto before = backend->snapshot();
+    const auto response = system->execute(command);
     QCOMPARE(response.succeeded(), allowed);
     if (!allowed) {
       QCOMPARE(response.failure->kind, compat::ErrorKind::InvalidArgument);
       QCOMPARE(response.effect, rootDirectory ? compat::Effect::Uncertain : compat::Effect::None);
-      QVERIFY(backend.snapshot() == before);
+      QVERIFY(backend->snapshot() == before);
     }
   }
 
@@ -1500,26 +1830,31 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, filterEnabled);
     QFETCH(QString, path);
     QFETCH(bool, exists);
-    Fake backend(configured(filterEnabled));
+    const auto [backend, system] = singleBackend(configured(filterEnabled));
     if (currentProtection == SystemProtection::Absent) {
-      (void)compat::call(backend, compat::RemoveVolume{volumeC});
-      backend.simulateRestart();
+      (void)compat::call(*system, compat::RemoveVolume{volumeC});
+      backend->simulateRestart();
+      QVERIFY(system->refreshState().succeeded());
       // A Next-only protected registration must not substitute for Current.
-      (void)compat::call(backend, compat::SetVolume{volumeC, compat::VolumeProperty::Protected, true, "C:", true});
+      (void)compat::call(*system, compat::SetVolume{volumeC, compat::VolumeProperty::Protected, true, "C:", true});
     } else {
-      (void)compat::call(backend, compat::SetVolume{volumeC, compat::VolumeProperty::Protected, currentProtection == SystemProtection::Protected});
-      backend.simulateRestart();
+      (void)compat::call(*system, compat::SetVolume{volumeC, compat::VolumeProperty::Protected, currentProtection == SystemProtection::Protected});
+      backend->simulateRestart();
+      QVERIFY(system->refreshState().succeeded());
     }
     const auto original = path.toStdString();
-    backend.seedFile(volumeC, original + "-sibling", "unchanged");
+    backend->seedFile(volumeC, original + "-sibling", "unchanged");
     if (exists) {
-      backend.seedFile(volumeC, original, "base");
-      backend.writeFile(volumeC, original, "changed");
+      backend->seedFile(volumeC, original, "base");
+      backend->writeFile(volumeC, original, "changed");
     }
-    backend.clearTrace();
-    const auto before = backend.snapshot();
+    backend->clearTrace();
+    const auto before = backend->snapshot();
     const compat::Request request = compat::CommitFile{volumeC, original};
-    const auto response = backend.execute(request);
+    auto facts = system->state();
+    facts.fileObservation = compat::FileTargetObservation{
+        request, volumeC, {2 + static_cast<std::size_t>(path.size()), exists ? compat::FileMaintenanceKind::File : compat::FileMaintenanceKind::Missing}};
+    const auto response = system->execute(request, {{}, &facts});
     const bool success = currentProtection != SystemProtection::Absent && exists;
     QCOMPARE(response.succeeded(), success);
     QCOMPARE(response.effect, success ? compat::Effect::Confirmed : compat::Effect::None);
@@ -1534,14 +1869,15 @@ class UwfFakeIntegrationTests final : public QObject {
                                            Fake::FaultTiming::AfterFileEa,         Fake::FaultTiming::AfterFileAds,       Fake::FaultTiming::AfterFileTime,
                                            Fake::FaultTiming::AfterFileSecurity};
     }
-    QVERIFY(backend.snapshot() == expected);
-    const auto trace = backend.trace();
-    QCOMPARE(trace.size(), std::size_t{1});
-    QVERIFY(trace.front().request == request);
-    QCOMPARE(backend.readFile(volumeC, original + "-sibling"), std::optional<std::string>{"unchanged"});
+    QVERIFY(backend->snapshot() == expected);
+    const auto trace = backend->trace();
+    QCOMPARE(trace.size(), success ? std::size_t{1} : std::size_t{0});
+    if (success) QVERIFY(trace.front().request == request);
+    QCOMPARE(backend->readFile(volumeC, original + "-sibling"), std::optional<std::string>{"unchanged"});
     if (success) {
-      backend.simulateRestart();
-      QCOMPARE(backend.visibleFile(volumeC, original), std::optional<std::string>{"changed"});
+      backend->simulateRestart();
+      QVERIFY(system->refreshState().succeeded());
+      QCOMPARE(backend->visibleFile(volumeC, original), std::optional<std::string>{"changed"});
     }
   }
 
@@ -1560,6 +1896,8 @@ class UwfFakeIntegrationTests final : public QObject {
       QTest::newRow((std::string(name) + "/258").c_str()) << operation.first << operation.second << tooLong << false << false;
     }
     QTest::newRow("non-bmp-258-units") << false << false << (prefix + QString(248, u'a') + QString::fromUcs4(U"\U0001f600")) << false << false;
+    QTest::newRow("delete-directory-trailing-separator-257") << true << true << (fits.chopped(1) + u'\\') << false << true;
+    QTest::newRow("delete-directory-trailing-separator-258") << true << true << (fits + u'\\') << false << false;
     QTest::newRow("excluded-no-op-257") << false << false << fits << true << true;
     QTest::newRow("excluded-no-op-258") << false << false << tooLong << true << false;
   }
@@ -1572,55 +1910,125 @@ class UwfFakeIntegrationTests final : public QObject {
     auto initial = configured(true);
     const auto original = path.toStdString();
     if (excluded) initial.current.volumes.at(volumeC).fileExclusions = {original};
-    Fake backend(initial);
+    const auto [backend, system] = singleBackend(initial);
     if (directory)
-      backend.seedDirectory(volumeC, original);
+      backend->seedDirectory(volumeC, original);
     else {
-      backend.seedFile(volumeC, original, "base");
-      backend.writeFile(volumeC, original, "changed");
+      backend->seedFile(volumeC, original, "base");
+      backend->writeFile(volumeC, original, "changed");
     }
-    backend.clearTrace();
-    const auto before = backend.snapshot();
+    backend->clearTrace();
+    const auto before = backend->snapshot();
     const compat::Request request =
         deleting ? compat::Request{compat::CommitFileDeletion{volumeC, original}} : compat::Request{compat::CommitFile{volumeC, original}};
-    const auto response = backend.execute(request);
+    const auto response = system->execute(request);
     QCOMPARE(response.succeeded(), accepted);
     QCOMPARE(response.effect, accepted ? compat::Effect::Confirmed : compat::Effect::None);
     if (!accepted) QCOMPARE(response.failure->kind, compat::ErrorKind::InvalidArgument);
-    if (!accepted || excluded) QVERIFY(backend.snapshot() == before);
-    const auto trace = backend.trace();
-    QCOMPARE(trace.size(), std::size_t{1});
-    QVERIFY(trace.front().request == request);
-    backend.simulateRestart();
+    if (!accepted || excluded) QVERIFY(backend->snapshot() == before);
+    const auto trace = backend->trace();
+    QCOMPARE(trace.size(), accepted ? std::size_t{1} : std::size_t{0});
+    if (accepted) QVERIFY(trace.front().request == request);
+    if (!accepted) {
+      const auto captured = backend->executeCapturedPrimitiveForTest(request);
+      QVERIFY(captured.failure);
+      QCOMPARE(captured.failure->kind, compat::ErrorKind::InvalidArgument);
+      QCOMPARE(captured.effect, compat::Effect::None);
+      QCOMPARE(backend->snapshot(), before);
+    }
+    backend->simulateRestart();
+    QVERIFY(system->refreshState().succeeded());
     if (directory)
-      QCOMPARE(backend.visibleDirectory(volumeC, original), !accepted);
+      QCOMPARE(backend->visibleDirectory(volumeC, original), !accepted);
     else
-      QCOMPARE(backend.visibleFile(volumeC, original),
+      QCOMPARE(backend->visibleFile(volumeC, original),
                accepted && deleting ? std::optional<std::string>{} : std::optional<std::string>{accepted || excluded ? "changed" : "base"});
+  }
+
+  void fileMaintenanceWithEmptyConfiguredDriveStopsBeforeDispatch_data() {
+    QTest::addColumn<bool>("filterOn");
+    QTest::addColumn<bool>("protectedVolume");
+    QTest::newRow("protected") << true << true;
+    QTest::newRow("filter-off") << false << true;
+    QTest::newRow("unprotected") << true << false;
+  }
+  void fileMaintenanceWithEmptyConfiguredDriveStopsBeforeDispatch() {
+    QFETCH(bool, filterOn);
+    QFETCH(bool, protectedVolume);
+    auto initial = configured(filterOn);
+    initial.current.volumes.at(volumeC).volume.protectedVolume = protectedVolume;
+    initial.current.volumes.at(volumeC).volume.driveLetter = std::string{};
+    for (const auto& physical : {"C:", ""}) {
+      initial.runtime.host.fileMaintenancePrefixes[volumeC] = physical;
+      const auto [backend, system] = singleBackend(initial);
+      backend->seedFile(volumeC, "\\file", "base");
+      const compat::Request commit = compat::CommitFile{volumeC, "\\file"};
+      const auto missingFile = system->execute(compat::CommitFile{volumeC, "\\absent"});
+      QVERIFY(missingFile.failure);
+      QCOMPARE(missingFile.failure->kind, compat::ErrorKind::Unsupported);
+      QCOMPARE(missingFile.effect, compat::Effect::None);
+      const auto commitResponse = system->execute(commit);
+      QVERIFY(commitResponse.failure);
+      QCOMPARE(commitResponse.failure->kind, compat::ErrorKind::Unsupported);
+      QCOMPARE(commitResponse.effect, compat::Effect::None);
+      QVERIFY(backend->primitiveRequests().empty());
+      const compat::Request deletion = compat::CommitFileDeletion{volumeC, "\\file"};
+      const auto deletionResponse = system->execute(deletion);
+      if (filterOn && protectedVolume) {
+        QVERIFY2(deletionResponse.succeeded(), deletionResponse.failure ? deletionResponse.failure->message.c_str() : "");
+        QCOMPARE(deletionResponse.effect, compat::Effect::Confirmed);
+        QCOMPARE(backend->primitiveRequests(), std::vector<compat::Request>{deletion});
+        QVERIFY(!backend->visibleFile(volumeC, "\\file"));
+      } else {
+        QVERIFY(deletionResponse.failure);
+        QCOMPARE(deletionResponse.failure->kind, compat::ErrorKind::Conflict);
+        QCOMPARE(deletionResponse.effect, compat::Effect::None);
+        QVERIFY(backend->primitiveRequests().empty());
+      }
+      const auto& raw = backend;
+      QCOMPARE(raw->probe(commit).support, compat::Support::Unsupported);
+      const auto response = raw->execute(commit);
+      QVERIFY(response.failure);
+      QCOMPARE(response.failure->kind, compat::ErrorKind::Unsupported);
+      QCOMPARE(response.effect, compat::Effect::None);
+    }
   }
 
   void commitReservedFilesUsesItsOwnVolumeDependentRules() {
     auto initial = configured(true);
-    initial.runtime.systemVolumeId = volumeC;
-    Fake backend(initial);
+    initial.runtime.host.systemVolumeId = volumeC;
+    const auto [backend, system] = singleBackend(initial);
     for (const auto* id : {volumeC, volumeD}) {
       for (const auto* name : {"\\pagefile.sys", "\\hiberfil.sys", "\\UWFSWAP.SYS", "\\swapfile.sys"}) {
-        backend.seedFile(id, name, "base");
-        backend.writeFile(id, name, "changed");
-        const auto before = backend.snapshot();
+        backend->seedFile(id, name, "base");
+        backend->writeFile(id, name, "changed");
+        const auto before = backend->snapshot();
         const bool reserved = std::string_view(name) == "\\pagefile.sys" || (std::string_view(id) == volumeC && std::string_view(name) != "\\swapfile.sys");
-        const auto response = backend.execute(compat::CommitFile{id, name});
+        const compat::Request request = compat::CommitFile{id, name};
+        backend->clearPrimitiveRequests();
+        const auto response = system->execute(request);
+        QCOMPARE(backend->primitiveRequests(), std::vector<compat::Request>{request});
         QCOMPARE(response.succeeded(), !reserved);
         if (reserved) {
           QCOMPARE(response.failure->kind, compat::ErrorKind::InvalidArgument);
-          QCOMPARE(response.effect, compat::Effect::None);
-          QCOMPARE(backend.snapshot(), before);
-          const auto raw = backend.executeCapturedPrimitiveForTest(compat::CommitFile{id, name});
+          QCOMPARE(response.effect, compat::Effect::Uncertain);
+          QCOMPARE(backend->snapshot(), before);
+          auto facts = system->state();
+          const auto fullPath = before.current.volumes.at(id).volume.driveLetter.value_or(std::string{}) + name;
+          facts.fileObservation = compat::FileTargetObservation{request, id, {fullPath.size(), compat::FileMaintenanceKind::File, true}};
+          backend->clearPrimitiveRequests();
+          const auto known = system->execute(request, {{}, &facts});
+          QVERIFY(known.failure);
+          QCOMPARE(known.failure->kind, compat::ErrorKind::InvalidArgument);
+          QCOMPARE(known.effect, compat::Effect::None);
+          QVERIFY(backend->primitiveRequests().empty());
+          const auto raw = backend->executeCapturedPrimitiveForTest(request);
           QVERIFY(raw.failure);
           QCOMPARE(raw.failure->kind, compat::ErrorKind::InvalidArgument);
           QCOMPARE(raw.effect, compat::Effect::None);
-          QCOMPARE(backend.snapshot(), before);
-        }
+          QCOMPARE(backend->snapshot(), before);
+        } else
+          QCOMPARE(backend->readFile(id, name), std::optional<std::string>{"changed"});
       }
     }
   }
@@ -1660,7 +2068,7 @@ class UwfFakeIntegrationTests final : public QObject {
     Scenario scenario(configured(true));
     auto& store = *scenario.views[0];
     const auto maintenance = app::uwfMaintenanceRepository(scenario.system);
-    QCOMPARE(registry ? maintenance->registryCommitRequirement() : maintenance->fileCommitRequirement(volumeC), app::CommitRequirement::RequiresUwfCommit);
+    QCOMPARE(registry ? maintenance->registryCommitRequirement() : maintenance->fileCommitRequirement(volumeC), app::CommitRequirement::requiresUwfCommit());
     const std::string selectedName = defaultValue ? "" : valueName;
     if (registry) {
       store.seedRegistryValue(key, selectedName, "base");
@@ -1724,7 +2132,7 @@ class UwfFakeIntegrationTests final : public QObject {
     QCOMPARE(nonrecursive.failure->kind, compat::ErrorKind::Conflict);
     QCOMPARE(nonrecursive.effect, compat::Effect::Uncertain);
     auto rejectedAfterBackingLoad = before;
-    rejectedAfterBackingLoad.runtime.registryCommitHive = Fake::RegistryHive::Ready;
+    rejectedAfterBackingLoad.runtime.commits.registryHive = Fake::RegistryHive::Ready;
     QVERIFY(store.snapshot() == rejectedAfterBackingLoad);
     const auto target = app::uwfMaintenanceRepository(scenario.system)->prepareRegistryMaintenance();
     target->commitDeletion(child, std::nullopt);
@@ -1756,48 +2164,47 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, deletion);
     QFETCH(int, valueSelection);
     QFETCH(bool, overrideSupported);
-    Fake backend(configured(true));
+    const auto [backend, system] = singleBackend(configured(true));
     const auto selected = valueSelection == 0   ? std::optional<std::string>{}
                           : valueSelection == 1 ? std::optional<std::string>{std::string{}}
                                                 : std::optional<std::string>{valueName};
     const auto unsafeKey = target.toStdString();
-    backend.seedRegistryValue(unsafeKey, valueName, "selected-base");
-    backend.writeRegistryValue(unsafeKey, valueName, "selected-pending");
-    backend.seedRegistryValue(unsafeKey, {}, "selected-default-base");
-    backend.writeRegistryValue(unsafeKey, {}, "selected-default-pending");
+    backend->seedRegistryValue(unsafeKey, valueName, "selected-base");
+    backend->writeRegistryValue(unsafeKey, valueName, "selected-pending");
+    backend->seedRegistryValue(unsafeKey, {}, "selected-default-base");
+    backend->writeRegistryValue(unsafeKey, {}, "selected-default-pending");
     // A similarly spelled concrete object is independent. Rejecting the
     // request must preserve both it and the user's actual selected object.
     const std::string other = "HKLM\\SYSTEM\\ControlSet001Extra\\Fixture";
-    backend.seedRegistryValue(other, valueName, "other-base");
-    backend.writeRegistryValue(other, valueName, "other-pending");
-    backend.seedRegistryValue(key, valueName, "safe-base");
-    backend.writeRegistryValue(key, valueName, "safe-pending");
+    backend->seedRegistryValue(other, valueName, "other-base");
+    backend->writeRegistryValue(other, valueName, "other-pending");
+    backend->seedRegistryValue(key, valueName, "safe-base");
+    backend->writeRegistryValue(key, valueName, "safe-pending");
     const compat::Request request =
         deletion ? compat::Request{compat::CommitRegistryDeletion{unsafeKey, selected}} : compat::Request{compat::CommitRegistry{unsafeKey, selected}};
-    const auto before = backend.snapshot();
-    if (overrideSupported) backend.setCapability(request, {compat::Support::Supported, "Injected capability cannot change target semantics"});
+    const auto before = backend->snapshot();
+    if (overrideSupported) backend->setCapability(request, {compat::Support::Supported, "Injected capability cannot change target semantics"});
     const std::string sentinel = "The immediate dispatch fault must remain pending";
-    backend.inject({{}, compat::operationName(request), Fake::FaultTiming::Before, compat::ErrorKind::Failed, sentinel});
-    QCOMPARE(backend.probe(request).support, compat::Support::Unsupported);
-    const auto rejected = backend.execute(request);
+    backend->inject({{}, compat::operationName(request), Fake::FaultTiming::Before, compat::ErrorKind::Failed, sentinel});
+    QCOMPARE(system->probe(request).support, compat::Support::Unsupported);
+    const auto rejected = system->execute(request);
     QVERIFY(rejected.failure);
     QCOMPARE(rejected.failure->kind, compat::ErrorKind::Unsupported);
     QCOMPARE(rejected.failure->effect, compat::Effect::None);
     QCOMPARE(rejected.effect, compat::Effect::None);
-    QVERIFY(backend.snapshot() == before);
+    QVERIFY(backend->snapshot() == before);
     // The unconsumed dispatch fault proves rejection occurred before the raw operation.
     const compat::Request safe = deletion ? compat::Request{compat::CommitRegistryDeletion{key, std::string{valueName}}}
                                           : compat::Request{compat::CommitRegistry{key, std::string{valueName}}};
-    const auto next = backend.execute(safe);
+    const auto next = system->execute(safe);
     QVERIFY(next.failure);
     QCOMPARE(next.failure->kind, compat::ErrorKind::Failed);
     QCOMPARE(next.failure->message, sentinel);
     QCOMPARE(next.effect, compat::Effect::None);
-    QVERIFY(backend.snapshot() == before);
-    const auto trace = backend.trace();
-    QCOMPARE(trace.size(), std::size_t{2});
-    QVERIFY(trace.front().request == request);
-    QVERIFY(trace.back().request == safe);
+    QVERIFY(backend->snapshot() == before);
+    const auto trace = backend->trace();
+    QCOMPARE(trace.size(), std::size_t{1});
+    QVERIFY(trace.front().request == safe);
   }
 
   void registryImmediateCommandsKeepCompleteControlSetTargets_data() {
@@ -1818,32 +2225,33 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, deletion);
     QFETCH(int, valueSelection);
     auto initial = configured(true);
-    initial.runtime.currentControlSet = selectedControlSet;
-    Fake backend(std::move(initial));
+    initial.runtime.host.currentControlSet = selectedControlSet;
+    const auto [backend, system] = singleBackend(std::move(initial));
     const auto target = (QStringLiteral("HKLM\\SYSTEM\\") + selector + QStringLiteral("\\ExactTargetFixture")).toStdString();
     const auto selected = valueSelection == 0   ? std::optional<std::string>{}
                           : valueSelection == 1 ? std::optional<std::string>{std::string{}}
                                                 : std::optional<std::string>{valueName};
     const auto value = selected.value_or(valueName);
-    backend.seedRegistryValue(target, value, "base");
-    backend.writeRegistryValue(target, value, "pending");
-    backend.seedRegistryValue(target + "Sibling", value, "unrelated-base");
-    backend.writeRegistryValue(target + "Sibling", value, "unrelated-pending");
+    backend->seedRegistryValue(target, value, "base");
+    backend->writeRegistryValue(target, value, "pending");
+    backend->seedRegistryValue(target + "Sibling", value, "unrelated-base");
+    backend->writeRegistryValue(target + "Sibling", value, "unrelated-pending");
     const compat::Request request =
         deletion ? compat::Request{compat::CommitRegistryDeletion{target, selected}} : compat::Request{compat::CommitRegistry{target, selected}};
-    QCOMPARE(backend.probe(request).support, compat::Support::Supported);
-    const auto result = backend.execute(request);
+    QCOMPARE(system->probe(request).support, compat::Support::Supported);
+    const auto result = system->execute(request);
     QVERIFY2(result.succeeded(), result.failure ? result.failure->message.c_str() : "");
     QCOMPARE(result.effect, compat::Effect::Confirmed);
     const auto persisted = deletion ? std::optional<std::string>{} : std::optional<std::string>{"pending"};
-    QCOMPARE(backend.readRegistryValue(target, value), persisted);
-    QCOMPARE(backend.visibleRegistryValue(target, value), persisted);
-    QCOMPARE(backend.readRegistryValue(target + "Sibling", value), std::optional<std::string>{"unrelated-base"});
-    QCOMPARE(backend.readRegistryValue(target + "Sibling", value, Fake::Storage::Overlay), std::optional<std::string>{"unrelated-pending"});
-    backend.simulateRestart();
-    QCOMPARE(backend.visibleRegistryValue(target, value), persisted);
-    QCOMPARE(backend.visibleRegistryKey(target), !deletion || valueSelection != 0);
-    QCOMPARE(backend.visibleRegistryValue(target + "Sibling", value), std::optional<std::string>{"unrelated-base"});
+    QCOMPARE(backend->readRegistryValue(target, value), persisted);
+    QCOMPARE(backend->visibleRegistryValue(target, value), persisted);
+    QCOMPARE(backend->readRegistryValue(target + "Sibling", value), std::optional<std::string>{"unrelated-base"});
+    QCOMPARE(backend->readRegistryValue(target + "Sibling", value, Fake::Storage::Overlay), std::optional<std::string>{"unrelated-pending"});
+    backend->simulateRestart();
+    QVERIFY(system->refreshState().succeeded());
+    QCOMPARE(backend->visibleRegistryValue(target, value), persisted);
+    QCOMPARE(backend->visibleRegistryKey(target), !deletion || valueSelection != 0);
+    QCOMPARE(backend->visibleRegistryValue(target + "Sibling", value), std::optional<std::string>{"unrelated-base"});
   }
 
   void visibleDeletionFailureDoesNotBecomeDurableSuccess() {
@@ -1937,49 +2345,54 @@ class UwfFakeIntegrationTests final : public QObject {
     QTest::addColumn<bool>("value");
     QTest::addColumn<bool>("deletion");
     QTest::addColumn<bool>("allowed");
-    QTest::newRow("commit-value-in-machine-root") << std::string("HKLM") << true << false << true;
-    QTest::newRow("commit-value-in-reserved-key") << std::string("HKLM\\SYSTEM") << true << false << true;
-    QTest::newRow("delete-value-in-user-hive") << std::string("HKCU\\Application") << true << true << false;
-    QTest::newRow("commit-value-in-user-hive") << std::string("HKCU\\Application") << true << false << false;
-    QTest::newRow("delete-user-child-key") << std::string("HKCU\\Application") << false << true << true;
-    QTest::newRow("delete-hive-root") << std::string("HKCU") << false << true << false;
-    QTest::newRow("delete-reserved-machine-key") << std::string("HKLM\\SYSTEM") << false << true << false;
-    QTest::newRow("delete-ancestor-prefix") << std::string("HKLM\\SYS") << false << true << false;
-    QTest::newRow("delete-descendant-is-not-blacklisted") << std::string("HKLM\\SYSTEM\\Application") << false << true << true;
+    QTest::addColumn<bool>("rejectedBeforeDispatch");
+    QTest::newRow("commit-value-in-machine-root") << std::string("HKLM") << true << false << true << false;
+    QTest::newRow("commit-value-in-reserved-key") << std::string("HKLM\\SYSTEM") << true << false << true << false;
+    QTest::newRow("delete-value-in-user-hive") << std::string("HKCU\\Application") << true << true << false << true;
+    QTest::newRow("commit-value-in-user-hive") << std::string("HKCU\\Application") << true << false << false << true;
+    // Argument validation permits non-HKLM child keys for whole-key deletion;
+    // the registry filter rejects them after active-overlay checks, so public
+    // receipts report an uncertain dispatched write.
+    QTest::newRow("delete-user-child-key") << std::string("HKCU\\Application") << false << true << false << false;
+    QTest::newRow("delete-hive-root") << std::string("HKCU") << false << true << false << true;
+    QTest::newRow("delete-reserved-machine-key") << std::string("HKLM\\SYSTEM") << false << true << false << true;
+    QTest::newRow("delete-ancestor-prefix") << std::string("HKLM\\SYS") << false << true << false << true;
+    QTest::newRow("delete-descendant-is-not-blacklisted") << std::string("HKLM\\SYSTEM\\Application") << false << true << true << false;
   }
   void registryMaintenanceKeepsValueAndWholeKeyValidationSeparate() {
     QFETCH(std::string, targetKey);
     QFETCH(bool, value);
     QFETCH(bool, deletion);
     QFETCH(bool, allowed);
-    Fake backend(configured(true));
-    backend.seedRegistryValue(targetKey, valueName, "base");
-    backend.writeRegistryValue(targetKey, valueName, "changed");
+    QFETCH(bool, rejectedBeforeDispatch);
+    const auto [backend, system] = singleBackend(configured(true));
+    backend->seedRegistryValue(targetKey, valueName, "base");
+    backend->writeRegistryValue(targetKey, valueName, "changed");
     const auto selected = value ? std::optional<std::string>{valueName} : std::nullopt;
     const compat::Request command =
         deletion ? compat::Request{compat::CommitRegistryDeletion{targetKey, selected}} : compat::Request{compat::CommitRegistry{targetKey, selected}};
-    const auto response = backend.execute(command);
+    const auto response = system->execute(command);
     QCOMPARE(response.succeeded(), allowed);
     if (!allowed) {
       QCOMPARE(response.failure->kind, compat::ErrorKind::InvalidArgument);
-      QCOMPARE(response.effect, compat::Effect::None);
-      QCOMPARE(backend.readRegistryValue(targetKey, valueName), std::optional<std::string>{"base"});
+      QCOMPARE(response.effect, rejectedBeforeDispatch ? compat::Effect::None : compat::Effect::Uncertain);
+      QCOMPARE(backend->readRegistryValue(targetKey, valueName), std::optional<std::string>{"base"});
     }
   }
 
   void activeCommitPackingLimitsDoNotPretendToBeRegistryNameLimits() {
-    Fake backend(configured(true));
+    const auto [backend, system] = singleBackend(configured(true));
     const auto longValue = std::string(256, 'v');
-    backend.seedRegistryValue(key, longValue, "base");
-    backend.writeRegistryValue(key, longValue, "changed");
-    const auto result = backend.execute(compat::CommitRegistry{key, longValue});
+    backend->seedRegistryValue(key, longValue, "base");
+    backend->writeRegistryValue(key, longValue, "changed");
+    const auto result = system->execute(compat::CommitRegistry{key, longValue});
     QCOMPARE(result.failure->kind, compat::ErrorKind::InvalidArgument);
-    QCOMPARE(backend.readRegistryValue(key, longValue), std::optional<std::string>{"base"});
+    QCOMPARE(backend->readRegistryValue(key, longValue), std::optional<std::string>{"base"});
     const auto longFile = "\\" + std::string(1023, 'f');
-    backend.seedFile(volumeC, longFile, "base");
-    const auto fileResult = backend.execute(compat::CommitFileDeletion{volumeC, longFile});
+    backend->seedFile(volumeC, longFile, "base");
+    const auto fileResult = system->execute(compat::CommitFileDeletion{volumeC, longFile});
     QCOMPARE(fileResult.failure->kind, compat::ErrorKind::InvalidArgument);
-    QCOMPARE(backend.readFile(volumeC, longFile), std::optional<std::string>{"base"});
+    QCOMPARE(backend->readFile(volumeC, longFile), std::optional<std::string>{"base"});
   }
 
   void runtimeExclusionsAndRomHaveSeparateCommitRules_data() {
@@ -1989,7 +2402,7 @@ class UwfFakeIntegrationTests final : public QObject {
   }
   void runtimeExclusionsAndRomHaveSeparateCommitRules() {
     QFETCH(bool, rom);
-    auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Ram), rom ? compat::flags::readOnlyMedia : 0);
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::RAM), rom ? compat::flags::readOnlyMedia : 0);
     initial.current.volumes.at(volumeC).fileExclusions = {"\\data"};
     initial.current.registryExclusions = {key};
     Scenario scenario(initial);
@@ -2007,9 +2420,8 @@ class UwfFakeIntegrationTests final : public QObject {
     const auto beforeCommit = std::optional<std::string>{rom ? "base" : "changed"};
     QCOMPARE(store.readFile(volumeC, file), beforeCommit);
     QCOMPARE(store.readRegistryValue(key, valueName), beforeCommit);
-    // Application admission rejects ROM even when the raw management exclusion check would return S_OK.
-    QVERIFY(store.executeCapturedPrimitiveForTest(compat::CommitFile{volumeC, relativeFile}).succeeded());
-    QVERIFY(store.executeCapturedPrimitiveForTest(compat::CommitRegistry{key, valueName}).succeeded());
+    QVERIFY(scenario.system->execute(compat::CommitFile{volumeC, relativeFile}).succeeded());
+    QVERIFY(scenario.system->execute(compat::CommitRegistry{key, valueName}).succeeded());
     // ROM suppresses runtime exclusions, but the management commit precheck
     // still treats configured exclusions as an already-persistent no-op.
     QCOMPARE(store.readFile(volumeC, file), std::optional<std::string>{rom ? "base" : "changed"});
@@ -2018,7 +2430,7 @@ class UwfFakeIntegrationTests final : public QObject {
     QCOMPARE(store.visibleRegistryValue(key, valueName), std::optional<std::string>{"changed"});
   }
 
-  void publicIndividualCommitsRejectCurrentRom_data() {
+  void individualCommitAdmissionUsesOnlyObservableDriverRequirements_data() {
     QTest::addColumn<IndividualProviderOperation>("operation");
     QTest::addColumn<CommitSessionMode>("mode");
     const std::array operations{std::pair{"file", IndividualProviderOperation::File}, std::pair{"delete-file", IndividualProviderOperation::DeleteFile},
@@ -2030,21 +2442,21 @@ class UwfFakeIntegrationTests final : public QObject {
     for (const auto& [operationName, operation] : operations)
       for (const auto& [modeName, mode] : modes) QTest::newRow((std::string(operationName) + '/' + modeName).c_str()) << operation << mode;
   }
-  void publicIndividualCommitsRejectCurrentRom() {
+  void individualCommitAdmissionUsesOnlyObservableDriverRequirements() {
     QFETCH(IndividualProviderOperation, operation);
     QFETCH(CommitSessionMode, mode);
     const bool files = operation == IndividualProviderOperation::File || operation == IndividualProviderOperation::DeleteFile;
     const bool deleting = operation != IndividualProviderOperation::File && operation != IndividualProviderOperation::RegistryValue;
     const bool currentRom = mode == CommitSessionMode::CurrentRom || mode == CommitSessionMode::FullCommit;
-    auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Ram), unknownFlag);
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::RAM), unknownFlag);
     if (mode != CommitSessionMode::Ordinary) initial.next.overlayFlags |= compat::flags::readOnlyMedia;
     if (currentRom) initial.current.overlayFlags |= compat::flags::readOnlyMedia;
-    if (mode == CommitSessionMode::FullCommit) initial.runtime.romDisposition = 4;
-    Fake backend(initial);
-    backend.seedFile(volumeC, file, "base");
-    backend.seedFile(volumeC, file, "changed", Fake::Storage::Overlay);
-    backend.seedRegistryValue(key, valueName, "base");
-    backend.seedRegistryValue(key, valueName, "changed", Fake::Storage::Overlay);
+    if (mode == CommitSessionMode::FullCommit) initial.runtime.horm.romDisposition = 4;
+    const auto [backend, system] = singleBackend(initial);
+    backend->seedFile(volumeC, file, "base");
+    backend->seedFile(volumeC, file, "changed", Fake::Storage::Overlay);
+    backend->seedRegistryValue(key, valueName, "base");
+    backend->seedRegistryValue(key, valueName, "changed", Fake::Storage::Overlay);
     const auto request = [&]() -> compat::Request {
       switch (operation) {
         case IndividualProviderOperation::File:
@@ -2060,71 +2472,82 @@ class UwfFakeIntegrationTests final : public QObject {
       }
       throw std::logic_error("Unknown individual provider operation");
     }();
-    const auto before = backend.snapshot();
-    const auto response = backend.execute(request);
-    const bool blocked = currentRom;
+    const auto before = backend->snapshot();
+    const auto response = system->execute(request);
+    if (currentRom && operation == IndividualProviderOperation::RegistryValue) {
+      // User-defined exclusions are only part of the native management precheck.
+      // The provider decides whether the value needs a persistent hive.
+      QCOMPARE(response.succeeded(), mode == CommitSessionMode::FullCommit);
+      QCOMPARE(response.effect, response.succeeded() ? compat::Effect::Confirmed : compat::Effect::Uncertain);
+      QCOMPARE(backend->snapshot().durable, before.durable);
+      return;
+    }
+    // Under FullCommit, registry deletion deletes directly from the live hive,
+    // whereas file operations still require a ready persistent backing view.
+    const bool blocked = files ? currentRom : mode == CommitSessionMode::CurrentRom;
     QCOMPARE(response.succeeded(), !blocked);
     if (blocked) {
       QVERIFY(response.failure);
       QCOMPARE(response.failure->kind, compat::ErrorKind::AccessDenied);
       QCOMPARE(response.effect, compat::Effect::None);
-      QCOMPARE(backend.snapshot().durable, before.durable);
-      QCOMPARE(backend.snapshot(), before);
+      QCOMPARE(backend->snapshot().durable, before.durable);
+      QCOMPARE(backend->snapshot(), before);
     } else {
       const auto expected = deleting ? std::optional<std::string>{} : std::optional<std::string>{mode == CommitSessionMode::FullCommit ? "base" : "changed"};
-      QCOMPARE(files ? backend.readFile(volumeC, file) : backend.readRegistryValue(key, valueName), expected);
+      QCOMPARE(files ? backend->readFile(volumeC, file) : backend->readRegistryValue(key, valueName), expected);
     }
   }
 
   void fullCommitAndHormKeepDriverDispositionAndReceiptSemantics() {
     for (const bool copyFails : {false, true}) {
-      auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Ram), compat::flags::readOnlyMedia);
-      initial.runtime.fullCommitCopyFails = copyFails;
-      Fake backend(initial);
-      backend.seedFile(volumeC, file, "base");
-      backend.seedFile(volumeD, "\\other.txt", "other-base");
-      backend.seedRegistryValue(key, valueName, "registry-base");
-      backend.writeFile(volumeC, file, "first-half");
-      backend.writeFile(volumeD, "\\other.txt", "other-overlay");
-      backend.writeRegistryValue(key, valueName, "registry-overlay");
-      QVERIFY(backend.execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true}).succeeded());
-      QVERIFY(compat::call(backend, compat::GetBoolean{compat::BooleanProperty::OverlayCommit}));
-      QCOMPARE(backend.readFile(volumeC, file), std::optional<std::string>{copyFails ? "base" : "first-half"});
-      QCOMPARE(backend.readFile(volumeD, "\\other.txt"), std::optional<std::string>{copyFails ? "other-base" : "other-overlay"});
-      QCOMPARE(backend.readRegistryValue(key, valueName), std::optional<std::string>{copyFails ? "registry-base" : "registry-overlay"});
-      QVERIFY(backend.snapshot().overlay.files.empty());
+      auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::RAM), compat::flags::readOnlyMedia);
+      initial.runtime.horm.fullCommitCopyFails = copyFails;
+      const auto [backend, system] = singleBackend(initial);
+      backend->seedFile(volumeC, file, "base");
+      backend->seedFile(volumeD, "\\other.txt", "other-base");
+      backend->seedRegistryValue(key, valueName, "registry-base");
+      backend->writeFile(volumeC, file, "first-half");
+      backend->writeFile(volumeD, "\\other.txt", "other-overlay");
+      backend->writeRegistryValue(key, valueName, "registry-overlay");
+      QVERIFY(system->execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true}).succeeded());
+      QVERIFY(compat::call(*system, compat::GetBoolean{compat::BooleanProperty::OverlayCommit}));
+      QCOMPARE(backend->readFile(volumeC, file), std::optional<std::string>{copyFails ? "base" : "first-half"});
+      QCOMPARE(backend->readFile(volumeD, "\\other.txt"), std::optional<std::string>{copyFails ? "other-base" : "other-overlay"});
+      QCOMPARE(backend->readRegistryValue(key, valueName), std::optional<std::string>{copyFails ? "registry-base" : "registry-overlay"});
+      QVERIFY(backend->snapshot().overlay.files.empty());
       // FullCommit forwards later writes even after a copy failure.
       // An append preserves the original prefix only if the initial copy saved it.
-      const auto complete = backend.visibleFile(volumeC, file).value() + "+second-half";
-      backend.writeFile(volumeC, file, complete);
-      backend.writeFile(volumeD, "\\other.txt", "later-file-write");
-      backend.writeRegistryValue(key, valueName, "later-registry-write");
-      QCOMPARE(backend.readFile(volumeC, file), std::optional<std::string>{copyFails ? "base+second-half" : "first-half+second-half"});
-      QCOMPARE(backend.readFile(volumeD, "\\other.txt"), std::optional<std::string>{"later-file-write"});
-      QCOMPARE(backend.readRegistryValue(key, valueName), std::optional<std::string>{"later-registry-write"});
-      QVERIFY(backend.snapshot().overlay.files.empty());
-      QVERIFY(backend.snapshot().overlay.registry.empty());
-      backend.simulateRestart();
-      QVERIFY(!compat::call(backend, compat::GetBoolean{compat::BooleanProperty::OverlayCommit}));
-      backend.writeFile(volumeC, file, "volatile-after-restart");
-      backend.writeRegistryValue(key, valueName, "volatile-after-restart");
-      QCOMPARE(backend.readFile(volumeC, file), std::optional<std::string>{complete});
-      QCOMPARE(backend.readRegistryValue(key, valueName), std::optional<std::string>{"later-registry-write"});
+      const auto complete = backend->visibleFile(volumeC, file).value() + "+second-half";
+      backend->writeFile(volumeC, file, complete);
+      backend->writeFile(volumeD, "\\other.txt", "later-file-write");
+      backend->writeRegistryValue(key, valueName, "later-registry-write");
+      QCOMPARE(backend->readFile(volumeC, file), std::optional<std::string>{copyFails ? "base+second-half" : "first-half+second-half"});
+      QCOMPARE(backend->readFile(volumeD, "\\other.txt"), std::optional<std::string>{"later-file-write"});
+      QCOMPARE(backend->readRegistryValue(key, valueName), std::optional<std::string>{"later-registry-write"});
+      QVERIFY(backend->snapshot().overlay.files.empty());
+      QVERIFY(backend->snapshot().overlay.registry.empty());
+      backend->simulateRestart();
+      QVERIFY(system->refreshState().succeeded());
+      QVERIFY(!compat::call(*system, compat::GetBoolean{compat::BooleanProperty::OverlayCommit}));
+      backend->writeFile(volumeC, file, "volatile-after-restart");
+      backend->writeRegistryValue(key, valueName, "volatile-after-restart");
+      QCOMPARE(backend->readFile(volumeC, file), std::optional<std::string>{complete});
+      QCOMPARE(backend->readRegistryValue(key, valueName), std::optional<std::string>{"later-registry-write"});
     }
-    Fake ordinary(configured(true));
-    QVERIFY(ordinary.execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true}).succeeded());
-    QVERIFY(!compat::call(ordinary, compat::GetBoolean{compat::BooleanProperty::OverlayCommit}));
-    auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Ram), compat::flags::readOnlyMedia);
+    const auto [ordinary, ordinarySystem] = singleBackend(configured(true));
+    QVERIFY(ordinarySystem->execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true}).succeeded());
+    QVERIFY(!compat::call(*ordinarySystem, compat::GetBoolean{compat::BooleanProperty::OverlayCommit}));
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::RAM), compat::flags::readOnlyMedia);
     initial.current.registryExclusions = {key};
-    Fake horm(initial);
-    QVERIFY(horm.execute(compat::SetBoolean{compat::BooleanProperty::HormEnabled, true}).succeeded());
-    QCOMPARE(horm.snapshot().runtime.romDisposition, std::uint32_t{2});
-    const auto rejected = horm.execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true});
+    const auto [horm, hormSystem] = singleBackend(initial);
+    QVERIFY(hormSystem->execute(compat::SetBoolean{compat::BooleanProperty::HormEnabled, true}).succeeded());
+    QCOMPARE(horm->snapshot().runtime.horm.romDisposition, std::uint32_t{2});
+    const auto rejected = hormSystem->execute(compat::SetBoolean{compat::BooleanProperty::OverlayCommit, true});
     QCOMPARE(rejected.failure->kind, compat::ErrorKind::Conflict);
-    QVERIFY(horm.execute(compat::SetBoolean{compat::BooleanProperty::HormEnabled, false}).succeeded());
-    QCOMPARE(horm.snapshot().runtime.romDisposition, std::uint32_t{3});
-    horm.writeRegistryValue(key, valueName, "excluded-after-rom-release");
-    QCOMPARE(horm.readRegistryValue(key, valueName), std::optional<std::string>{"excluded-after-rom-release"});
+    QVERIFY(hormSystem->execute(compat::SetBoolean{compat::BooleanProperty::HormEnabled, false}).succeeded());
+    QCOMPARE(horm->snapshot().runtime.horm.romDisposition, std::uint32_t{3});
+    horm->writeRegistryValue(key, valueName, "excluded-after-rom-release");
+    QCOMPARE(horm->readRegistryValue(key, valueName), std::optional<std::string>{"excluded-after-rom-release"});
   }
 
   void builtInRegistryPersistenceDoesNotAlterUserExclusionQueries() {
@@ -2132,13 +2555,13 @@ class UwfFakeIntegrationTests final : public QObject {
     initial.current.persistDomainSecretKey = true;
     initial.current.persistTscal = true;
     initial.next = initial.current;
-    Fake backend(initial);
+    const auto [backend, system] = singleBackend(initial);
     for (const auto* path : {"HKEY_LOCAL_MACHINE\\SECURITY\\Policy\\Secrets\\$MACHINE.ACC", "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\MSLicensing"}) {
-      backend.writeRegistryValue(path, "value", "durable");
-      QCOMPARE(backend.readRegistryValue(path, "value"), std::optional<std::string>{"durable"});
-      QVERIFY(!compat::call(backend, compat::FindRegistryExclusion{path}));
+      backend->writeRegistryValue(path, "value", "durable");
+      QCOMPARE(backend->readRegistryValue(path, "value"), std::optional<std::string>{"durable"});
+      QVERIFY(!compat::call(*system, compat::FindRegistryExclusion{path}));
     }
-    QVERIFY(compat::call(backend, compat::GetRegistryExclusions{}).empty());
+    QVERIFY(compat::call(*system, compat::GetRegistryExclusions{}).empty());
   }
 
   void restartConsumesResetWithoutChangingSavedMode_data() {
@@ -2153,7 +2576,7 @@ class UwfFakeIntegrationTests final : public QObject {
     QFETCH(bool, persistent);
     QFETCH(int, reset);
     auto initial =
-        configured(true, static_cast<std::uint32_t>(compat::OverlayType::Disk), compat::flags::passthrough | (persistent ? compat::flags::persistent : 0));
+        configured(true, static_cast<std::uint32_t>(core::OverlayType::Disk), compat::flags::passthrough | (persistent ? compat::flags::persistent : 0));
     if (reset == 255) initial.current.resetPersistentStateSavedMode = 1;
     Scenario scenario(initial);
     auto& store = *scenario.views[0];
@@ -2214,19 +2637,21 @@ class UwfFakeIntegrationTests final : public QObject {
   }
 
   void runtimeResetKeepsControlReceiptSeparateFromFilterState() {
-    Fake backend(configured(true));
-    const auto response = backend.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 1});
+    const auto [backend, system] = singleBackend(configured(true));
+    const auto response = system->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 1});
     QCOMPARE(response.failure->kind, compat::ErrorKind::AccessDenied);
-    QCOMPARE(compat::call(backend, compat::GetNumber{compat::NumberProperty::ResetPersistentState}), std::uint32_t{0});
-    auto initial = configured(true, static_cast<std::uint32_t>(compat::OverlayType::Disk), compat::flags::persistent);
-    initial.runtime.persistentRollbackState = 2;
-    backend.seed(initial);
-    QCOMPARE(compat::call(backend, compat::GetNumber{compat::NumberProperty::ResetPersistentState, compat::Session::Current}), std::uint32_t{0});
-    backend.simulateRestart();
-    QCOMPARE(compat::call(backend, compat::GetNumber{compat::NumberProperty::ResetPersistentState, compat::Session::Next}), std::uint32_t{0});
-    QCOMPARE(backend.snapshot().runtime.persistentRollbackState, std::uint32_t{2});
-    QVERIFY(backend.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 0}).succeeded());
-    QCOMPARE(compat::call(backend, compat::GetNumber{compat::NumberProperty::ResetPersistentState}), std::uint32_t{0});
+    QCOMPARE(compat::call(*system, compat::GetNumber{compat::NumberProperty::ResetPersistentState}), std::uint32_t{0});
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::Disk), compat::flags::persistent);
+    initial.runtime.reset.rollbackState = 2;
+    backend->seed(initial);
+    QVERIFY(system->refreshState().succeeded());
+    QCOMPARE(compat::call(*system, compat::GetNumber{compat::NumberProperty::ResetPersistentState, compat::Session::Current}), std::uint32_t{0});
+    backend->simulateRestart();
+    QVERIFY(system->refreshState().succeeded());
+    QCOMPARE(compat::call(*system, compat::GetNumber{compat::NumberProperty::ResetPersistentState, compat::Session::Next}), std::uint32_t{0});
+    QCOMPARE(backend->snapshot().runtime.reset.rollbackState, std::uint32_t{2});
+    QVERIFY(system->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 0}).succeeded());
+    QCOMPARE(compat::call(*system, compat::GetNumber{compat::NumberProperty::ResetPersistentState}), std::uint32_t{0});
   }
 
   void unknownMaintenanceResultIsNotReplayed_data() {
@@ -2285,21 +2710,21 @@ class UwfFakeIntegrationTests final : public QObject {
     QVERIFY(captured.failure);
     QCOMPARE(captured.failure->kind, compat::ErrorKind::AccessDenied);
     QCOMPARE(captured.effect, compat::Effect::Uncertain);
-    QCOMPARE(raw.snapshot().next.overlayType, static_cast<std::uint32_t>(compat::OverlayType::Ram));
+    QCOMPARE(raw.snapshot().next.overlayType, static_cast<std::uint32_t>(core::OverlayType::RAM));
     QCOMPARE(raw.snapshot().next.volumes.at(volumeD).swapfileSize, std::uint32_t{1});
   }
 
   void knownUnprotectedSystemVolumeMakesRegistryWritesAlreadyDurable() {
     auto initial = configured(true);
-    initial.runtime.systemVolumeId = volumeC;
+    initial.runtime.host.systemVolumeId = volumeC;
     initial.current.volumes.at(volumeC).volume.protectedVolume = false;
-    Fake backend(initial);
-    backend.writeRegistryValue(key, valueName, "already durable");
-    QCOMPARE(backend.readRegistryValue(key, valueName), std::optional<std::string>{"already durable"});
-    QVERIFY(backend.execute(compat::CommitRegistry{key, std::string(valueName)}).succeeded());
-    const auto deletion = backend.execute(compat::CommitRegistryDeletion{key, std::string(valueName)});
+    const auto [backend, system] = singleBackend(initial);
+    backend->writeRegistryValue(key, valueName, "already durable");
+    QCOMPARE(backend->readRegistryValue(key, valueName), std::optional<std::string>{"already durable"});
+    QVERIFY(system->execute(compat::CommitRegistry{key, std::string(valueName)}).succeeded());
+    const auto deletion = system->execute(compat::CommitRegistryDeletion{key, std::string(valueName)});
     QCOMPARE(deletion.failure->kind, compat::ErrorKind::Conflict);
-    QCOMPARE(backend.readRegistryValue(key, valueName), std::optional<std::string>{"already durable"});
+    QCOMPARE(backend->readRegistryValue(key, valueName), std::optional<std::string>{"already durable"});
   }
 
   void swapfileAndCapturedResetChangeOnlyTheirModeledState() {
@@ -2309,7 +2734,7 @@ class UwfFakeIntegrationTests final : public QObject {
     Scenario scenario(initial);
     (void)compat::call(*scenario.system, compat::CreateSwapfile{volumeC});
     auto observed = scenario.views[2]->snapshot();
-    QCOMPARE(observed.next.overlayType, static_cast<std::uint32_t>(compat::OverlayType::Disk));
+    QCOMPARE(observed.next.overlayType, static_cast<std::uint32_t>(core::OverlayType::Disk));
     QCOMPARE(observed.next.overlayFlags, compat::flags::passthrough);
     (void)compat::call(*scenario.system, compat::SetOverlayOption{compat::OverlayOption::Persistent, true});
     (void)compat::call(*scenario.system, compat::CreateSwapfile{volumeD});
@@ -2317,8 +2742,8 @@ class UwfFakeIntegrationTests final : public QObject {
     QCOMPARE(observed.next.volumes.at(volumeC).swapfileSize, std::uint32_t{0});
     QCOMPARE(observed.next.volumes.at(volumeD).swapfileSize, std::uint32_t{1});
     QCOMPARE(observed.next.overlayFlags, compat::flags::passthrough);
-    (void)compat::call(*scenario.system, compat::SetNumber{compat::NumberProperty::OverlayType, static_cast<std::uint32_t>(compat::OverlayType::Ram)});
-    QCOMPARE(scenario.views[1]->snapshot().next.overlayType, static_cast<std::uint32_t>(compat::OverlayType::Ram));
+    (void)compat::call(*scenario.system, compat::SetNumber{compat::NumberProperty::OverlayType, static_cast<std::uint32_t>(core::OverlayType::RAM)});
+    QCOMPARE(scenario.views[1]->snapshot().next.overlayType, static_cast<std::uint32_t>(core::OverlayType::RAM));
     (void)compat::call(*scenario.system, compat::SetNumber{compat::NumberProperty::WarningThreshold, 640});
     for (const auto session : {compat::Session::Current, compat::Session::Next})
       QCOMPARE(compat::call(*scenario.system, compat::GetNumber{compat::NumberProperty::WarningThreshold, session}), std::uint32_t{640});
@@ -2326,19 +2751,146 @@ class UwfFakeIntegrationTests final : public QObject {
     QVERIFY(scenario.views[0]->snapshot().next == *initial.capturedSettings);
     QVERIFY(scenario.views[2]->snapshot().current == initial.current);
 
-    // Public Reset follows the active-persistent-disk prerequisite. Captured
-    // no-device no-ops remain raw backend details, not the public command.
-    Fake noDevice(configured());
-    const auto denied = noDevice.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 1});
+    // Public Reset follows the active-persistent-disk prerequisite. Raw
+    // no-device no-ops remain low-level backend details, not the public command.
+    const auto [noDevice, noDeviceSystem] = singleBackend(configured());
+    const auto denied = noDeviceSystem->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentState, 1});
     QCOMPARE(denied.failure->kind, compat::ErrorKind::AccessDenied);
     for (const auto value : {0u, 2u}) {
-      const auto rejected = noDevice.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, value});
+      const auto rejected = noDeviceSystem->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, value});
       QCOMPARE(rejected.failure->kind, compat::ErrorKind::InvalidArgument);
     }
-    QVERIFY(noDevice.execute(compat::SetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, 1}).succeeded());
-    QCOMPARE(noDevice.probe(compat::SetNumber{compat::NumberProperty::OverlayFlags, 0}).support, compat::Support::Unsupported);
-    QVERIFY(noDevice.execute(compat::SetOverlayOption{compat::OverlayOption::Persistent, true}).succeeded());
-    QCOMPARE(noDevice.snapshot().next.overlayFlags, compat::flags::persistent);
+    QVERIFY(noDeviceSystem->execute(compat::SetNumber{compat::NumberProperty::ResetPersistentStateSavedMode, 1}).succeeded());
+    QCOMPARE(noDeviceSystem->probe(compat::SetNumber{compat::NumberProperty::OverlayFlags, 0}).support, compat::Support::Unsupported);
+    QVERIFY(noDeviceSystem->execute(compat::SetOverlayOption{compat::OverlayOption::Persistent, true}).succeeded());
+    QCOMPARE(noDevice->snapshot().next.overlayFlags, compat::flags::persistent);
+  }
+
+  void optionalRefreshReadsDoNotPoisonWinPeStateAndWrites() {
+    auto initial = configured(true);
+    const auto [backend, system] = singleBackend(initial);
+    for (const auto session : {compat::Session::Current, compat::Session::Next}) {
+      backend->inject({.request = compat::GetBoolean{compat::BooleanProperty::PersistTscal, session},
+                       .operation = {},
+                       .kind = compat::ErrorKind::Unavailable,
+                       .message = "WMI provider unavailable in WinPE"});
+      backend->inject({.request = compat::GetBoolean{compat::BooleanProperty::ServicingEnabled, session},
+                       .operation = {},
+                       .kind = compat::ErrorKind::Unsupported,
+                       .message = "Servicing class unavailable in WinPE"});
+    }
+    const auto refreshed = system->refreshState();
+    QVERIFY2(refreshed.succeeded(), refreshed.failure ? refreshed.failure->message.c_str() : "");
+    QVERIFY(!refreshed.warnings.empty());
+    QVERIFY(!system->state().refreshFailure.has_value());
+    const auto snapshot = app::publishedUwfSnapshot(system->state(), app::UwfCapability::Available, true, {});
+    QCOMPARE(snapshot.current.persistTSCAL, std::optional<bool>{});
+    QCOMPARE(snapshot.next.persistTSCAL, std::optional<bool>{});
+    const auto write = system->execute(compat::SetNumber{compat::NumberProperty::WarningThreshold, 768});
+    QVERIFY2(write.succeeded(), write.failure ? write.failure->message.c_str() : "");
+    QCOMPARE(backend->snapshot().next.warningThreshold, std::uint32_t{768});
+  }
+
+  void diskOverlayMaxSizeRomRestartAndOverlayFilesNotFound() {
+    auto initial = configured(false, static_cast<std::uint32_t>(core::OverlayType::Disk), 0);
+    initial.next.maximumOverlaySize = 4096;
+    const auto [backend, system] = singleBackend(initial);
+    const auto oversize = system->execute(compat::SetNumber{compat::NumberProperty::MaximumOverlaySize, core::kDiskOverlayMaxSizeMb + 1});
+    QVERIFY(oversize.failure.has_value());
+    QCOMPARE(oversize.failure->kind, compat::ErrorKind::InvalidArgument);
+    QCOMPARE(backend->snapshot().next.maximumOverlaySize, std::uint32_t{4096});
+
+    auto romState = configured(true, static_cast<std::uint32_t>(core::OverlayType::Disk), compat::flags::readOnlyMedia);
+    romState.next.filterEnabled = true;
+    romState.next.overlayType = static_cast<std::uint32_t>(core::OverlayType::Disk);
+    romState.next.overlayFlags = compat::flags::readOnlyMedia | compat::flags::persistent;
+    romState.next.volumes.at(volumeD).volume.protectedVolume = false;
+    const auto [romBackend, romSystem] = singleBackend(romState);
+    romBackend->simulateRestart();
+    QVERIFY(romSystem->refreshState().succeeded());
+    QCOMPARE(romBackend->snapshot().current.overlayType, static_cast<std::uint32_t>(core::OverlayType::RAM));
+
+    const auto missingFiles = romSystem->execute(compat::GetOverlayFiles{volumeD});
+    QVERIFY(missingFiles.failure.has_value());
+    QCOMPARE(missingFiles.failure->kind, compat::ErrorKind::NotFound);
+  }
+
+  void ineligibleVolumeAndInactiveNonHklmRegistryDeleteMatchWindowsContracts() {
+    auto initial = configured(false);
+    initial.next.volumes.erase(volumeD);
+    initial.current.volumes.erase(volumeD);
+    initial.runtime.host.physicalVolumes[volumeD] = {true, false};
+    const auto [backend, system] = singleBackend(initial);
+
+    const compat::Request addIneligible = compat::AddVolume{volumeD, "D:"};
+    const auto publicAdd = system->execute(addIneligible);
+    QVERIFY(publicAdd.failure.has_value());
+    QCOMPARE(publicAdd.failure->kind, compat::ErrorKind::Conflict);
+    const auto capturedAdd = backend->executeCapturedPrimitiveForTest(addIneligible);
+    QVERIFY(capturedAdd.failure.has_value());
+    QCOMPARE(capturedAdd.failure->kind, compat::ErrorKind::Conflict);
+
+    // Whole-key deletion on non-HKLM child keys passes argument validation and
+    // hits the active-overlay check (Conflict) when UWF is inactive before the
+    // registry filter rejects non-HKLM hives.
+    const auto inactiveDelete = system->execute(compat::CommitRegistryDeletion{"HKCU\\Application", std::nullopt});
+    QVERIFY(inactiveDelete.failure.has_value());
+    QCOMPARE(inactiveDelete.failure->kind, compat::ErrorKind::Conflict);
+  }
+
+  void fakeDisableHormRejectsWhenReadOnlyMediaFlagIsClear() {
+    auto initial = configured(true, static_cast<std::uint32_t>(core::OverlayType::RAM), 0);
+    initial.runtime.horm.enabled = true;
+    const auto [backend, system] = singleBackend(initial);
+    const auto reply = backend->executeCapturedPrimitiveForTest(compat::SetBoolean{compat::BooleanProperty::HormEnabled, false});
+    QVERIFY(reply.failure.has_value());
+    QCOMPARE(reply.failure->kind, compat::ErrorKind::Conflict);
+    QCOMPARE(reply.effect, compat::Effect::None);
+    QVERIFY(backend->snapshot().runtime.horm.enabled);
+  }
+  void fakeActiveCommitAdminAndDiskCapacityBoundsMatchNative() {
+    // 1. Active non-excluded file/registry commits require administrator privileges on Fake.
+    {
+      auto initial = configured(true);
+      initial.runtime.host.administrator = false;
+      Fake backend(initial);
+      backend.seedFile(volumeC, "\\file.bin", "before");
+      backend.writeFile(volumeC, "\\file.bin", "after");
+      backend.seedRegistryValue("HKLM\\SOFTWARE\\Demo", "Val", "before");
+      backend.writeRegistryValue("HKLM\\SOFTWARE\\Demo", "Val", "after");
+      for (const compat::Request& req :
+           {compat::Request{compat::CommitFile{volumeC, "\\file.bin"}}, compat::Request{compat::CommitFileDeletion{volumeC, "\\file.bin"}},
+            compat::Request{compat::CommitRegistry{"HKLM\\SOFTWARE\\Demo", std::string{"Val"}}},
+            compat::Request{compat::CommitRegistryDeletion{"HKLM\\SOFTWARE\\Demo", std::string{"Val"}}}}) {
+        const auto res = backend.executeCapturedPrimitiveForTest(req);
+        QVERIFY(res.failure.has_value());
+        QCOMPARE(res.failure->kind, compat::ErrorKind::AccessDenied);
+        QCOMPARE(res.effect, compat::Effect::None);
+      }
+    }
+    // 2. Disk OverlayType/MaximumOverlaySize enforces 1024..kDiskOverlayMaxSizeMb,
+    // and CreateSwapfile enforces 1..kDiskOverlayMaxSizeMb.
+    {
+      auto initial = configured(false);
+      initial.next.overlayType = static_cast<std::uint32_t>(core::OverlayType::RAM);
+      initial.next.maximumOverlaySize = 512;
+      Fake backend(initial);
+      const auto toDiskSmall = backend.executeCapturedPrimitiveForTest(compat::SetNumber{compat::NumberProperty::OverlayType, 1});
+      QVERIFY(toDiskSmall.failure.has_value());
+      QCOMPARE(toDiskSmall.failure->kind, compat::ErrorKind::InvalidArgument);
+
+      initial.next.maximumOverlaySize = 0;
+      backend.seed(initial);
+      const auto zeroSwap = backend.executeCapturedPrimitiveForTest(compat::CreateSwapfile{volumeC});
+      QVERIFY(zeroSwap.failure.has_value());
+      QCOMPARE(zeroSwap.failure->kind, compat::ErrorKind::InvalidArgument);
+
+      initial.next.maximumOverlaySize = core::kDiskOverlayMaxSizeMb + 1;
+      backend.seed(initial);
+      const auto hugeSwap = backend.executeCapturedPrimitiveForTest(compat::CreateSwapfile{volumeC});
+      QVERIFY(hugeSwap.failure.has_value());
+      QCOMPARE(hugeSwap.failure->kind, compat::ErrorKind::InvalidArgument);
+    }
   }
 };
 QTEST_APPLESS_MAIN(UwfFakeIntegrationTests)

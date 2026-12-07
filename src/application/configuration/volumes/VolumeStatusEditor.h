@@ -9,25 +9,36 @@
 
 namespace uwf::app {
 
+struct VolumeResetInput {
+  const core::VolumeRecord* current = nullptr;
+  const core::VolumeRecord* next = nullptr;
+  bool available = true;
+  const core::VolumeInfo* physical = nullptr;
+  bool nextBaselineKnown = true;
+};
+
 class VolumeStatusEditor final : public QObject {
   Q_OBJECT
  public:
-  explicit VolumeStatusEditor(QObject* parent = nullptr);
-  VolumeStatusEditor(std::shared_ptr<app::VolumeConfigurationState> state, QObject* parent = nullptr);
+  explicit VolumeStatusEditor(std::shared_ptr<app::VolumeConfigurationState> state = {}, QObject* parent = nullptr);
   [[nodiscard]] std::optional<bool> currentProtection() const { return m_currentProtection; }
-  void reset(const core::VolumeRecord* current, const core::VolumeRecord* next, bool available = true, const core::VolumeInfo* physical = nullptr);
+  void reset(const VolumeResetInput& input);
   void setUnsupported();
   void setControlsEnabled(bool enabled);
   [[nodiscard]] bool editingAllowed() const {
     return m_controlsEnabled && (!m_state->identityOnly || !m_state->draft.protectionTarget.empty()) && m_draft.hasTarget;
   }
-  [[nodiscard]] bool controlsEnabled() const { return editingAllowed() && (m_draft.hasConfiguration || m_registrationEligible); }
-  [[nodiscard]] bool bindingEnabled() const { return !m_state->identityOnly && controlsEnabled() && m_draft.hasPlannedConfiguration(); }
+  [[nodiscard]] bool controlsEnabled() const { return editingAllowed() && (m_draft.hasConfiguration || m_registrationEligible || !m_draft.baselineProtected); }
+  [[nodiscard]] bool driveLetterBindingAllowed() const { return !m_state->identityOnly; }
+  [[nodiscard]] bool bindingEnabled() const {
+    return controlsEnabled() && m_draft.hasPlannedConfiguration() &&
+           (!m_state->identityOnly || m_draft.binding != core::VolumeBinding::VolumeId || m_draft.baselineBinding != core::VolumeBinding::VolumeId);
+  }
   [[nodiscard]] const app::VolumeConfigurationDraft& draft() const { return m_draft; }
   [[nodiscard]] std::optional<bool> pendingProtection() const { return m_draft.pendingProtection(); }
   [[nodiscard]] std::optional<core::VolumeBinding> pendingBinding() const { return m_draft.pendingBinding(); }
-  bool editProtection(bool value, std::optional<std::string> creationTarget = {});
-  void setBulkProtection(std::optional<bool> value, bool resetOverrides = false);
+  bool editProtection(bool value, std::optional<std::string> explicitTarget = {});
+  void setBulkProtection(const VolumeBulkProtection& value, bool resetOverrides = false);
   bool editBinding(core::VolumeBinding value);
 
  signals:

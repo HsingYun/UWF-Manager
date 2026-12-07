@@ -14,12 +14,15 @@
 #include <stdexcept>
 #include <utility>
 
+#include "application/configuration/contracts/ConfigurationPlan.h"
 #include "application/diagnostics/contracts/SystemInformationSource.h"
 #include "application/power/contracts/PowerInteraction.h"
 #include "application/state/contracts/ApplicationStateSource.h"
 #include "presentation/appearance/I18n.h"
+#include "presentation/viewmodels/commit/CommitDispatcher.h"
 #include "presentation/viewmodels/common/ViewModelFactory.h"
-#include "presentation/views/commit/CommitDispatcher.h"
+#include "presentation/viewmodels/diagnostics/SystemInformationViewModel.h"
+#include "presentation/viewmodels/overlay/OverlayViewModel.h"
 #include "presentation/views/overlay/coordination/OverlayContextMenu.h"
 #include "presentation/views/overlay/hud/OverlayFloatingWidget.h"
 #include "presentation/views/shell/MainWindow.h"
@@ -30,6 +33,7 @@
 #include "support/app/FileTargetFixture.h"
 #include "support/app/UwfMaintenanceFixture.h"
 #include "support/app/WorkerGate.h"
+#include "support/uwf/FakeUwfTrace.h"
 
 namespace {
 using namespace uwf;
@@ -50,7 +54,7 @@ class SystemInformation final : public app::SystemInformationSource {
   uint32_t totalRamMb() const override { return 16384; }
   QString systemDriveLetter() const override { return QStringLiteral("C:"); }
   const app::WindowsVersionInfo& windowsVersion() const override { return version; }
-  const app::SystemHardwareInfo& hardware() const override { return hardwareInfo; }
+  app::SystemHardwareInfo hardware(std::stop_token = {}) const override { return hardwareInfo; }
   app::SystemDiagnosticFacts diagnostics() const override { return {}; }
   app::WindowsVersionInfo version;
   app::SystemHardwareInfo hardwareInfo;
@@ -64,12 +68,6 @@ class UsageReader final : public app::OverlayUsageReader {
 // Reject unexpected dialog creation to keep this fixture within the main-window composition.
 class ViewModels final : public presentation::ViewModelFactory {
  public:
-  std::unique_ptr<presentation::MainWindowViewModel> mainWindow(app::ApplicationStateSource& source, app::UwfCapability capability,
-                                                                std::shared_ptr<app::FileStagingDraft> staging) override {
-    auto model = std::make_unique<presentation::MainWindowViewModel>(source, capability, std::move(staging));
-    owner = model.get();
-    return model;
-  }
   std::shared_ptr<presentation::SystemInformationViewModel> systemInformation() override {
     return std::make_shared<presentation::SystemInformationViewModel>(std::make_shared<SystemInformation>(information));
   }
@@ -83,19 +81,16 @@ class ViewModels final : public presentation::ViewModelFactory {
                                                                   const app::FileStagingScope&) override {
     throw std::logic_error("unexpected staging dialog");
   }
-  std::shared_ptr<presentation::ApplyPlanViewModel> applyPlan(app::ConfigurationChanges, const core::UwfSnapshot&, const app::OverlayPolicySnapshot&,
-                                                              std::shared_ptr<app::FileStagingDraft>,
-                                                              std::optional<app::OverlayMaintenanceSnapshot> = {}) override {
+  std::shared_ptr<presentation::ApplyPlanViewModel> applyPlan(app::ConfigurationPlan, std::shared_ptr<app::FileStagingDraft>) override {
     throw std::logic_error("unexpected apply dialog");
   }
-  std::shared_ptr<presentation::EnhancedModeViewModel> enhancedMode(app::EnhancedModeActions&) override {
+  std::shared_ptr<presentation::EnhancedModeViewModel> enhancedMode(std::shared_ptr<app::EnhancedModeActions>) override {
     throw std::logic_error("unexpected enhanced-mode dialog");
   }
-  std::shared_ptr<presentation::OverlayFilesViewModel> overlayFiles(std::shared_ptr<presentation::VolumeConfigurationViewModel>,
-                                                                    presentation::MainWindowViewModel*) override {
+  std::shared_ptr<presentation::OverlayFilesViewModel> overlayFiles(const QString&, const QString&) override {
     throw std::logic_error("unexpected overlay enumeration");
   }
-  std::shared_ptr<presentation::RegistryPickerViewModel> registryPicker(presentation::RegistryPickerViewModel::Mode) override {
+  std::shared_ptr<presentation::RegistryPickerViewModel> registryPicker(presentation::RegistryPickerMode) override {
     throw std::logic_error("unexpected registry dialog");
   }
   presentation::MainWindowViewModel* owner = nullptr;
@@ -106,9 +101,8 @@ class Workflows final : public ui::WindowWorkflowFactory {
  public:
   Workflows(app::ApplicationStateSource& source, std::shared_ptr<uwf::simulation::application::MemoryFileStagingStore> store)
       : source(source), store(std::move(store)) {}
-  std::unique_ptr<presentation::MainWindowViewModel> mainWindow(std::shared_ptr<presentation::ViewModelFactory> models, app::UwfCapability capability,
-                                                                QWidget*) override {
-    auto model = models->mainWindow(source, capability, std::make_shared<app::FileStagingDraft>(store));
+  std::unique_ptr<presentation::MainWindowViewModel> mainWindow(std::shared_ptr<presentation::ViewModelFactory> models, uint32_t totalRamMb,
+                                                                QString systemDrive, QWidget*) override {
     app::PowerInteraction interaction;
     interaction.confirm = [this](app::PowerActionDialogRequest) {
       ++confirmations;
@@ -117,19 +111,28 @@ class Workflows final : public ui::WindowWorkflowFactory {
     };
     interaction.warning = [this](const QString&, const QString&) { ++warnings; };
     interaction.describeStagingResult = [](const app::FileStagingCommitResult&) { return QString{}; };
-    auto power = std::make_unique<app::PowerCoordinator>(app::PowerServices{backend.repository(), *store, capability, {}, {}}, std::move(interaction));
-    model->initializeWorkflows(std::move(models), {}, std::move(power));
+    auto power = std::make_unique<app::PowerCoordinator>(app::PowerServices{backend.repository(), store, {}, {}}, std::move(interaction));
+    auto* rawModels = dynamic_cast<ViewModels*>(models.get());
+    auto model = std::make_unique<presentation::MainWindowViewModel>(
+        source, presentation::MainWindowDependencies{.staging = std::make_shared<app::FileStagingDraft>(store),
+                                                     .models = std::move(models),
+                                                     .power = std::move(power),
+                                                     .totalRamMb = totalRamMb,
+                                                     .systemDrive = std::move(systemDrive)});
+    QObject::connect(&ui::I18n::events(), &ui::LanguageEvents::changed, model.get(), &presentation::MainWindowViewModel::retranslate);
+    if (rawModels) rawModels->owner = model.get();
     return model;
   }
-  std::unique_ptr<ui::CommitDispatcher> commit(ui::CommitDispatcher::PauseObservation pauseObservation, ui::CommitDispatcher::ActivityChanged activityChanged,
-                                               QWidget*) override {
+  std::unique_ptr<presentation::CommitDispatcher> commit(std::function<void()> onCommitExecuted,
+                                                         presentation::CommitDispatcher::ActivityChanged activityChanged, QWidget*) override {
     app::CommitInteraction interaction;
-    interaction.run = [this](const app::CommitRequest& request, std::shared_ptr<app::CommitBackend>) {
+    interaction.run = [this, onCommitExecuted = std::move(onCommitExecuted)](const app::CommitRequest& request, std::shared_ptr<app::CommitBackend>) {
       ++commitInteractions;
       if (duringCommit) duringCommit(request);
+      if (onCommitExecuted) onCommitExecuted();
     };
-    auto result = std::make_unique<ui::CommitDispatcher>(
-        std::make_unique<app::CommitWorkflow>(backend.repository(), std::move(interaction), std::make_shared<StoredPathSource>()), std::move(pauseObservation),
+    auto result = std::make_unique<presentation::CommitDispatcher>(
+        std::make_unique<app::CommitWorkflow>(backend.repository(), std::move(interaction), std::make_shared<StoredPathSource>()),
         std::move(activityChanged));
     commitDispatcher = result.get();
     return result;
@@ -140,7 +143,7 @@ class Workflows final : public ui::WindowWorkflowFactory {
   int confirmations = 0;
   int warnings = 0;
   int commitInteractions = 0;
-  ui::CommitDispatcher* commitDispatcher = nullptr;
+  presentation::CommitDispatcher* commitDispatcher = nullptr;
   std::function<void()> duringConfirmation;
   std::function<void(const app::CommitRequest&)> duringCommit;
 };
@@ -148,7 +151,7 @@ class Workflows final : public ui::WindowWorkflowFactory {
 class ApplyActions final : public app::ConfigurationActions {
  public:
   explicit ApplyActions(std::shared_ptr<test::WorkerGate> gate) : gate(std::move(gate)) {}
-  ApplyOperation prepareApply(const core::PendingChanges&, const core::UwfSnapshot&) override {
+  ApplyOperation prepareApply(const app::ConfigurationPlan&) override {
     return [gate = gate] {
       gate->wait({}, false);
       return app::ConfigurationApplyResult{};
@@ -159,7 +162,8 @@ class ApplyActions final : public app::ConfigurationActions {
 
 class ObservationSource final : public app::ApplicationStateSource {
  public:
-  ReadOperation readOperation(app::UwfCapability) override {
+  ReadOperation publishedOperation() override { return [candidate = observation](std::stop_token) { return candidate; }; }
+  ReadOperation readOperation() override {
     return [candidate = observation, gate = gate](std::stop_token stop) {
       if (gate) gate->wait(stop);
       return candidate;
@@ -170,6 +174,14 @@ class ObservationSource final : public app::ApplicationStateSource {
 };
 
 enum class ConfigurationCondition { Ready, Horm, ReadOnly, Unavailable, Reconciliation, ExternalOperation, Refreshing, Applying };
+
+ui::MainWindowServices windowServices(const std::shared_ptr<ViewModels>& models, const std::shared_ptr<Workflows>& workflows) {
+  return {.viewModelFactory = models,
+          .workflows = workflows,
+          .taskbarHubSupported = false,
+          .fileDialogs = std::make_shared<simulation::FileDialogStub>(),
+          .revealFile = [](const QString&) {}};
+}
 
 QAction* command(ui::MainWindow& window, const QString& text) {
   const auto* commands = window.findChild<QWidget*>(QStringLiteral("mainCommands"));
@@ -241,8 +253,7 @@ class PowerAvailabilityTests final : public QObject {
     auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
     auto models = std::make_shared<ViewModels>();
     auto workflows = std::make_shared<Workflows>(source, store);
-    uwf::simulation::FileDialogStub files;
-    ui::MainWindow window({models, workflows, files}, {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+    ui::MainWindow window(windowServices(models, workflows), {.hubVisible = false});
     QVERIFY(!models->owner->powerActionsAllowed());
     QCOMPARE(hubPowerAvailability(true), std::optional<bool>(false));
     QCOMPARE(workflows->confirmations, 0);
@@ -261,7 +272,7 @@ class PowerAvailabilityTests final : public QObject {
 
     QCOMPARE(workflows->confirmations, expected ? 2 : 0);
     QCOMPARE(workflows->warnings, 0);
-    QVERIFY(workflows->backend.backend->trace().empty());
+    QVERIFY(test::writeRequests(*workflows->backend.backend).empty());
     QCOMPARE(store->writes, 0);
   }
 
@@ -276,8 +287,7 @@ class PowerAvailabilityTests final : public QObject {
     auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
     auto models = std::make_shared<ViewModels>();
     auto workflows = std::make_shared<Workflows>(source, store);
-    uwf::simulation::FileDialogStub files;
-    ui::MainWindow window({models, workflows, files}, {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+    ui::MainWindow window(windowServices(models, workflows), {.hubVisible = false});
     window.startInTray();
     auto* model = models->owner;
     QTRY_VERIFY(model->state().hasCommittedState());
@@ -291,7 +301,7 @@ class PowerAvailabilityTests final : public QObject {
 
     core::PendingChanges changes;
     changes.setFilterEnabled = false;
-    auto plan = std::make_shared<presentation::ApplyPlanViewModel>(changes, source.snapshot, std::make_shared<ApplyActions>(gate));
+    auto plan = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(changes, source.snapshot), std::make_shared<ApplyActions>(gate));
     model->trackApplyPlan(plan);
     QVERIFY(plan->canApply());
     plan->apply();
@@ -330,7 +340,7 @@ class PowerAvailabilityTests final : public QObject {
     QVERIFY(!model->powerActionsAllowed());
     QTRY_VERIFY(!model->refreshing());
     QVERIFY(model->powerActionsAllowed());
-    QVERIFY(workflows->backend.backend->trace().empty());
+    QVERIFY(test::writeRequests(*workflows->backend.backend).empty());
     QCOMPARE(workflows->warnings, 0);
     QCOMPARE(store->writes, 0);
   }
@@ -352,8 +362,7 @@ class PowerAvailabilityTests final : public QObject {
     auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
     auto models = std::make_shared<ViewModels>();
     auto workflows = std::make_shared<Workflows>(source, store);
-    uwf::simulation::FileDialogStub files;
-    ui::MainWindow window({models, workflows, files}, {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+    ui::MainWindow window(windowServices(models, workflows), {.hubVisible = false});
     window.startInTray();
     auto* model = models->owner;
     QTRY_VERIFY(model->state().hasCommittedState() && !model->refreshing());
@@ -446,7 +455,7 @@ class PowerAvailabilityTests final : public QObject {
     model->safeRestart();
     QCOMPARE(workflows->confirmations, 1);
     QVERIFY(model->exitAllowed() && model->powerActionsAllowed());
-    QVERIFY(workflows->backend.backend->trace().empty());
+    QVERIFY(test::writeRequests(*workflows->backend.backend).empty());
     QCOMPARE(workflows->warnings, 0);
     QCOMPARE(store->writes, 0);
   }
@@ -494,12 +503,11 @@ class PowerAvailabilityTests final : public QObject {
     });
     ObservationSource source;
     source.observation.snapshot = snapshot();
-    source.observation.hormEnabled = false;
+    source.observation.snapshot.runtime.hormEnabled = false;
     auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
     auto models = std::make_shared<ViewModels>();
     auto workflows = std::make_shared<Workflows>(source, store);
-    uwf::simulation::FileDialogStub files;
-    ui::MainWindow window({models, workflows, files}, {.uwfCapability = app::UwfCapability::Available, .hubVisible = false});
+    ui::MainWindow window(windowServices(models, workflows), {.hubVisible = false});
     window.startInTray();
     auto* model = models->owner;
     QTRY_VERIFY(model->state().hasCommittedState() && !model->refreshing());
@@ -539,7 +547,7 @@ class PowerAvailabilityTests final : public QObject {
     std::shared_ptr<presentation::ApplyPlanViewModel> plan;
     switch (scenario) {
       case ConfigurationCondition::Horm:
-        source.observation.hormEnabled = true;
+        source.observation.snapshot.runtime.hormEnabled = true;
         break;
       case ConfigurationCondition::ReadOnly:
         source.observation.snapshot.elevated = false;
@@ -562,7 +570,7 @@ class PowerAvailabilityTests final : public QObject {
       case ConfigurationCondition::Applying: {
         core::PendingChanges changes;
         changes.setFilterEnabled = false;
-        plan = std::make_shared<presentation::ApplyPlanViewModel>(changes, source.observation.snapshot, std::make_shared<ApplyActions>(gate));
+        plan = std::make_shared<presentation::ApplyPlanViewModel>(app::planConfiguration(changes, source.observation.snapshot), std::make_shared<ApplyActions>(gate));
         model->trackApplyPlan(plan);
         QVERIFY(plan->canApply());
         plan->apply();
@@ -579,7 +587,7 @@ class PowerAvailabilityTests final : public QObject {
     }
     inspectRoundTrip(scenario == ConfigurationCondition::Ready, restriction);
     source.observation.snapshot = snapshot();
-    source.observation.hormEnabled = false;
+    source.observation.snapshot.runtime.hormEnabled = false;
     source.gate.reset();
     model->setExternalOperationActive(false);
     gate->release();
@@ -587,7 +595,7 @@ class PowerAvailabilityTests final : public QObject {
     model->refresh();
     QTRY_VERIFY(!model->refreshing());
     inspectRoundTrip(true, {});
-    QVERIFY(workflows->backend.backend->trace().empty());
+    QVERIFY(test::writeRequests(*workflows->backend.backend).empty());
     QCOMPARE(workflows->confirmations, 0);
     QCOMPARE(workflows->warnings, 0);
     QCOMPARE(store->writes, 0);

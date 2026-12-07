@@ -19,22 +19,16 @@ uint32_t warningThresholdMaximum(const uint32_t criticalThreshold) {
 }
 }  // namespace
 
-GlobalConfigurationEditor::GlobalConfigurationEditor(const uint32_t totalRamMb, QObject* parent)
-    : GlobalConfigurationEditor(std::make_shared<app::GlobalConfigurationState>(), totalRamMb, parent) {}
+GlobalConfigurationEditor::GlobalConfigurationEditor(const uint32_t totalRamMb, std::shared_ptr<app::GlobalConfigurationState> state, QObject* parent)
+    : QObject(parent),
+      m_state(state ? std::move(state) : std::make_shared<app::GlobalConfigurationState>()),
+      m_draft(m_state->draft),
+      m_totalRamMb(totalRamMb),
+      m_available(m_state->available) {}
 
-GlobalConfigurationEditor::GlobalConfigurationEditor(std::shared_ptr<app::GlobalConfigurationState> state, const uint32_t totalRamMb, QObject* parent)
-    : QObject(parent), m_state(std::move(state)), m_draft(m_state->draft), m_totalRamMb(totalRamMb), m_available(m_state->available) {}
-
-GlobalConfigurationEditor::Update::Update(GlobalConfigurationEditor& editor)
-    : EditorUpdate(editor), m_controlsEnabled(editor.controlsEnabled()), m_thresholdEditingAllowed(editor.thresholdEditingAllowed()) {}
-bool GlobalConfigurationEditor::Update::publishSnapshot(const std::function<bool()>& continuePublishing) {
-  return publish(continuePublishing, [&] { emit m_editor->stateChanged(); }, [&] { emit m_editor->availabilityChanged(); });
-}
-bool GlobalConfigurationEditor::Update::publishAvailability(const std::function<bool()>& continuePublishing) {
-  if (!current(continuePublishing)) return false;
-  if (m_controlsEnabled != m_editor->controlsEnabled() || m_thresholdEditingAllowed != m_editor->thresholdEditingAllowed())
-    return publish(continuePublishing, [&] { emit m_editor->availabilityChanged(); });
-  return current(continuePublishing);
+GlobalConfigurationEditor::Update GlobalConfigurationEditor::beginUpdate() {
+  static constexpr Update::Signal snapshot[] = {&GlobalConfigurationEditor::stateChanged, &GlobalConfigurationEditor::availabilityChanged};
+  return Update::begin<snapshot, &GlobalConfigurationEditor::availabilityChanged>(*this);
 }
 
 void GlobalConfigurationEditor::setControlsEnabled(bool enabled) {
@@ -47,11 +41,25 @@ void GlobalConfigurationEditor::setOverlayConfigLocked(bool locked) {
   m_overlayConfigLocked = locked;
   emit availabilityChanged();
 }
+void GlobalConfigurationEditor::setDiskStorageStaged(const bool staged) {
+  if (m_diskStorageStaged == staged) return;
+  m_diskStorageStaged = staged;
+  const auto beforeSize = m_draft.overlay.maximumSizeMb;
+  if (!staged)
+    normalize();
+  else
+    updateRanges();
+  if (m_draft.overlay.maximumSizeMb != beforeSize)
+    publishEdit();
+  else
+    emit stateChanged();
+}
 void GlobalConfigurationEditor::setMode(core::ConfigurationModeState mode) {
   m_mode = std::move(mode);
   emit availabilityChanged();
 }
 QString GlobalConfigurationEditor::thresholdRestriction() const {
+  if (!editingAllowed()) return ApplicationText::tr("Read-only");
   return configurationModeRestrictionText(core::configurationWriteRestriction(m_mode, core::ConfigurationWrite::Threshold));
 }
 void GlobalConfigurationEditor::reset(const core::SessionSnapshot& next) {
@@ -59,18 +67,35 @@ void GlobalConfigurationEditor::reset(const core::SessionSnapshot& next) {
   m_draft.baselineOverlay = next.overlay;
   m_draft.filterEnabled = next.filter.enabled;
   m_draft.overlay = next.overlay;
+  m_requestedWarningMb.reset();
   updateRanges();
   const QPointer self(this);
   setAvailable(true);
   if (self) emit stateChanged();
 }
 
-void GlobalConfigurationEditor::restoreChanges(const std::optional<bool> filterEnabled, const core::OverlayConfigDelta& overlay) {
+void GlobalConfigurationEditor::restoreChanges(const std::optional<bool> filterEnabled, const core::OverlayConfigDelta& overlay,
+                                               const std::optional<uint32_t> requestedWarningMb) {
   if (filterEnabled) m_draft.filterEnabled = *filterEnabled;
   if (overlay.type) m_draft.overlay.type = *overlay.type;
   if (overlay.maximumSizeMb) m_draft.overlay.maximumSizeMb = *overlay.maximumSizeMb;
   if (overlay.warningThresholdMb) m_draft.overlay.warningThresholdMb = *overlay.warningThresholdMb;
   if (overlay.criticalThresholdMb) m_draft.overlay.criticalThresholdMb = *overlay.criticalThresholdMb;
+  const uint32_t warningMax = warningThresholdMaximum(m_draft.overlay.criticalThresholdMb);
+  const bool thresholdsEdited = m_draft.overlay.warningThresholdMb != m_draft.baselineOverlay.warningThresholdMb ||
+                                m_draft.overlay.criticalThresholdMb != m_draft.baselineOverlay.criticalThresholdMb;
+  const bool hasRestorableWarning = requestedWarningMb && *requestedWarningMb > m_draft.overlay.warningThresholdMb;
+  if (hasRestorableWarning || (thresholdsEdited && m_draft.overlay.warningThresholdMb > warningMax)) {
+    const uint32_t targetWarning = hasRestorableWarning ? *requestedWarningMb : m_draft.overlay.warningThresholdMb;
+    const uint32_t clamped = std::min(targetWarning, warningMax);
+    m_draft.overlay.warningThresholdMb = clamped;
+    if (clamped < targetWarning)
+      m_requestedWarningMb = targetWarning;
+    else
+      m_requestedWarningMb.reset();
+  } else {
+    m_requestedWarningMb.reset();
+  }
   updateRanges();
   publishEdit();
 }
@@ -82,7 +107,7 @@ void GlobalConfigurationEditor::setAvailable(const bool available) {
 }
 
 void GlobalConfigurationEditor::updateRanges() {
-  const auto bounds = app::overlaySizeBounds(m_draft.overlay.type, m_totalRamMb, kEditorMaximum);
+  const auto bounds = app::overlaySizeBounds(m_draft.overlay.type, m_totalRamMb, kEditorMaximum, m_diskStorageStaged);
   const auto maximumSize = m_draft.overlay.maximumSizeMb;
   // Reading a system baseline must not turn editor limits into pending writes.
   m_maximumRange = {std::min(bounds.minimum, maximumSize), std::max(bounds.maximum, maximumSize)};
@@ -94,13 +119,19 @@ void GlobalConfigurationEditor::updateRanges() {
 
 void GlobalConfigurationEditor::normalize() {
   if (m_draft.overlay.type != m_draft.baselineOverlay.type || m_draft.overlay.maximumSizeMb != m_draft.baselineOverlay.maximumSizeMb) {
-    const auto bounds = app::overlaySizeBounds(m_draft.overlay.type, m_totalRamMb, kEditorMaximum);
+    const auto bounds = app::overlaySizeBounds(m_draft.overlay.type, m_totalRamMb, kEditorMaximum, m_diskStorageStaged);
     m_draft.overlay.maximumSizeMb = bounded(m_draft.overlay.maximumSizeMb, {bounds.minimum, std::max(bounds.minimum, bounds.maximum)});
   }
-  if (m_draft.overlay.warningThresholdMb != m_draft.baselineOverlay.warningThresholdMb ||
+  if (m_requestedWarningMb || m_draft.overlay.warningThresholdMb != m_draft.baselineOverlay.warningThresholdMb ||
       m_draft.overlay.criticalThresholdMb != m_draft.baselineOverlay.criticalThresholdMb) {
+    const uint32_t targetWarning = m_requestedWarningMb.value_or(m_draft.overlay.warningThresholdMb);
     m_warningRange = {0, warningThresholdMaximum(m_draft.overlay.criticalThresholdMb)};
-    m_draft.overlay.warningThresholdMb = bounded(m_draft.overlay.warningThresholdMb, m_warningRange);
+    const uint32_t clamped = bounded(targetWarning, m_warningRange);
+    if (clamped < targetWarning)
+      m_requestedWarningMb = targetWarning;
+    else
+      m_requestedWarningMb.reset();
+    m_draft.overlay.warningThresholdMb = clamped;
   }
   updateRanges();
 }
@@ -133,6 +164,7 @@ void GlobalConfigurationEditor::editMaximumSize(const int64_t value) {
 
 void GlobalConfigurationEditor::editWarningThreshold(const int64_t value) {
   if (!thresholdEditingAllowed()) return;
+  m_requestedWarningMb.reset();
   m_draft.overlay.warningThresholdMb = editedValue(value);
   normalize();
   publishEdit();
@@ -174,9 +206,10 @@ GlobalEditResult GlobalConfigurationEditor::importOverlayType(const core::Overla
   return {GlobalEditOutcome::Applied, {}};
 }
 
-GlobalEditResult GlobalConfigurationEditor::importNumber(const uint32_t value, uint32_t& target, Range& range) {
+GlobalEditResult GlobalConfigurationEditor::importNumber(const uint32_t value, uint32_t& target, Range& range, const QString& restriction) {
   if (!editingAllowed()) return {GlobalEditOutcome::Rejected, ApplicationText::tr("Read-only")};
   if (target == value) return {GlobalEditOutcome::Unchanged, {}};
+  if (!restriction.isEmpty()) return {GlobalEditOutcome::Rejected, restriction};
   range = {0, kEditorMaximum};
   target = value;
   publishEdit();
@@ -184,18 +217,16 @@ GlobalEditResult GlobalConfigurationEditor::importNumber(const uint32_t value, u
 }
 
 GlobalEditResult GlobalConfigurationEditor::importOverlayMaxMb(const uint32_t value) {
-  if (!editingAllowed()) return {GlobalEditOutcome::Rejected, ApplicationText::tr("Read-only")};
-  if (m_draft.overlay.maximumSizeMb == value) return {GlobalEditOutcome::Unchanged, {}};
-  if (!overlayStorageEditingAllowed()) return {GlobalEditOutcome::Rejected, overlayStorageRestriction()};
-  return importNumber(value, m_draft.overlay.maximumSizeMb, m_maximumRange);
+  return importNumber(value, m_draft.overlay.maximumSizeMb, m_maximumRange, overlayStorageRestriction());
 }
 GlobalEditResult GlobalConfigurationEditor::importOverlayWarnMb(const uint32_t value) {
-  if (!thresholdEditingAllowed()) return {GlobalEditOutcome::Rejected, thresholdRestriction()};
-  return importNumber(value, m_draft.overlay.warningThresholdMb, m_warningRange);
+  const auto restriction = thresholdRestriction();
+  const auto result = importNumber(value, m_draft.overlay.warningThresholdMb, m_warningRange, restriction);
+  if (result.outcome != GlobalEditOutcome::Rejected && restriction.isEmpty()) m_requestedWarningMb.reset();
+  return result;
 }
 GlobalEditResult GlobalConfigurationEditor::importOverlayCritMb(const uint32_t value) {
-  if (!thresholdEditingAllowed()) return {GlobalEditOutcome::Rejected, thresholdRestriction()};
-  return importNumber(value, m_draft.overlay.criticalThresholdMb, m_criticalRange);
+  return importNumber(value, m_draft.overlay.criticalThresholdMb, m_criticalRange, thresholdRestriction());
 }
 
 void GlobalConfigurationEditor::finishImport() {

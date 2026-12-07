@@ -4,8 +4,8 @@
 
 #include <memory>
 
-#include "presentation/viewmodels/overlay/OverlayFilesViewModel.h"
 #include "presentation/dialogs/PanelDialog.h"
+#include "presentation/viewmodels/overlay/OverlayFilesViewModel.h"
 class QStackedWidget;
 class QPushButton;
 
@@ -28,8 +28,10 @@ class OverlayFilesDialog final : public PanelDialog {
  public:
   OverlayFilesDialog(std::shared_ptr<presentation::OverlayFilesViewModel> model, dialogs::FileDialogProvider& fileDialogs, QWidget* parent = nullptr);
   ~OverlayFilesDialog() override;
+  [[nodiscard]] const QString& driveLetter() const { return m_viewModel->driveLetter(); }
  signals:
-  void commitFileRequested(const QString& absolutePath);
+  void revealFileRequested(const QString& path);
+  void commitFileRequested(const QString& absolutePath, const std::optional<uwf::app::FileCommitTarget>& fileTarget = {});
 
  private:
   void onContextMenu(const QPoint& pos);
@@ -37,13 +39,13 @@ class OverlayFilesDialog final : public PanelDialog {
   void showSnapshotScope();
   void renderPage();
   void renderSelection();
-  static void openContainingFolder(const QString& path);
+  void openContainingFolder(const QString& path);
   dialogs::FileDialogProvider& m_fileDialogs;
   std::shared_ptr<presentation::OverlayFilesViewModel> m_viewModel;
-  presentation::PageProxyModel* m_pages;
-  QStackedWidget* m_content;
-  QWidget* m_records;
-  ContentState* m_state;
+  presentation::PageProxyModel* m_pages = nullptr;
+  QStackedWidget* m_content = nullptr;
+  QWidget* m_records = nullptr;
+  ContentState* m_state = nullptr;
   PagedTableView* m_table = nullptr;
   PaginationBar* m_pagination = nullptr;
   Disclosure* m_errorDisclosure = nullptr;
@@ -51,7 +53,8 @@ class OverlayFilesDialog final : public PanelDialog {
   ContentHintBox* m_errorText = nullptr;
   ContentHintBox* m_selectedPath = nullptr;
   RecordInspector* m_inspector = nullptr;
-  QPushButton* m_exportBtn = nullptr;
-  QPushButton* m_commit = nullptr;
+  QPushButton* m_refreshButton = nullptr;
+  QPushButton* m_exportButton = nullptr;
+  QPushButton* m_commitButton = nullptr;
 };
 }  // namespace uwf::ui

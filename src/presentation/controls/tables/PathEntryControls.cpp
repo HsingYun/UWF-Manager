@@ -11,6 +11,7 @@
 #include "presentation/controls/inputs/SearchField.h"
 #include "presentation/controls/pagination/PaginationBar.h"
 #include "presentation/controls/tables/PathEntryListView.h"
+#include "presentation/design/theme/DesignProperties.h"
 
 namespace uwf::ui {
 PathEntryControls createPathEntryControls(QWidget& host, QAbstractItemModel& model, const QString& heading, const QString& statusHeading) {
@@ -25,7 +26,6 @@ PathEntryControls createPathEntryControls(QWidget& host, QAbstractItemModel& mod
   toolbar->setSpacing(3);
   controls.filter = new SearchField(controls.commands);
   controls.filter->setObjectName(QStringLiteral("filterInput"));
-  controls.filter->setClearButtonEnabled(true);
   controls.filter->setMinimumWidth(80);
   controls.filter->setFixedHeight(30);
   toolbar->addWidget(controls.filter, 1);
@@ -33,7 +33,7 @@ PathEntryControls createPathEntryControls(QWidget& host, QAbstractItemModel& mod
 
   controls.add = new QPushButton(QIcon(QStringLiteral(":/icons/add.svg")), {}, controls.commands);
   controls.add->setObjectName(QStringLiteral("primaryBtn"));
-  controls.add->setProperty("designRole", "secondary");
+  setButtonRole(controls.add, ButtonRole::Secondary);
   controls.remove = new QPushButton(controls.commands);
   controls.remove->setObjectName(QStringLiteral("dangerBtn"));
   controls.remove->setFixedWidth(32);
@@ -47,11 +47,8 @@ PathEntryControls createPathEntryControls(QWidget& host, QAbstractItemModel& mod
   layout->addWidget(controls.commands);
 
   controls.list = new PathEntryListView(heading, statusHeading, &host);
-  controls.list->setAlternatingRowColors(false);
-  controls.list->setIconSize({16, 16});
   controls.list->setModel(&model);
   controls.list->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-  controls.list->setMinimumHeight(80);
   controls.list->setMinimumWidth(0);
   auto* records = new QVBoxLayout();
   records->setSpacing(design::listPaginationGap);
@@ -64,9 +61,11 @@ PathEntryControls createPathEntryControls(QWidget& host, QAbstractItemModel& mod
 }
 
 void PathEntryControls::renderRemoval(const bool restoring, const QString& label) const {
-  remove->setProperty("accessibleName", label);
+  if (!remove) return;
+  setAccessibleLabel(remove, label);
+  const auto desiredRole = restoring ? ButtonRole::Quiet : ButtonRole::DangerQuiet;
+  if (buttonRole(remove) == desiredRole && !remove->icon().isNull()) return;
   remove->setIcon(QIcon(restoring ? QStringLiteral(":/icons/restart.svg") : QStringLiteral(":/icons/remove.svg")));
-  remove->setProperty("designRole", restoring ? "quiet" : "dangerQuiet");
-  remove->update();
+  setButtonRole(remove, desiredRole);
 }
 }  // namespace uwf::ui

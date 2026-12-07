@@ -2,50 +2,61 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "application/enhanced/EnhancedModeOperations.h"
 
-#include <algorithm>
 #include <exception>
 #include <utility>
 
-#include "application/localization/ApplicationText.h"
 #include "application/registry/RegistryBatchCommitter.h"
 #include "foundation/logging/Log.h"
 
 namespace uwf::app {
 
 namespace {
-QString summarizeFailures(const RegistryCommitResult& result) {
-  if (result.succeeded()) return {};
-  QString detail = ApplicationText::tr("%1 registry operation(s) failed.").arg(result.failures.size());
-  constexpr std::size_t kVisible = 4;
-  for (std::size_t index = 0; index < std::min(kVisible, result.failures.size()); ++index) {
-    const auto& failure = result.failures[index];
-    detail += QStringLiteral("\n%1: %2").arg(QString::fromStdString(failure.target.key), QString::fromStdString(failure.detail));
+template <typename Persist>
+void runRegistryPersistence(const char* context, EnhancedModeChangeResult& result, Persist&& persist) {
+  bool registryOwnsFailure = false;
+  try {
+    result.persistence = persist(registryOwnsFailure);
+    registryOwnsFailure = false;
+  } catch (const std::exception& error) {
+    if (!registryOwnsFailure) UWF_LOG_E("enhanced") << context << " failed: error=" << error.what();
+    result.persistenceError = QString::fromUtf8(error.what());
+    result.persistenceFailure = operationFailure(error);
+  } catch (...) {
+    if (!registryOwnsFailure) UWF_LOG_E("enhanced") << context << " failed: error=non-standard-exception";
+    result.persistenceError.clear();
+    result.persistenceFailure = OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}};
   }
-  return detail;
 }
 
 }  // namespace
 
-EnhancedModeOperations::EnhancedModeOperations(std::shared_ptr<EnhancedModeServiceControl> control, std::shared_ptr<UwfMaintenanceRepository> repository,
-                                               const UwfCapability capability)
-    : m_serviceControl(std::move(control)), m_repository(repository), m_capability(capability) {
+EnhancedModeOperations::EnhancedModeOperations(std::shared_ptr<EnhancedModeServiceControl> control, std::shared_ptr<UwfMaintenanceRepository> repository)
+    : m_serviceControl(std::move(control)), m_repository(std::move(repository)) {
   if (!m_serviceControl || !m_repository) throw std::invalid_argument("enhanced mode requires service control and a repository");
 }
 
-EnhancedModeStatus EnhancedModeOperations::status() const { return m_serviceControl->query(); }
+EnhancedModeStatus EnhancedModeOperations::status() const {
+  auto result = m_serviceControl->query();
+  if (!result.service) result.service.emplace();
+  return result;
+}
 
 EnhancedModeChangeResult EnhancedModeOperations::enable(const QString& serviceDescription) {
   const bool requiresCommit = registryWriteRequiresCommit();
   m_serviceControl->installAndStart(serviceDescription);
   EnhancedModeChangeResult result;
   persistConfiguration(requiresCommit, result);
-  result.status = status();
+  observePostChangeStatus(result);
   return result;
 }
 
 EnhancedModeChangeResult EnhancedModeOperations::start() {
+  const bool requiresCommit = registryWriteRequiresCommit();
   m_serviceControl->start();
-  return {status(), {}};
+  EnhancedModeChangeResult result;
+  persistConfiguration(requiresCommit, result);
+  observePostChangeStatus(result);
+  return result;
 }
 
 EnhancedModeChangeResult EnhancedModeOperations::disable() {
@@ -53,7 +64,7 @@ EnhancedModeChangeResult EnhancedModeOperations::disable() {
   m_serviceControl->disable();
   EnhancedModeChangeResult result;
   persistConfiguration(requiresCommit, result);
-  result.status = status();
+  observePostChangeStatus(result);
   return result;
 }
 
@@ -64,35 +75,50 @@ EnhancedModeChangeResult EnhancedModeOperations::remove() {
   if (!registryWriteRequiresCommit()) persistencePlan.reset();
   auto removal = m_serviceControl->stopAndMarkForDeletion();
   EnhancedModeChangeResult result;
-  bool registryRemovalReady = true;
   if (removal.state == EnhancedModeServiceControl::RemovalState::Absent) {
-    try {
-      // Delete remnants only after SCM confirms absence. A service marked for
-      // deletion still owns its registry key until SCM completes removal.
-      if (!registryWriteRequiresCommit()) persistencePlan.reset();
-      m_serviceControl->deleteRegistryRemnants();
-    } catch (const std::exception& error) {
-      registryRemovalReady = false;
-      UWF_LOG_E("enhanced") << "enhanced mode registry remnant cleanup failed: error=" << error.what();
-      result.persistenceWarning = QString::fromUtf8(error.what());
-      result.persistenceFailure = operationFailure(error);
-    } catch (...) {
-      registryRemovalReady = false;
-      UWF_LOG_E("enhanced") << "enhanced mode registry remnant cleanup failed: error=non-standard-exception";
-      result.persistenceWarning = ApplicationText::tr("The operation failed with an unknown error.");
-      result.persistenceFailure = OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}};
+    if (!registryWriteRequiresCommit()) persistencePlan.reset();
+    // Persist deletion through UWF registry commit deletion BEFORE deleting live
+    // remnants: the deletion operation removes the Current key first and aborts
+    // before updating persistent storage if the Current key is already gone.
+    if (persistencePlan) persistRemoval(*persistencePlan, result);
+    if (!result.hasPersistenceIssue()) {
+      try {
+        // Delete any remaining live artifacts (when UWF is off or the key is driver-excluded).
+        m_serviceControl->deleteRegistryRemnants();
+      } catch (const std::exception& error) {
+        UWF_LOG_E("enhanced") << "enhanced mode registry remnant cleanup failed: error=" << error.what();
+        result.persistenceError = QString::fromUtf8(error.what());
+        result.persistenceFailure = operationFailure(error);
+      } catch (...) {
+        UWF_LOG_E("enhanced") << "enhanced mode registry remnant cleanup failed: error=non-standard-exception";
+        result.persistenceError.clear();
+        result.persistenceFailure = OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}};
+      }
     }
+  } else if (persistencePlan) {
+    persistRemoval(*persistencePlan, result);
   }
-  if (persistencePlan && registryRemovalReady) persistRemoval(*persistencePlan, result);
   removal.barrier.reset();
-  result.status = status();
+  observePostChangeStatus(result);
   return result;
 }
 
-bool EnhancedModeOperations::registryWriteRequiresCommit() const {
-  if (m_capability != UwfCapability::Available) return false;
+void EnhancedModeOperations::observePostChangeStatus(EnhancedModeChangeResult& result) const {
   try {
-    return m_repository->registryWriteRequirement() == CommitRequirement::RequiresUwfCommit;
+    result.status = status();
+  } catch (const std::exception& error) {
+    UWF_LOG_W("enhanced") << "enhanced mode post-change status read failed: error=" << error.what();
+    result.statusReadError = QString::fromUtf8(error.what());
+  } catch (...) {
+    UWF_LOG_W("enhanced") << "enhanced mode post-change status read failed: error=non-standard-exception";
+    result.statusReadError.clear();
+  }
+}
+
+bool EnhancedModeOperations::registryWriteRequiresCommit() const {
+  if (m_repository->uwfCapability() != UwfCapability::Available) return false;
+  try {
+    return m_repository->registryWriteRequirement().requiresCommit;
   } catch (const std::exception& error) {
     UWF_LOG_E("enhanced") << "enhanced mode persistence preparation failed: error=" << error.what();
     throw;
@@ -104,23 +130,12 @@ bool EnhancedModeOperations::registryWriteRequiresCommit() const {
 
 void EnhancedModeOperations::persistConfiguration(const bool requiresCommit, EnhancedModeChangeResult& result) const {
   if (!requiresCommit) return;
-  bool registryOwnsFailure = false;
-  try {
+  runRegistryPersistence("enhanced mode configuration persistence", result, [&](bool& registryOwnsFailure) {
     RegistryBatchCommitter registry(m_repository);
     const auto targets = m_serviceControl->planRegistryCommit();
     registryOwnsFailure = true;
-    result.persistence = registry.commit(targets);
-    registryOwnsFailure = false;
-    result.persistenceWarning = summarizeFailures(*result.persistence);
-  } catch (const std::exception& error) {
-    if (!registryOwnsFailure) UWF_LOG_E("enhanced") << "enhanced mode configuration persistence failed: error=" << error.what();
-    result.persistenceWarning = QString::fromUtf8(error.what());
-    result.persistenceFailure = operationFailure(error);
-  } catch (...) {
-    if (!registryOwnsFailure) UWF_LOG_E("enhanced") << "enhanced mode configuration persistence failed: error=non-standard-exception";
-    result.persistenceWarning = ApplicationText::tr("The operation failed with an unknown error.");
-    result.persistenceFailure = OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}};
-  }
+    return registry.commit(targets);
+  });
 }
 
 std::optional<std::vector<RegistryCommitTarget>> EnhancedModeOperations::prepareRemovalPersistence() const {
@@ -138,22 +153,11 @@ std::optional<std::vector<RegistryCommitTarget>> EnhancedModeOperations::prepare
 
 void EnhancedModeOperations::persistRemoval(const std::vector<RegistryCommitTarget>& deletionPlan, EnhancedModeChangeResult& result) const {
   if (deletionPlan.empty()) return;
-  bool registryOwnsFailure = false;
-  try {
+  runRegistryPersistence("enhanced mode removal persistence", result, [&](bool& registryOwnsFailure) {
     RegistryBatchCommitter registry(m_repository);
     registryOwnsFailure = true;
-    result.persistence = registry.persistDeletions(deletionPlan);
-    registryOwnsFailure = false;
-    result.persistenceWarning = summarizeFailures(*result.persistence);
-  } catch (const std::exception& error) {
-    if (!registryOwnsFailure) UWF_LOG_E("enhanced") << "enhanced mode removal persistence failed: error=" << error.what();
-    result.persistenceWarning = QString::fromUtf8(error.what());
-    result.persistenceFailure = operationFailure(error);
-  } catch (...) {
-    if (!registryOwnsFailure) UWF_LOG_E("enhanced") << "enhanced mode removal persistence failed: error=non-standard-exception";
-    result.persistenceWarning = ApplicationText::tr("The operation failed with an unknown error.");
-    result.persistenceFailure = OperationFailure{OperationFailureKind::Failed, WriteEffect::Uncertain, {}};
-  }
+    return registry.persistDeletions(deletionPlan);
+  });
 }
 
 }  // namespace uwf::app

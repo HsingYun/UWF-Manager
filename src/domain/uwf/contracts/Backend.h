@@ -14,14 +14,12 @@
 #include "domain/uwf/contracts/UwfStateFacts.h"
 
 namespace uwf::compat {
+enum class RefreshScope { Full, CommitRuntime };
+
 struct Context {
   std::stop_token stop;
   const UwfStateFacts* facts = nullptr;
-};
-struct Attempt {
-  std::string backend;
-  Capability capability;
-  std::optional<Failure> failure;
+  RefreshScope refreshScope = RefreshScope::Full;
 };
 struct Response {
   Value value;
@@ -34,20 +32,22 @@ struct Response {
   static Response success(T value = {}, Effect effect = Effect::None) {
     return {Value{std::move(value)}, {}, effect, {}, {}};
   }
+  static Response fail(Failure failure) {
+    const auto effect = failure.effect;
+    return {{}, std::move(failure), effect, {}, {}};
+  }
   static Response fail(ErrorKind kind, std::string message, Effect effect = Effect::None, std::vector<Diagnostic> diagnostics = {},
                        ReadCompletion readCompletion = ReadCompletion::NotDispatched) {
-    return {{}, Failure{kind, effect, std::move(message), std::move(diagnostics), readCompletion}, effect, {}, {}};
+    return fail(Failure{kind, effect, std::move(message), std::move(diagnostics), readCompletion});
   }
 };
-// An uncertain effect is never a successful completion receipt. Normalize at
-// every compatibility execution boundary, including injected implementations.
-[[nodiscard]] inline Response normalizeResponse(const Request& request, Response response) {
+[[nodiscard]] inline Response normalizeResponse(const Request& request, Response response, CollectionSource collections = CollectionSource::Produced) {
   if (!isWrite(request) && (response.effect != Effect::None || (response.failure && response.failure->effect != Effect::None))) {
     response.failure = readOnlyEffectViolation(response.failure.value_or(Failure{}), response.effect, "A UWF observation reported a mutation effect");
     response.effect = response.failure->effect;
   }
   if (response.succeeded()) {
-    if (auto failure = normalizeValue(request, response.value)) {
+    if (auto failure = normalizeValue(request, response.value, collections)) {
       failure->effect = isWrite(request) ? Effect::Uncertain : Effect::None;
       if (std::holds_alternative<GetOverlayFiles>(request)) failure->readCompletion = ReadCompletion::ProviderCompleted;
       response.failure = std::move(failure);
@@ -61,6 +61,54 @@ struct Response {
     response.effect = response.failure->effect = effect;
   }
   return response;
+}
+// True when a failed observation proves no available provider exposes the
+// requested capability (distinct from transient transport or permission errors).
+[[nodiscard]] inline bool isCapabilityAbsentOnHost(const Response& response) noexcept {
+  return response.failure && response.failure->effect == Effect::None && response.failure->kind == ErrorKind::Unsupported;
+}
+// True when an initial UWF root observation (such as Current.FilterEnabled)
+// proves the UWF feature/component is absent on this host: either every backend
+// is permanently Unsupported, or WMI/Native are Unsupported while CSP returns
+// CSP_E_NODE_NOT_FOUND (ErrorKind::NotFound) for an unregistered UWF node.
+[[nodiscard]] inline bool isUwfComponentAbsentOnHost(const Response& response) noexcept {
+  if (isCapabilityAbsentOnHost(response)) return true;
+  if (!response.failure || response.failure->effect != Effect::None || response.failure->kind != ErrorKind::NotFound || response.attempts.empty()) return false;
+  bool anyUnsupported = false;
+  for (const auto& attempt : response.attempts) {
+    const bool unsupported = (!attempt.failure && attempt.capability.support == Support::Unsupported) ||
+                             (attempt.failure && attempt.failure->kind == ErrorKind::Unsupported && attempt.failure->effect == Effect::None);
+    if (unsupported) {
+      anyUnsupported = true;
+      continue;
+    }
+    const bool unknownNotFound = attempt.capability.support == Support::Unknown && attempt.failure && attempt.failure->kind == ErrorKind::NotFound &&
+                                 attempt.failure->effect == Effect::None;
+    if (!unknownNotFound) return false;
+  }
+  return anyUnsupported;
+}
+// True when a failed exact-volume lookup (GetVolume) authoritatively proves
+// the volume is not registered: Effect::None NotFound from a direct backend,
+// confirmed by a Supported backend, or with every peer Unsupported/NotFound
+// (so an unregistered Unknown-probe backend never masks an earlier backend failure).
+[[nodiscard]] inline bool isAuthoritativeVolumeAbsence(const Response& response) noexcept {
+  if (!response.failure || response.failure->effect != Effect::None || response.failure->kind != ErrorKind::NotFound) return false;
+  if (response.attempts.empty()) return true;
+  bool anyNotFound = false;
+  bool allUnsupportedOrNotFound = true;
+  for (const auto& attempt : response.attempts) {
+    const bool notFound = attempt.failure && attempt.failure->kind == ErrorKind::NotFound && attempt.failure->effect == Effect::None;
+    if (notFound) {
+      if (attempt.capability.support == Support::Supported) return true;
+      anyNotFound = true;
+      continue;
+    }
+    const bool unsupported = (!attempt.failure && attempt.capability.support == Support::Unsupported) ||
+                             (attempt.failure && attempt.failure->kind == ErrorKind::Unsupported && attempt.failure->effect == Effect::None);
+    if (!unsupported) allUnsupportedOrNotFound = false;
+  }
+  return anyNotFound && allUnsupportedOrNotFound;
 }
 class Error final : public std::runtime_error {
  public:
@@ -76,27 +124,81 @@ class Error final : public std::runtime_error {
 
 using UwfStateSnapshot = std::shared_ptr<const UwfStateFacts>;
 
-// Synchronous port governed by Requests.h. Scheduling and UI policy belong to
-// callers; platform execution contexts remain internal. The UWF abstraction owns
-// shared state, prechecks and cross-capability composition.
-class Uwf {
+// A transport can discover and dispatch requests. Only the public UWF port
+// owns state publication and serializes application work against writes.
+class UwfTransport {
  public:
-  virtual ~Uwf() = default;
-  [[nodiscard]] virtual Capability probe(const Request& request) const = 0;
-  [[nodiscard]] virtual Response execute(const Request& request, const Context& context = {}) const = 0;
-  // Readers retain one immutable in-memory publication. Implementations always
-  // return a non-null handle; ordinary reads do not copy inventories.
-  [[nodiscard]] virtual UwfStateSnapshot stateSnapshot() const {
-    static const auto empty = std::make_shared<const UwfStateFacts>();
-    return empty;
+  class ReadBatch;
+  virtual ~UwfTransport() = default;
+  UwfTransport& operator=(const UwfTransport&) = delete;
+  UwfTransport(UwfTransport&&) = delete;
+  UwfTransport& operator=(UwfTransport&&) = delete;
+  // Returns true when this transport offers a best-effort/partial fallback for
+  // the request and routers should try non-fallback peers first.
+  [[nodiscard]] virtual bool prefersFallback(const Request&) const noexcept { return false; }
+  [[nodiscard]] Capability probe(const Request& request) const {
+    if (const auto failure = requestInputFailure(request)) return {Support::Unsupported, failure->message};
+    return probeImpl(request);
   }
-  // Refresh/edit callers explicitly request an owned copy of the same source.
+  [[nodiscard]] Response execute(const Request& request, const Context& context = {}) const {
+    if (context.stop.stop_requested()) {
+      auto response = Response::fail(ErrorKind::Canceled, "UWF operation canceled before dispatch");
+      onTransportRejected(request, response);
+      return response;
+    }
+    if (const auto failure = requestInputFailure(request)) {
+      auto response = Response::fail(failure->kind, failure->message, failure->effect, failure->diagnostics);
+      onTransportRejected(request, response);
+      return response;
+    }
+    return normalizeResponse(request, dispatch(request, context), m_collections);
+  }
+
+ protected:
+  // Forwarding transports pass collections through from another execute() call.
+  // Their own scalar results and receipt effects are still checked here.
+  explicit UwfTransport(CollectionSource collections = CollectionSource::Produced) : m_collections(collections) {}
+  // Polymorphic copy is restricted to explicit derived makeReadView() cloning.
+  UwfTransport(const UwfTransport&) = default;
+  // A router selects each child's scoped view once, retaining the original
+  // transport when its observations need no batch-local state.
+  [[nodiscard]] static std::shared_ptr<const UwfTransport> readView(const std::shared_ptr<const UwfTransport>& transport) {
+    if (auto view = transport->makeReadView()) return view;
+    return transport;
+  }
+  virtual void onTransportRejected(const Request&, const Response&) const {}
+
+ private:
+  [[nodiscard]] virtual Capability probeImpl(const Request& request) const = 0;
+  [[nodiscard]] virtual Response dispatch(const Request& request, const Context& context) const = 0;
+  [[nodiscard]] virtual std::unique_ptr<UwfTransport> makeReadView() const { return {}; }
+  CollectionSource m_collections;
+};
+
+// Sequential primitive reads in one refresh. The source outlives the batch.
+class UwfTransport::ReadBatch {
+ public:
+  explicit ReadBatch(const UwfTransport& source) : m_view(source.makeReadView()), m_transport(m_view ? *m_view : source) {}
+  [[nodiscard]] Response read(const Request& request, const Context& context = {}) const {
+    if (isWrite(request)) return Response::fail(ErrorKind::InvalidArgument, "A read batch accepts only observations");
+    return m_transport.execute(request, context);
+  }
+
+ private:
+  std::unique_ptr<UwfTransport> m_view;
+  const UwfTransport& m_transport;
+};
+
+class Uwf : public UwfTransport {
+ protected:
+  using UwfTransport::UwfTransport;
+
+ public:
+  [[nodiscard]] virtual UwfStateSnapshot stateSnapshot() const = 0;
   [[nodiscard]] UwfStateFacts state() const { return *stateSnapshot(); }
-  virtual void updateState(UwfStateFacts) const {}
-  // A refresh owns its reads and publication as one operation, serialized with
-  // writes. Reentry from that operation executes in the same session.
-  virtual void synchronize(const std::function<void()>& work) const { work(); }
-  [[nodiscard]] virtual Response refreshState(const Context& = {}) const { return Response::success(); }
+  virtual void updateState(UwfStateFacts state) const = 0;
+  virtual void synchronize(const std::function<void()>& work) const = 0;
+  [[nodiscard]] virtual Response refreshState(const Context& context = {}) const = 0;
 };
 template <class Work>
 auto synchronizedUwf(const Uwf& system, Work work) -> std::invoke_result_t<Work> {
@@ -109,16 +211,16 @@ auto synchronizedUwf(const Uwf& system, Work work) -> std::invoke_result_t<Work>
     return std::move(*result);
   }
 }
-class Backend : public Uwf {
+class Backend : public UwfTransport {
  public:
   // Stable logical identity shared by routing and backend-origin diagnostics;
   // module filenames and implementation paths are not backend identities.
   [[nodiscard]] virtual std::string name() const = 0;
 };
 template <class R>
-[[nodiscard]] typename R::Result call(const Uwf& system, const R& request, const Context& context = {}) {
+[[nodiscard]] typename R::Result call(const UwfTransport& system, const R& request, const Context& context = {}) {
   const Request operation{request};
-  auto response = normalizeResponse(operation, system.execute(operation, context));
+  auto response = system.execute(operation, context);
   if (response.failure) throw Error(std::move(*response.failure), std::move(response.attempts));
   return std::move(std::get<typename R::Result>(response.value));
 }

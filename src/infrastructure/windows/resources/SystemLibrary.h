@@ -17,8 +17,7 @@ class SystemLibrary final {
   [[nodiscard]] bool loaded() const noexcept { return static_cast<bool>(m_module); }
   [[nodiscard]] DWORD error() const noexcept { return m_error; }
   [[nodiscard]] FARPROC resolve(const char* name) const noexcept;
-  // Return the actual bound import, allowing callers to release an output with
-  // the allocator used by the producer rather than their own C runtime.
+  // An allocator must have one unambiguous bound address in the producer's image.
   [[nodiscard]] FARPROC importedSymbol(std::string_view name) const noexcept;
 
  private:

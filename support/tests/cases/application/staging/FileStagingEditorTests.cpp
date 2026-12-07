@@ -15,7 +15,7 @@
 #include "application/staging/editing/FileStagingDraft.h"
 #include "application/staging/editing/FileStagingEditor.h"
 #include "application/staging/editing/FileStagingEntries.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "domain/uwf/contracts/Types.h"
 #include "simulation/app/MemoryFileStagingStore.h"
 #include "support/app/FileTargetFixture.h"
@@ -308,7 +308,8 @@ class FileStagingEditorTests final : public QObject {
     app::FileStagingDraft draft(store, source);
     app::FileStagingConflictPolicy conflicts;
     conflicts.setVolumeIdentity(QStringLiteral("D:"), otherFixtureVolumeId);
-    conflicts.setFileExclusions({QStringLiteral("D:\\Data")});
+    QStringList exclusions{QStringLiteral("D:\\Data")};
+    conflicts.setFileExclusionSource([&exclusions] { return exclusions; });
     app::FileStagingEditor c(QStringLiteral("C:"), draft, source);
     app::FileStagingEditor d(QStringLiteral("D:"), draft, source, &conflicts);
     c.load();
@@ -321,7 +322,7 @@ class FileStagingEditorTests final : public QObject {
     QCOMPARE(wrongPage.size(), 1);
     QCOMPARE(excluded.size(), 1);
     QVERIFY(draft.load().isEmpty());
-    conflicts.setFileExclusions({});
+    exclusions.clear();
     complete(d.prepareAddEntries({alias, {FileStagingKind::File, QStringLiteral("D:\\Data\\file.bin")}}));
     QCOMPARE(draft.load(), QList<FileStagingEntry>{alias});
     QVERIFY(c.entries().isEmpty());
@@ -332,6 +333,32 @@ class FileStagingEditorTests final : public QObject {
     draft.apply(*draft.changes());
     QCOMPARE(store->entries, QList<FileStagingEntry>{alias});
     QCOMPARE(store->writes, 1);
+  }
+  void aLateDirectoryConflictKeepsItsPreviouslyStagedChildren() {
+    const FileStagingEntry old{FileStagingKind::File, QStringLiteral("C:\\folder\\old.txt")};
+    const FileStagingEntry folder{FileStagingKind::Directory, QStringLiteral("C:\\folder")};
+    const FileStagingEntry outside{FileStagingKind::File, QStringLiteral("C:\\outside.txt")};
+    auto source = std::make_shared<SelectionSource>();
+    auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+    store->entries = {old};
+    app::FileStagingDraft draft(store, source);
+    app::FileStagingConflictPolicy conflicts;
+    conflicts.setVolumeIdentity(QStringLiteral("C:"), test::application::fixtureVolumeId);
+    app::FileStagingEditor editor(QStringLiteral("C:"), draft, source, &conflicts);
+    editor.load();
+    auto edit = editor.prepareAddEntries({folder, outside});
+    const auto failure = prepare(edit);
+    QVERIFY(!failure);
+    const auto observations = source->bindings + source->driveReads;
+    conflicts.setFileExclusionSource([] { return QStringList{QStringLiteral("C:\\folder\\excluded.txt")}; });
+    QSignalSpy rejected(&editor, &app::FileStagingEditing::pathRejected);
+    edit.complete(failure);
+    QCOMPARE(rejected.size(), 1);
+    QCOMPARE(qvariant_cast<app::FileStagingRejection>(rejected.front().front()).kind, app::FileStagingRejection::Kind::ExclusionConflict);
+    QCOMPARE(editor.entries(), (QList<FileStagingEntry>{old, outside}));
+    QCOMPARE(draft.changes()->added(), (QList<FileStagingEntry>{outside}));
+    QVERIFY(draft.changes()->removed().isEmpty());
+    QCOMPARE(source->bindings + source->driveReads, observations);
   }
 
   void explicitAddressReplacementPersistsAndSurvivesTheOldMount_data() {
@@ -435,7 +462,8 @@ class FileStagingEditorTests final : public QObject {
     QCOMPARE(editor.entries(), replacements);
     QCOMPARE(draft.changes()->count(), std::size_t{4});
     const auto rawBefore = draft.editSnapshot()->storedBefore;
-    conflicts.setFileExclusions({QStringLiteral("D:\\second.bin")});
+    QStringList exclusions{QStringLiteral("D:\\second.bin")};
+    conflicts.setFileExclusionSource([&exclusions] { return exclusions; });
     QSignalSpy changed(&draft, &app::FileStagingDraft::changed);
     QSignalSpy rejected(&editor, &app::FileStagingEditing::pathRejected);
     complete(editor.prepareRestorePaths({second.path, first.path}));
@@ -447,7 +475,7 @@ class FileStagingEditorTests final : public QObject {
     QCOMPARE(draft.editSnapshot()->storedBefore, rawBefore);
     QCOMPARE(store->entries, originals);
     QCOMPARE(store->writes, 0);
-    conflicts.setFileExclusions({});
+    exclusions.clear();
     complete(editor.prepareRestorePaths({second.path, first.path}));
     QCOMPARE(editor.entries(), originals);
     QVERIFY(!draft.changes());
@@ -986,6 +1014,350 @@ class FileStagingEditorTests final : public QObject {
     QCOMPARE(peer.entries(), firstAccepted);
     QVERIFY(!draft.busy());
     QCOMPARE(store->writes, 0);
+  }
+
+  void reconciliationRequiredDoesNotPoisonStorageAvailabilityOnLoadOrUpdate() {
+    auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+    const FileStagingEntry existing{FileStagingKind::File, QStringLiteral("C:\\one.txt")};
+    const FileStagingEntry added{FileStagingKind::File, QStringLiteral("C:\\two.txt")};
+    store->entries = {existing};
+    app::FileStagingDraft draft(store);
+    auto source = std::make_shared<SelectionSource>();
+    app::FileStagingEditor editor(QStringLiteral("C:"), draft, source);
+    editor.load();
+    QVERIFY(editor.storageAvailable());
+    QCOMPARE(editor.entries(), QList<FileStagingEntry>{existing});
+
+    // Simulate an uncertain write outcome that puts the shared draft into reconciliationRequired().
+    app::FileStagingWriteResult uncertain;
+    uncertain.attempted = true;
+    uncertain.failure = std::make_exception_ptr(std::runtime_error("uncertain write"));
+    uncertain.revision = draft.revision();
+    draft.acceptWrite(uncertain);
+    QVERIFY(draft.reconciliationRequired());
+
+    // Subsequent load() and editing updates must NOT mark storage unavailable.
+    editor.load();
+    QVERIFY(editor.storageAvailable());
+    complete(editor.prepareAddEntries({added}));
+    QVERIFY(editor.storageAvailable());
+    QCOMPARE(editor.entries(), (QList<FileStagingEntry>{existing, added}));
+  }
+
+  void removingAnUncommittedCoveringDirectoryRestoresCoveredBaselineEntries() {
+    const FileStagingEntry saved{FileStagingKind::File, QStringLiteral("C:\\folder\\saved.txt")};
+    const FileStagingEntry deep{FileStagingKind::File, QStringLiteral("C:\\folder\\sub\\deep.txt")};
+    const FileStagingEntry other{FileStagingKind::File, QStringLiteral("C:\\other.txt")};
+    const FileStagingEntry folder{FileStagingKind::Directory, QStringLiteral("C:\\folder")};
+    auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+    store->entries = {saved, deep, other};
+    auto source = std::make_shared<SelectionSource>();
+    app::FileStagingDraft draft(store, source);
+    app::FileStagingEditor editor(QStringLiteral("C:"), draft, source);
+    editor.load();
+    QCOMPARE(editor.entries(), (QList<FileStagingEntry>{saved, deep, other}));
+    QVERIFY(!draft.changes());
+
+    // Adding an uncommitted covering directory collapses covered baseline entries.
+    complete(editor.prepareAddEntries({folder}));
+    QCOMPARE(editor.entries(), (QList<FileStagingEntry>{folder, other}));
+    QVERIFY(draft.changes().has_value());
+    QCOMPARE(draft.changes()->added(), QList<FileStagingEntry>{folder});
+    QCOMPARE(draft.changes()->removed(), (QList<FileStagingEntry>{saved, deep}));
+
+    // Removing the uncommitted covering directory restores the covered baseline entries.
+    complete(editor.prepareRemovePaths({folder.path}));
+    QCOMPARE(editor.entries(), (QList<FileStagingEntry>{saved, deep, other}));
+    QVERIFY(!draft.changes());
+    QCOMPARE(store->writes, 0);
+
+    // If the drive letter is reassigned to another volume before the covering directory is
+    // removed, auto-restoring the folded baseline entry must keep its original volume binding
+    // instead of silently rebinding to the new volume.
+    {
+      using namespace test::application;
+      const FileStagingEntry child{FileStagingKind::File, QStringLiteral("X:\\folder\\a.bin")};
+      const FileStagingEntry parent{FileStagingKind::Directory, QStringLiteral("X:\\folder")};
+      auto remapStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+      remapStore->entries = {child};
+      std::string activeVolume = fixtureVolumeId;
+      auto remapSource = std::make_shared<SelectionSource>();
+      remapSource->targetResolver = [&](const QString& path) { return memoryFileTarget(path, activeVolume); };
+      remapSource->driveResolver = [](const QString&) { return std::string("X:"); };
+      app::FileStagingDraft remapDraft(remapStore, remapSource);
+      app::FileStagingEditor remapEditor(QStringLiteral("X:"), remapDraft, remapSource);
+      remapEditor.load();
+      QCOMPARE(remapEditor.entries().size(), 1);
+      QCOMPARE(remapEditor.entries().constFirst().fileTarget->volumeId, std::string(fixtureVolumeId));
+
+      complete(remapEditor.prepareAddEntries({parent}));
+      QCOMPARE(remapEditor.entries(), QList<FileStagingEntry>{parent});
+
+      // Reassign X: from volume A to volume B, then remove the uncommitted parent directory.
+      // Auto-restore must verify the original volume binding (matching prepareRestore),
+      // emit ResolutionFailed, and never silently rebind X:\folder\a.bin onto volume B.
+      activeVolume = otherFixtureVolumeId;
+      QSignalSpy remapRejected(&remapEditor, &app::FileStagingEditing::pathRejected);
+      complete(remapEditor.prepareRemovePaths({parent.path}));
+      QVERIFY(remapEditor.entries().isEmpty());
+      QCOMPARE(remapRejected.size(), 1);
+      QCOMPARE(remapRejected.constFirst().constFirst().value<app::FileStagingRejection>().kind, app::FileStagingRejection::Kind::ResolutionFailed);
+      QVERIFY(remapDraft.changes().has_value());
+      QVERIFY(remapDraft.changes()->added().isEmpty());
+      QCOMPARE(remapDraft.changes()->removed().size(), qsizetype{1});
+      QCOMPARE(remapDraft.changes()->removed().constFirst().fileTarget->volumeId, std::string(fixtureVolumeId));
+
+      // If a folded baseline child gained an exclusion conflict while covered, removing
+      // the uncommitted parent folder must still succeed and emit ExclusionConflict instead
+      // of trapping the user.
+      auto conflictStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+      conflictStore->entries = {FileStagingEntry{FileStagingKind::File, QStringLiteral("C:\\folder\\saved.txt")}};
+      auto conflictSource = std::make_shared<SelectionSource>();
+      app::FileStagingDraft conflictDraft(conflictStore, conflictSource);
+      app::FileStagingConflictPolicy conflictPolicy;
+      app::FileStagingEditor conflictEditor(QStringLiteral("C:"), conflictDraft, conflictSource, &conflictPolicy);
+      conflictEditor.load();
+      complete(conflictEditor.prepareAddEntries({FileStagingEntry{FileStagingKind::Directory, QStringLiteral("C:\\folder")}}));
+      QCOMPARE(conflictEditor.entries().size(), 1);
+      QStringList activeExclusions{QStringLiteral("C:\\folder\\saved.txt")};
+      conflictPolicy.setFileExclusionSource([&activeExclusions] { return activeExclusions; });
+      QSignalSpy conflictRejected(&conflictEditor, &app::FileStagingEditing::pathRejected);
+      complete(conflictEditor.prepareRemovePaths({QStringLiteral("C:\\folder")}));
+      QVERIFY(conflictEditor.entries().isEmpty());
+      QCOMPARE(conflictRejected.size(), 1);
+      QCOMPARE(conflictRejected.constFirst().constFirst().value<app::FileStagingRejection>().kind, app::FileStagingRejection::Kind::ExclusionConflict);
+    }
+
+    // If a baseline entry's volume was offline at initial load (leaving no fileTarget),
+    // coming online and folding it under a newly added parent directory must still record
+    // it in coveredBaseline (even across unrelated edits) so undoing the parent restores it.
+    {
+      using namespace test::application;
+      const FileStagingEntry offlineChild{FileStagingKind::File, QStringLiteral("X:\\folder\\a.bin")};
+      const FileStagingEntry parentDir{FileStagingKind::Directory, QStringLiteral("X:\\folder")};
+      const FileStagingEntry unrelated{FileStagingKind::File, QStringLiteral("X:\\other.txt")};
+      auto offlineStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+      offlineStore->entries = {offlineChild};
+      bool volumeOnline = false;
+      auto offlineSource = std::make_shared<SelectionSource>();
+      offlineSource->targetResolver = [&](const QString& path) {
+        if (!volumeOnline) throw std::runtime_error("volume offline");
+        return memoryFileTarget(path, fixtureVolumeId);
+      };
+      offlineSource->driveResolver = [&](const QString&) {
+        if (!volumeOnline) throw std::runtime_error("volume offline");
+        return std::string("X:");
+      };
+      app::FileStagingDraft offlineDraft(offlineStore, offlineSource);
+      app::FileStagingEditor offlineEditor(QStringLiteral("X:"), offlineDraft, offlineSource);
+      offlineEditor.load();
+      QCOMPARE(offlineEditor.entries(), QList<FileStagingEntry>{offlineChild});
+      QVERIFY(!offlineDraft.baseline().constFirst().fileTarget.has_value());
+
+      volumeOnline = true;
+      complete(offlineEditor.prepareAddEntries({parentDir}));
+      QCOMPARE(offlineEditor.entries(), QList<FileStagingEntry>{parentDir});
+
+      // An unrelated edit while covered must retain the folded baseline entry.
+      complete(offlineEditor.prepareAddEntries({unrelated}));
+      QCOMPARE(offlineEditor.entries(), (QList<FileStagingEntry>{parentDir, unrelated}));
+      complete(offlineEditor.prepareRemovePaths({unrelated.path}));
+      QCOMPARE(offlineEditor.entries(), QList<FileStagingEntry>{parentDir});
+
+      // Undoing the covering parent restores the original child with zero pending changes.
+      complete(offlineEditor.prepareRemovePaths({parentDir.path}));
+      QCOMPARE(offlineEditor.entries(), QList<FileStagingEntry>{offlineChild});
+      QVERIFY(!offlineDraft.changes());
+      QCOMPARE(offlineStore->writes, 0);
+
+      // In-flight sibling exclusion conflict rollback must still fold the newly online
+      // baseline child under the surviving parent directory and record it in coveredBaseline.
+      volumeOnline = false;
+      offlineDraft.reload();
+      QVERIFY(!offlineDraft.baseline().constFirst().fileTarget.has_value());
+      app::FileStagingConflictPolicy latePolicy;
+      QStringList lateExclusions;
+      latePolicy.setFileExclusionSource([&lateExclusions] { return lateExclusions; });
+      app::FileStagingEditor lateEditor(QStringLiteral("X:"), offlineDraft, offlineSource, &latePolicy);
+      lateEditor.load();
+      volumeOnline = true;
+      auto batch = lateEditor.prepareAddEntries({parentDir, unrelated});
+      const auto failure = prepare(batch);
+      QVERIFY(!failure);
+      lateExclusions = {unrelated.path};
+      QSignalSpy lateRejected(&lateEditor, &app::FileStagingEditing::pathRejected);
+      batch.complete(failure);
+      QCOMPARE(lateRejected.size(), 1);
+      QCOMPARE(lateRejected.constFirst().constFirst().value<app::FileStagingRejection>().kind, app::FileStagingRejection::Kind::ExclusionConflict);
+      QCOMPARE(lateEditor.entries(), QList<FileStagingEntry>{parentDir});
+      complete(lateEditor.prepareRemovePaths({parentDir.path}));
+      QCOMPARE(lateEditor.entries(), QList<FileStagingEntry>{offlineChild});
+      QVERIFY(!offlineDraft.changes());
+
+      // Reconciling when an offline baseline drive comes back online onto the same volume as
+      // an already-added covering directory on another drive must also record coveredBaseline.
+      const FileStagingEntry yParent{FileStagingKind::Directory, QStringLiteral("Y:\\folder")};
+      auto multiStore = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+      multiStore->entries = {offlineChild};
+      bool xOnline = false;
+      auto multiSource = std::make_shared<SelectionSource>();
+      multiSource->targetResolver = [&](const QString& path) {
+        if (path.startsWith(u"X:", Qt::CaseInsensitive) && !xOnline) throw std::runtime_error("X offline");
+        return memoryFileTarget(path, fixtureVolumeId);
+      };
+      multiSource->driveResolver = [&](const QString& path) {
+        if (path.startsWith(u"X:", Qt::CaseInsensitive)) {
+          if (!xOnline) throw std::runtime_error("X offline");
+          return std::string("X:");
+        }
+        return std::string("Y:");
+      };
+      app::FileStagingDraft multiDraft(multiStore, multiSource);
+      app::FileStagingEditor yEditor(QStringLiteral("Y:"), multiDraft, multiSource);
+      yEditor.load();
+      complete(yEditor.prepareAddEntries({yParent}));
+      QCOMPARE(multiDraft.load(), (QList<FileStagingEntry>{offlineChild, yParent}));
+      xOnline = true;
+      multiDraft.reconcile();
+      QCOMPARE(multiDraft.load(), QList<FileStagingEntry>{yParent});
+      complete(yEditor.prepareRemovePaths({yParent.path}));
+      QCOMPARE(multiDraft.load(), QList<FileStagingEntry>{offlineChild});
+      QVERIFY(!multiDraft.changes());
+    }
+  }
+
+  void uncachedRemovePreservesCoveredBaselineAndRestoreHandlesEmptyAndMultiRejections() {
+    // B4 regression:
+    // 1. Remove running through the uncached read path preserves coveredBaseline and
+    //    restores folded baseline descendants when the covering directory is removed.
+    const FileStagingEntry saved{FileStagingKind::File, QStringLiteral("C:\\folder\\saved.txt")};
+    const FileStagingEntry other{FileStagingKind::File, QStringLiteral("C:\\other.txt")};
+    const FileStagingEntry folder{FileStagingKind::Directory, QStringLiteral("C:\\folder")};
+    auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+    store->entries = {saved, other};
+    auto source = std::make_shared<SelectionSource>();
+    app::FileStagingDraft draft(store, source);
+    app::FileStagingConflictPolicy conflicts;
+    app::FileStagingEditor editor(QStringLiteral("C:"), draft, source, &conflicts);
+    editor.load();
+    complete(editor.prepareAddEntries({folder}));
+    QCOMPARE(editor.entries(), (QList<FileStagingEntry>{folder, other}));
+
+    // Trigger reconciliationRequired() so prepareRemovePaths takes the uncached read(stop) path.
+    app::FileStagingWriteResult uncertain;
+    uncertain.attempted = true;
+    uncertain.failure = std::make_exception_ptr(std::runtime_error("uncertain write"));
+    uncertain.revision = draft.revision();
+    draft.acceptWrite(uncertain);
+    QVERIFY(draft.reconciliationRequired());
+    complete(editor.prepareRemovePaths({folder.path}));
+    QCOMPARE(editor.entries(), (QList<FileStagingEntry>{saved, other}));
+    QVERIFY(draft.changes().has_value());
+    QVERIFY(draft.changes()->added().isEmpty());
+    QVERIFY(draft.changes()->removed().isEmpty());
+    QVERIFY(draft.changes()->persistencePending);
+
+    // 2. Restoring paths that match zero baseline entries must be a true no-op.
+    const auto revisionBefore = draft.revision();
+    QSignalSpy changed(&draft, &app::FileStagingDraft::changed);
+    complete(editor.prepareRestorePaths({QStringLiteral("C:\\nonexistent.txt")}));
+    QCOMPARE(draft.revision(), revisionBefore);
+    QCOMPARE(changed.size(), 0);
+
+    // 3. Batch restore with multiple invalid entries reports every rejection without
+    //    publishing a partial restore.
+    complete(editor.prepareRemovePaths({saved.path, other.path}));
+    QVERIFY(editor.entries().isEmpty());
+    QStringList exclusions{saved.path, other.path};
+    conflicts.setFileExclusionSource([&exclusions] { return exclusions; });
+    changed.clear();
+    QSignalSpy rejected(&editor, &app::FileStagingEditing::pathRejected);
+    complete(editor.prepareRestorePaths({saved.path, other.path}));
+    QCOMPARE(rejected.size(), 2);
+    QCOMPARE(changed.size(), 0);
+    QVERIFY(editor.entries().isEmpty());
+  }
+
+  void batchAddAndRestoreReuseObservedDriveLookupPerEntry() {
+    class BoundDriveSource final : public app::CommitTraversalSource {
+     public:
+      mutable int driveReads = 0;
+      std::string driveLetterForPath(const QString& path) const override { return driveLetterForPath(path, resolveFileTarget(path)); }
+      std::string driveLetterForPath(const QString&, const app::FileCommitTarget& target) const override {
+        ++driveReads;
+        return target.volumeId == test::application::otherFixtureVolumeId ? std::string("D:") : std::string("C:");
+      }
+      std::optional<app::CommitNode> inspect(const app::CommitNode& target) const override {
+        auto node = target;
+        node.kind = app::CommitTargetKind::File;
+        return node;
+      }
+      bool exists(const app::CommitNode&) const override { throw std::logic_error("unexpected exists"); }
+      app::FileCommitTarget resolveFileTarget(const QString& path) const override {
+        if (const auto explicitAddress = app::paths::resolveVolumeFilePath(path)) return {explicitAddress->volume, explicitAddress->relativePath};
+        return test::application::memoryFileTarget(path, test::application::fixtureVolumeId);
+      }
+      QString enumerateChildren(const app::CommitNode&, std::stop_token, const app::CommitNodeVisitor&) const override {
+        throw std::logic_error("unexpected enumerateChildren");
+      }
+    };
+
+    const FileStagingEntry alpha{FileStagingKind::File, QStringLiteral("C:\\alpha.txt")};
+    const FileStagingEntry beta{FileStagingKind::File, QStringLiteral("C:\\beta.txt")};
+
+    // 1. Batch add: screening (1-arg) and draft projection (2-arg) share one drive lookup per file.
+    {
+      auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+      auto source = std::make_shared<BoundDriveSource>();
+      app::FileStagingDraft draft(store, source);
+      app::FileStagingEditor editor(QStringLiteral("C:"), draft, source);
+      editor.load();
+      source->driveReads = 0;
+
+      complete(editor.prepareAddEntries({alpha, beta}));
+      QCOMPARE(editor.entries(), (QList<FileStagingEntry>{alpha, beta}));
+      QCOMPARE(source->driveReads, 2);
+    }
+
+    // 2. Batch restore: screening (1-arg) and draft projection (2-arg) share one drive lookup per file.
+    {
+      auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+      store->entries = {alpha, beta};
+      auto source = std::make_shared<BoundDriveSource>();
+      app::FileStagingDraft draft(store, source);
+      app::FileStagingEditor editor(QStringLiteral("C:"), draft, source);
+      editor.load();
+      complete(editor.prepareRemovePaths({alpha.path, beta.path}));
+      QVERIFY(editor.entries().isEmpty());
+      source->driveReads = 0;
+
+      complete(editor.prepareRestorePaths({alpha.path, beta.path}));
+      QCOMPARE(editor.entries(), (QList<FileStagingEntry>{alpha, beta}));
+      QCOMPARE(source->driveReads, 2);
+    }
+
+    // 3. A stored GUID-addressed entry on another volume resolves against its own bound volumeId
+    //    while newly added entries still reuse their single screening lookup during projection.
+    {
+      const QString movedPath = app::paths::volumeFilePath({test::application::otherFixtureVolumeId, QStringLiteral("\\moved.txt")});
+      const FileStagingEntry moved{FileStagingKind::File, movedPath};
+      auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+      store->entries = {moved};
+      auto source = std::make_shared<BoundDriveSource>();
+      app::FileStagingDraft draft(store, source);
+      app::FileStagingEditor editorC(QStringLiteral("C:"), draft, source);
+      app::FileStagingEditor editorD(QStringLiteral("D:"), draft, source);
+      editorC.load();
+      editorD.load();
+      QVERIFY(editorC.entries().isEmpty());
+      QCOMPARE(editorD.entries(), QList<FileStagingEntry>{moved});
+      source->driveReads = 0;
+
+      complete(editorC.prepareAddEntries({alpha}));
+      QCOMPARE(editorC.entries(), QList<FileStagingEntry>{alpha});
+      QCOMPARE(editorD.entries(), QList<FileStagingEntry>{moved});
+      QCOMPARE(source->driveReads, 2);
+    }
   }
 };
 }  // namespace

@@ -10,6 +10,9 @@
 #include <utility>
 #include <vector>
 
+#include "domain/uwf/model/OverlayFlags.h"
+#include "domain/uwf/model/VolumeIdentity.h"
+
 namespace uwf::compat {
 // Current is loaded/running configuration; Next is saved startup configuration.
 // Global properties ignore this selector. Unsupported Current access never
@@ -44,15 +47,15 @@ enum class NumberProperty {
 enum class VolumeProperty { Protected, BindByDriveLetter, Count };
 // Single-field Next intents over OverlayFlags, not claims a mode is active.
 // Intrinsic activation constraints and stricter editor policy are distinct.
-enum class OverlayOption { Passthrough, Persistent, ReadOnlyMedia, Count };
+using core::OverlayOption;
 // Exact user entries. Clear snapshots that list; it is not physical tree deletion
 // or a purge of the separate built-in persistence settings.
 enum class ExclusionAction { Add, Remove, Clear, Count };
 enum class PowerAction { Shutdown, Restart, Count };
+[[nodiscard]] constexpr bool isValidPowerAction(const PowerAction action) { return action == PowerAction::Shutdown || action == PowerAction::Restart; }
 // Workflow result, separate from invocation/transport failure. Failed is a
 // reported outcome, not a successful claim that updates were installed.
 enum class WindowsUpdateOutcome : std::uint32_t { Completed = 0, RebootRequired = 1, Failed = 2 };
-enum class OverlayType : std::uint32_t { Ram = 0, Disk = 1 };
 // Clear schedules one cleanup at startup. Saved resolves Current SavedMode at
 // execution; readback reports actual runtime state, not selector 255. Next
 // SavedMode affects later boots. Commit is readable but not portably writable.
@@ -60,15 +63,23 @@ enum class ResetMode : std::uint32_t { Preserve = 0, Clear = 1, Commit = 2, Save
 namespace flags {
 // Preserve opaque bits during single-option edits. These configuration masks
 // do not encode runtime HORM/FullCommit disposition.
-inline constexpr std::uint32_t passthrough = 1, persistent = 2, readOnlyMedia = 4;
+inline constexpr auto passthrough = core::OverlayFlags::Passthrough;
+inline constexpr auto persistent = core::OverlayFlags::Persistent;
+inline constexpr auto readOnlyMedia = core::OverlayFlags::ReadOnlyMedia;
 }  // namespace flags
 namespace disposition {
 // Runtime control state, independent of the identically numbered configuration
-// flags above. Preserve opaque bits when interpreting captured dispositions.
-inline constexpr std::uint32_t filterChange = 1, horm = 2, fullCommit = 4;
+// flags above. Preserve opaque bits when interpreting runtime dispositions.
+inline constexpr std::uint32_t filterChange = core::RomDispositionFlags::FilterChange;
+inline constexpr std::uint32_t horm = core::RomDispositionFlags::Horm;
+inline constexpr std::uint32_t fullCommit = core::RomDispositionFlags::FullCommit;
 }  // namespace disposition
 namespace limits {
-inline constexpr std::size_t fileMaintenanceBufferUnits = 260;
+inline constexpr std::size_t fileMaintenanceBufferUnits = core::kFileMaintenanceBufferUnits;
+// Both CommitFile and CommitFileDeletion format a drive letter (or longer
+// volume GUID prefix on unmounted deletion) before the volume-relative path.
+inline constexpr std::size_t minimumFilePrefixUnits = std::string_view{"C:"}.size();
+inline constexpr std::size_t volumeGuidFilePrefixUnits = std::string_view{R"(\\?\Volume{00000000-0000-0000-0000-000000000000})"}.size();
 inline constexpr std::size_t registryKeyBufferUnits = 1024;
 inline constexpr std::size_t registryValueBufferUnits = 256;
 }  // namespace limits
@@ -77,11 +88,24 @@ inline constexpr std::size_t registryValueBufferUnits = 256;
 // bare GUIDs and the conventional Volume{GUID}/\\?\Volume{GUID}\ spelling.
 struct Volume {
   std::string id;
-  std::string driveLetter;  // Optional metadata; empty can mean no letter or unknown.
+  // Optional metadata: std::nullopt = unknown/not supplied by provider;
+  // "" = confirmed GUID-only registration; "C:" = confirmed drive letter.
+  std::optional<std::string> driveLetter;
   bool protectedVolume = false;
   bool bindByDriveLetter = false;
   std::optional<bool> commitPending;  // nullopt is not supplied, not "no changes".
   bool operator==(const Volume&) const = default;
+};
+// Configured-volume enumeration result:
+// - complete == true: authoritative inventory (CSP/Native); absence from volumes
+//   proves a GUID is unregistered in that session.
+// - complete == false: best-effort enumeration (WMI); rows may be omitted when
+//   VolumeName is empty/null or after provider failures, so absence is unknown
+//   until established by an exact GUID query.
+struct VolumeInventory {
+  std::vector<Volume> volumes;
+  bool complete = true;
+  bool operator==(const VolumeInventory&) const = default;
 };
 struct OverlayUsage {
   // UWF MB of the running overlay, not filesystem byte capacity. No promise that
@@ -119,6 +143,7 @@ struct Diagnostic {
   std::string operation;
   std::int64_t code = 0;
   std::string detail;
+  bool operator==(const Diagnostic&) const = default;
 };
 struct Failure {
   ErrorKind kind = ErrorKind::Failed;
@@ -126,6 +151,7 @@ struct Failure {
   std::string message;
   std::vector<Diagnostic> diagnostics;
   ReadCompletion readCompletion = ReadCompletion::NotDispatched;
+  bool operator==(const Failure&) const = default;
 };
 [[nodiscard]] constexpr Effect combineEffects(const Effect first, const Effect second) {
   if (first == Effect::Uncertain || second == Effect::Uncertain) return Effect::Uncertain;
@@ -144,13 +170,16 @@ struct Failure {
 struct Capability {
   Support support = Support::Unknown;
   std::string reason;
+  bool operator==(const Capability&) const = default;
 };
-// Strip conventional wrappers/trailing separators and lowercase text; this does not validate GUID syntax.
-[[nodiscard]] std::string normalizeVolumeId(std::string value);
-// Accept a bare GUID, {GUID}, Volume{GUID}, or device-prefixed volume path;
-// return a lowercase bare GUID. Reject whitespace, NUL, malformed text, and
-// extra separators/suffixes. This validates syntax, not volume existence.
-[[nodiscard]] std::optional<std::string> parseVolumeId(std::string_view value);
-// Conventional volume-path spelling; does not infer a drive letter.
-[[nodiscard]] std::string volumePath(const std::string& id);
+struct Attempt {
+  std::string backend;
+  Capability capability;
+  std::optional<Failure> failure;
+  bool operator==(const Attempt&) const = default;
+};
+// Volume identity parsing and formatting live in domain/uwf/model/VolumeIdentity.h.
+using core::normalizeVolumeId;
+using core::parseVolumeId;
+using core::volumePath;
 }  // namespace uwf::compat

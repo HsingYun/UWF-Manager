@@ -56,6 +56,16 @@ int main(int argc, char** argv) {
     }
     bool passed = true;
     const QDir catalogs(root.filePath(QStringLiteral("resources/i18n")));
+    TranslationCatalog pluralReference;
+    pluralReference.language = QStringLiteral("en");
+    for (const auto& [key, message] : reference.messages)
+      if (message.plural) pluralReference.messages.emplace(key, message);
+    const auto englishCatalog = readCatalog(catalogs.filePath(QStringLiteral("en.ts")));
+    for (auto problems = checkCatalog(englishCatalog, pluralReference, QStringLiteral("en")); const auto& problem : std::as_const(problems)) {
+      errors << "en: " << problem << '\n';
+      passed = false;
+    }
+    output << "en: " << pluralReference.messages.size() << " plural messages (" << englishCatalog.messages.size() << " catalog entries)\n";
     const auto qtReference = readCatalog(catalogs.filePath(QStringLiteral("qt/qtbase_zh_CN.ts")));
     const QString upstream = parser.value(QStringLiteral("qt-source"));
     for (const auto& code : std::as_const(locales)) {
@@ -81,7 +91,7 @@ int main(int argc, char** argv) {
       output << code << ": " << reference.messages.size() << " active messages (" << catalog.messages.size() << " catalog entries)\n";
     }
     const QDir qtDirectory(catalogs.filePath(QStringLiteral("qt")));
-    QSet<QString> expectedAppFiles;
+    QSet<QString> expectedAppFiles{QStringLiteral("en.ts")};
     QSet<QString> expectedFiles;
     for (const auto& code : std::as_const(locales)) {
       expectedAppFiles.insert(code + QStringLiteral(".ts"));

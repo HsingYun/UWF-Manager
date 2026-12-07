@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
+#include <QLocale>
 #include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTest>
@@ -13,6 +14,8 @@
 #include <system_error>
 
 #include "application/operations/contracts/OperationError.h"
+#include "foundation/logging/Log.h"
+#include "presentation/models/ItemRoles.h"
 #include "presentation/viewmodels/overlay/OverlayFilesViewModel.h"
 #include "support/app/WorkerGate.h"
 #include "support/ui/OverlayFilesFixture.h"
@@ -32,29 +35,35 @@ class OverlayFilesViewModelTests final : public QObject {
   Q_OBJECT
  private slots:
   void overlayFileModelNormalizesStreamsAndDetachesFromItsQuery();
+  void displaySizesUseRegionalNumbersAndExportKeepsStableNumbers();
   void overlayFilesCancellationRemainsSilent();
   void terminalSignalsPublishOneSnapshot_data();
   void terminalSignalsPublishOneSnapshot();
   void retainedFailuresFollowTheCurrentLanguage_data();
   void retainedFailuresFollowTheCurrentLanguage();
+  void commitDecisionBlocksVolumeRootAndCurrentExclusions();
+  void localSubscriptionFailuresEmitErrorLogWhileQueryFailuresDoNotDuplicate();
 };
 
 void OverlayFilesViewModelTests::overlayFileModelNormalizesStreamsAndDetachesFromItsQuery() {
+  QString written;
   presentation::OverlayFilesViewModel model(
       QStringLiteral("C:"), uwf::test::overlayFilesVolumeGuid(QStringLiteral("C:")), uwf::test::overlayFilesQueryManager([](const QString&, std::stop_token) {
         return QVector<app::OverlayFileEntry>{
             {QStringLiteral("\\dir\\one.txt:stream"), {}, false, false, 8}, {QStringLiteral("\\dir\\ONE.txt"), {}, false, false, 16},
             {QStringLiteral("\\$Mft:stream"), {}, false, false, 32},        {QStringLiteral("\\$Extend:$INDEX_ALLOCATION"), {}, false, false, 64},
             {QStringLiteral("\\$Work\\file.txt"), {}, false, false, 4},     {QStringLiteral("\\Docs\\$Budget.txt"), {}, false, false, 4}};
-      }));
+      }),
+      [&](const QString&, const QString& text) {
+        written = text;
+        return app::TextFileWriteResult{};
+      });
   QSignalSpy loaded(&model, &presentation::OverlayFilesViewModel::entriesLoaded);
   model.startLoading();
   QTRY_COMPARE(loaded.count(), 1);
-  QCOMPARE(model.entries().size(), 5);
-  QVERIFY(model.entries().front().isSystemMetadata);
-  const auto merged = std::ranges::find_if(model.entries(), [](const auto& entry) { return entry.absolutePath == QStringLiteral("C:\\dir\\one.txt"); });
-  QVERIFY(merged != model.entries().end());
-  QCOMPARE(merged->fileSize, qulonglong{24});
+  QCOMPARE(model.rowCount(), 5);
+  QCOMPARE(model.totalBytes(), qulonglong{128});
+  QVERIFY(model.index(0, 0).data(presentation::SystemMetadataRole).toBool());
   model.setCommitAvailability(true);
   QSignalSpy requested(&model, &presentation::OverlayFilesViewModel::commitFileRequested);
   QVERIFY(!model.canCommit(QStringLiteral("C:\\$Mft")));
@@ -64,14 +73,25 @@ void OverlayFilesViewModelTests::overlayFileModelNormalizesStreamsAndDetachesFro
   for (const auto& path : {QStringLiteral("C:\\$Work\\file.txt"), QStringLiteral("C:\\Docs\\$Budget.txt")}) {
     QVERIFY(model.canCommit(path));
     model.requestCommit(path);
-    QCOMPARE(requested.back().front().toString(), QStringLiteral("\\\\?\\Volume{11111111-2222-3333-4444-000000000043}") + path.mid(2));
+    QCOMPARE(requested.back().at(0).toString(), path);
+    QCOMPARE(requested.back().at(1).value<std::optional<app::FileCommitTarget>>(),
+             (std::optional<app::FileCommitTarget>{{"11111111-2222-3333-4444-000000000043", path.mid(2)}}));
   }
   QCOMPARE(requested.size(), 2);
-  const auto exported = model.exportContent().split(u'\n');
-  for (const auto& entry : model.entries()) {
-    const auto line = std::ranges::find_if(exported, [&](const QString& row) { return row.endsWith(u'\t' + entry.absolutePath); });
+  QSignalSpy saved(&model, &presentation::OverlayFilesViewModel::exportFinished);
+  model.exportFile(QStringLiteral("overlay.txt"));
+  QTRY_COMPARE(saved.size(), 1);
+  QVERIFY(saved.front().last().toString().isEmpty());
+  const auto exported = written.split(u'\n');
+  QVERIFY(exported.contains(QStringLiteral("file\t24\t24 B\tC:\\dir\\one.txt")));
+  for (int row = 0; row < model.rowCount(); ++row) {
+    const auto item = model.index(row, 0);
+    const auto path = item.data(presentation::PathRole).toString();
+    const auto line = std::ranges::find_if(exported, [&](const QString& record) { return record.endsWith(u'\t' + path); });
     QVERIFY(line != exported.end());
-    const auto expected = entry.isSystemMetadata ? QStringLiteral("metadata") : entry.isDirectory ? QStringLiteral("dir") : QStringLiteral("file");
+    const auto expected = item.data(presentation::SystemMetadataRole).toBool() ? QStringLiteral("metadata")
+                          : item.data(presentation::DirectoryRole).toBool()    ? QStringLiteral("dir")
+                                                                              : QStringLiteral("file");
     QCOMPARE(line->section(u'\t', 0, 0), expected);
   }
   auto gate = std::make_shared<test::WorkerGate>();
@@ -104,7 +124,8 @@ void OverlayFilesViewModelTests::terminalSignalsPublishOneSnapshot() {
   presentation::OverlayFilesViewModel model(
       QStringLiteral("C:"), uwf::test::overlayFilesVolumeGuid(QStringLiteral("C:")), uwf::test::overlayFilesQueryManager([&](const QString&, std::stop_token) {
         if (++reads == 1) return QVector<app::OverlayFileEntry>{{QStringLiteral("\\old.txt"), {}, false, false, 1}};
-        return emptyReload ? QVector<app::OverlayFileEntry>{} : QVector<app::OverlayFileEntry>{{QStringLiteral("\\current.txt"), {}, false, false, 2}};
+        if (emptyReload) return QVector<app::OverlayFileEntry>{};
+        return QVector<app::OverlayFileEntry>{{QStringLiteral("\\current.txt"), {}, false, false, 2}};
       }));
   model.setCommitAvailability(true);
   int generation = 0;
@@ -116,10 +137,10 @@ void OverlayFilesViewModelTests::terminalSignalsPublishOneSnapshot() {
     QVERIFY(model.loaded());
     QCOMPARE(model.loadState(), empty ? presentation::ContentLoadState::Empty : presentation::ContentLoadState::Ready);
     QCOMPARE(model.rowCount(), empty ? 0 : 1);
-    QCOMPARE(model.entries().size(), empty ? 0 : 1);
+    QCOMPARE(model.totalBytes(), empty ? 0u : generation == 0 ? 1u : 2u);
     if (!empty) {
       const auto expected = generation == 0 ? QStringLiteral("C:\\old.txt") : QStringLiteral("C:\\current.txt");
-      QCOMPARE(model.entries().front().absolutePath, expected);
+      QCOMPARE(model.index(0, 0).data(presentation::PathRole).toString(), expected);
       QVERIFY(model.canCommit(expected));
     }
   };
@@ -132,6 +153,30 @@ void OverlayFilesViewModelTests::terminalSignalsPublishOneSnapshot() {
     QTRY_COMPARE(loaded.size(), generation + 1);
     QCOMPARE(observations, (generation + 1) * 3);
   }
+}
+
+void OverlayFilesViewModelTests::displaySizesUseRegionalNumbersAndExportKeepsStableNumbers() {
+  const QLocale previous;
+  const auto restore = qScopeGuard([&] { QLocale::setDefault(previous); });
+  QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+  QString exported;
+  presentation::OverlayFilesViewModel model(
+      QStringLiteral("C:"), test::overlayFilesVolumeGuid(QStringLiteral("C:")), test::overlayFilesQueryManager([](const QString&, std::stop_token) {
+        return QVector<app::OverlayFileEntry>{{QStringLiteral("\\file"), {}, false, false, 1536 * 1024}, {QStringLiteral("\\half"), {}, false, false, 1280}};
+      }),
+      [&](const QString&, const QString& content) {
+        exported = content;
+        return app::TextFileWriteResult{};
+      });
+  model.startLoading();
+  QTRY_VERIFY(model.loaded());
+  QCOMPARE(model.data(model.index(0, 2)).toString(), QStringLiteral("1,5 MB"));
+  QCOMPARE(model.data(model.index(0, 2), presentation::FullTextRole).toString(), QStringLiteral("1,5 MB"));
+  QSignalSpy saved(&model, &presentation::OverlayFilesViewModel::exportFinished);
+  model.exportFile(QStringLiteral("overlay.txt"));
+  QTRY_COMPARE(saved.size(), 1);
+  QVERIFY(exported.contains(QStringLiteral("2 entries, total 1.5 MB\n")));
+  QVERIFY(exported.contains(QStringLiteral("file\t1280\t1.2 KB\tC:\\half\n")));
 }
 
 void OverlayFilesViewModelTests::overlayFilesCancellationRemainsSilent() {
@@ -240,6 +285,77 @@ void OverlayFilesViewModelTests::retainedFailuresFollowTheCurrentLanguage() {
   QTRY_COMPARE(model.loadState(), presentation::ContentLoadState::Empty);
   QCOMPARE(reads.load(), 2);
   QCOMPARE(failed.size(), 1);
+}
+
+void OverlayFilesViewModelTests::commitDecisionBlocksVolumeRootAndCurrentExclusions() {
+  presentation::OverlayFilesViewModel model(
+      QStringLiteral("C:"), uwf::test::overlayFilesVolumeGuid(QStringLiteral("C:")), uwf::test::overlayFilesQueryManager([](const QString&, std::stop_token) {
+        return QVector<app::OverlayFileEntry>{{QStringLiteral("\\:$INDEX_ALLOCATION"), {}, false, false, 4096},
+                                              {QStringLiteral("\\Docs\\report.txt"), {}, false, false, 128},
+                                              {QStringLiteral("\\Data\\keep.txt"), {}, false, false, 64}};
+      }));
+  QSignalSpy loaded(&model, &presentation::OverlayFilesViewModel::entriesLoaded);
+  model.startLoading();
+  QTRY_COMPARE(loaded.count(), 1);
+  model.setCommitAvailability(true);
+  model.setFileExclusions({std::string{"\\Docs"}, std::string{"D:\\Data"}, std::string{"C:\\Data"}});
+
+  QCOMPARE(model.rowCount(), 3);
+  bool sawRoot = false;
+  for (int row = 0; row < model.rowCount(); ++row) {
+    if (model.index(row, 0).data(presentation::PathRole).toString() == QStringLiteral("C:\\")) {
+      sawRoot = true;
+      QCOMPARE(model.index(row, 0).data(Qt::DisplayRole).toString(), QStringLiteral("C:\\"));
+    }
+  }
+  QVERIFY(sawRoot);
+
+  const auto rootDecision = model.commitDecision(QStringLiteral("C:\\"));
+  QVERIFY(!rootDecision.allowed);
+  QVERIFY(rootDecision.diagnosticOnly);
+  QVERIFY(!rootDecision.restriction.isEmpty());
+
+  const auto excludedDecision = model.commitDecision(QStringLiteral("C:\\Docs\\report.txt"));
+  QVERIFY(!excludedDecision.allowed);
+  QVERIFY(!excludedDecision.diagnosticOnly);
+  QVERIFY(excludedDecision.restriction.contains(QStringLiteral("\\Docs")));
+
+  const auto allowedDecision = model.commitDecision(QStringLiteral("C:\\Data\\keep.txt"));
+  QVERIFY(allowedDecision.allowed);
+  QVERIFY(allowedDecision.targetPath.endsWith(QStringLiteral("\\Data\\keep.txt")));
+}
+
+void OverlayFilesViewModelTests::localSubscriptionFailuresEmitErrorLogWhileQueryFailuresDoNotDuplicate() {
+  const auto countErrors = [] {
+    const auto lines = uwf::recentLogLines();
+    return std::ranges::count_if(lines, [](const std::string& line) { return line.find(" E overlay-files] ") != std::string::npos; });
+  };
+
+  // Query failure is logged once by OverlayFilesQueryManager, not duplicated by ViewModel.
+  uwf::clearLogLines();
+  const auto clearOnExit = qScopeGuard([] { uwf::clearLogLines(); });
+  presentation::OverlayFilesViewModel queryFailed(QStringLiteral("C:"), test::overlayFilesVolumeGuid(QStringLiteral("C:")),
+                                                  test::overlayFilesQueryManager([](const QString&, std::stop_token) -> QVector<app::OverlayFileEntry> {
+                                                    throw std::runtime_error("backend boom");
+                                                  }));
+  QSignalSpy queryFailureSpy(&queryFailed, &presentation::OverlayFilesViewModel::loadFailed);
+  queryFailed.startLoading();
+  QTRY_COMPARE(queryFailureSpy.count(), 1);
+  QCOMPARE(countErrors(), std::ptrdiff_t{1});
+
+  // Synchronous subscribe failure never enters OverlayFilesQueryManager::finish(), so ViewModel must log E.
+  uwf::clearLogLines();
+  auto closedManager = test::overlayFilesQueryManager([](const QString&, std::stop_token) { return QVector<app::OverlayFileEntry>{}; });
+  closedManager->shutdown();
+  presentation::OverlayFilesViewModel subscribeFailed(QStringLiteral("C:"), test::overlayFilesVolumeGuid(QStringLiteral("C:")), closedManager);
+  QSignalSpy subscribeFailureSpy(&subscribeFailed, &presentation::OverlayFilesViewModel::loadFailed);
+  subscribeFailed.startLoading();
+  QTRY_COMPARE(subscribeFailureSpy.count(), 1);
+  QCOMPARE(countErrors(), std::ptrdiff_t{1});
+  const auto lines = uwf::recentLogLines();
+  QVERIFY(std::ranges::any_of(lines, [](const std::string& line) {
+    return line.find(" E overlay-files] subscription failed: volume=") != std::string::npos;
+  }));
 }
 
 }  // namespace

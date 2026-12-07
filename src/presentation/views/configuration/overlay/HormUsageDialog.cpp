@@ -2,8 +2,8 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/views/configuration/overlay/HormUsageDialog.h"
 
-#include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScreen>
@@ -11,9 +11,9 @@
 #include <algorithm>
 
 #include "presentation/appearance/I18n.h"
-#include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/layout/Surface.h"
 #include "presentation/controls/text/TextLabel.h"
+#include "presentation/design/theme/DesignSystem.h"
 #include "presentation/dialogs/DialogAppearance.h"
 #include "presentation/dialogs/DialogLayout.h"
 
@@ -39,7 +39,8 @@ Surface* command(QWidget* owner, const QString& value, const QString& name) {
   row->setContentsMargins(12, 9, 12, 9);
   auto* text = new TextLabel(value, TextStyle::Caption, surface);
   text->setObjectName(name);
-  auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  auto font = text->font();
+  font.setFamilies(DesignSystem::monospaceFamilies());
   font.setPixelSize(12);
   text->setFont(font);
   text->setColorRole(Color::Text);
@@ -63,7 +64,7 @@ HormUsageDialog::HormUsageDialog(QWidget* parent) : PanelDialog(parent) {
   body->setContentsMargins(30, 0, 30, 28);
   body->setSpacing(0);
 
-  const auto hero = createDialogHero(this, ThemeManager::instance().icon(QStringLiteral(":/icons/info.svg")));
+  const auto hero = createDialogHero(this, QIcon(QStringLiteral(":/icons/info.svg")));
   hero.widget->setObjectName(QStringLiteral("hormUsageHeading"));
   hero.icon->setObjectName(QStringLiteral("hormUsageIcon"));
   hero.heading->setObjectName(QStringLiteral("hormUsageHeroTitle"));
@@ -118,7 +119,7 @@ HormUsageDialog::HormUsageDialog(QWidget* parent) : PanelDialog(parent) {
   close->setDefault(true);
   close->setFocus(Qt::OtherFocusReason);
   I18n::text(close, [] { return I18n::tr("Close"); });
-  m_frame->setActions(close, static_cast<QWidget*>(nullptr));
+  m_frame->setActions(close);
   connect(close, &QPushButton::clicked, this, &QDialog::reject);
   I18n::bind(this, [this] {
     setWindowTitle(I18n::tr("HORM usage"));
@@ -131,8 +132,8 @@ void HormUsageDialog::resizeEvent(QResizeEvent* event) {
   if (m_frame) updateResponsiveLayout();
 }
 void HormUsageDialog::updateResponsiveLayout() {
-  setMaximumHeight(std::max(180, std::min(720, screen()->availableGeometry().height() - 48)));
-  const int profile = width() < 500 || screen()->availableGeometry().width() <= 560 ? 1 : 0;
+  if (const auto* display = screen()) setMaximumHeight(std::max(180, std::min(720, display->availableGeometry().height() - 48)));
+  const int profile = width() < 500 || (screen() && screen()->availableGeometry().width() <= 560) ? 1 : 0;
   if (m_layoutProfile == profile) return;
   m_layoutProfile = profile;
   const int padding = profile ? 24 : 30;

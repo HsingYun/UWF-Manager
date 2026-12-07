@@ -5,6 +5,8 @@
 #include <QString>
 #include <QStringView>
 #include <compare>
+#include <map>
+#include <string>
 #include <utility>
 
 #include "foundation/text/ObjectNameComparison.h"
@@ -36,4 +38,6 @@ struct ObjectNameLess {
   using is_transparent = void;
   [[nodiscard]] bool operator()(const QStringView left, const QStringView right) const { return compareObjectNames(left, right) < 0; }
 };
+
+using VolumeIdentities = std::map<QString, std::string, ObjectNameLess>;
 }  // namespace uwf::app

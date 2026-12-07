@@ -2,8 +2,6 @@
 // Copyright (c) 2026 HsingYun (iakext@gmail.com)
 #include "presentation/views/overlay/hud/OverlayFloatingWidget.h"
 
-#include <windows.h>
-
 #include <QContextMenuEvent>
 #include <QCursor>
 #include <QGuiApplication>
@@ -26,6 +24,8 @@
 
 #include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/HoverToolTip.h"
+#include "presentation/dialogs/ModalExecution.h"
+#include "presentation/platform/DesktopPlatform.h"
 #include "presentation/viewmodels/overlay/OverlayViewModel.h"
 #include "presentation/views/overlay/coordination/OverlayContextMenu.h"
 #include "presentation/views/overlay/hud/OverlayHudPalette.h"
@@ -90,15 +90,6 @@ QRect handleRectForSize(const QSize size) {
 }
 
 int contentRightMargin() { return kHandleRightInset + kHandleWindowSide + kTextHandleGap; }
-
-void makeWindowMouseTransparent(HWND hwnd) {
-  if (!hwnd) return;
-  const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-  const LONG_PTR next = ex | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-  if (next == ex) return;
-  SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-}
 
 }  // namespace
 
@@ -187,7 +178,8 @@ class OverlayMoveHandle final : public QWidget {
 };
 
 OverlayFloatingWidget::OverlayFloatingWidget(QWidget* parent)
-    : OverlayHubView(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::NoDropShadowWindowHint), m_animationTimer(new QTimer(this)) {
+    : OverlayHubView(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::NoDropShadowWindowHint | Qt::WindowTransparentForInput),
+      m_animationTimer(new QTimer(this)) {
   setObjectName("overlayFloatingWidget");
   setAttribute(Qt::WA_TranslucentBackground, true);
   setFixedHeight(kWindowH);
@@ -212,6 +204,7 @@ OverlayFloatingWidget::OverlayFloatingWidget(QWidget* parent)
 
   m_usage = new QLabel(QStringLiteral("—"), this);
   m_usage->setObjectName("overlayFloatUsage");
+  m_usage->setFont(overlayHudFont(font()));
   m_usage->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
   m_usage->setTextInteractionFlags(Qt::NoTextInteraction);
   m_usage->setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -225,11 +218,11 @@ OverlayFloatingWidget::OverlayFloatingWidget(QWidget* parent)
 }
 
 void OverlayFloatingWidget::popupContextMenuAt(const QPoint& globalPos) {
-  OverlayContextMenu menu(this);
-  menu.setRestorePositionAvailable(true);
-  connectContextMenu(menu);
-  connect(&menu, &OverlayContextMenu::restorePositionRequested, this, &OverlayFloatingWidget::moveToDefaultPosition);
-  menu.execAt(globalPos);
+  OwnedModal<OverlayContextMenu> menu(this);
+  menu->setRestorePositionAvailable(true);
+  connectContextMenu(*menu);
+  connect(menu.get(), &OverlayContextMenu::restorePositionRequested, this, &OverlayFloatingWidget::moveToDefaultPosition);
+  menu->execAt(globalPos);
 }
 
 void OverlayFloatingWidget::applyUsageState(const app::OverlayUsageState& state) {
@@ -248,7 +241,6 @@ void OverlayFloatingWidget::showEvent(QShowEvent* ev) {
     moveToDefaultPosition();
     m_positionInitialized = true;
   }
-  makeWindowMouseTransparent(reinterpret_cast<HWND>(winId()));
   syncHandleGeometry();
   if (m_handle) m_handle->show();
   updateAnimationTimer();
@@ -324,17 +316,13 @@ void OverlayFloatingWidget::updateAnimationTimer() {
 OverlayHubView::VerificationResult OverlayFloatingWidget::verifyPresentation() const {
   if (!presentationRequested() || !isVisible()) return VerificationResult::Invalid;
   if (!m_hasPainted) return VerificationResult::Pending;
-  const HWND hwnd = reinterpret_cast<HWND>(internalWinId());
-  RECT windowRect{};
-  if (!hwnd || !IsWindow(hwnd) || !GetWindowRect(hwnd, &windowRect) || windowRect.right <= windowRect.left || windowRect.bottom <= windowRect.top)
-    return VerificationResult::Invalid;
-  return IsWindowVisible(hwnd) ? VerificationResult::Confirmed : VerificationResult::Invalid;
+  return platform::isWindowPresented(*this) ? VerificationResult::Confirmed : VerificationResult::Invalid;
 }
 
 void OverlayFloatingWidget::resizeToContent() {
   if (!m_usage) return;
 
-  const int textW = m_usage->sizeHint().width();
+  const int textW = std::max(m_usage->sizeHint().width(), overlayUsagePreferredTextWidth(m_usage->font(), m_runtime, m_usageAvailable, m_usageStale));
   const int desiredW = std::max(kMinWindowW, kContentLeftMargin + textW + contentRightMargin());
   if (desiredW == width() && height() == kWindowH) return;
 

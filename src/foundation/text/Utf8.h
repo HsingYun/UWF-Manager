@@ -19,6 +19,9 @@ namespace uwf {
 // Validate surrogate pairing, not object-name syntax or NUL restrictions.
 [[nodiscard]] bool isValidUtf16(std::u16string_view text) noexcept;
 
+// Strict UTF-8 validation without allocating an output buffer.
+[[nodiscard]] bool isValidUtf8(std::string_view text) noexcept;
+
 // Truncate valid UTF-8 at a scalar boundary within the byte budget. Include the
 // complete suffix only when truncation is needed and it fits. Inputs are not validated.
 [[nodiscard]] std::string truncateUtf8(std::string_view text, std::size_t maxBytes, std::string_view suffix = {});

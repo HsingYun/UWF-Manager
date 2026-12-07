@@ -3,7 +3,9 @@
 #include "presentation/controls/feedback/ContentHintBox.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QEvent>
 #include <QMouseEvent>
+#include <QPalette>
 #include <QScopedValueRollback>
 #include <QTextBlock>
 #include <QTextBlockFormat>
@@ -11,10 +13,12 @@
 #include <QTextDocument>
 #include <QTextFragment>
 #include <QTimer>
+#include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
 #include <memory>
 
+#include "presentation/design/theme/DesignProperties.h"
 #include "presentation/design/theme/DesignSystem.h"
 
 namespace uwf::ui {
@@ -31,7 +35,7 @@ int documentHeightForWidth(const QTextDocument& document, const int width, const
 }  // namespace
 
 ContentHintBox::ContentHintBox(QWidget* parent) : QTextBrowser(parent) {
-  setProperty("designPlainDocument", true);
+  setPlainDocumentSurface(this, true);
   setReadOnly(true);
   setCursorWidth(0);
   setMouseTracking(true);
@@ -40,17 +44,52 @@ ContentHintBox::ContentHintBox(QWidget* parent) : QTextBrowser(parent) {
   setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
   setFrameShape(QFrame::NoFrame);
   document()->setDocumentMargin(0);
-  viewport()->setAutoFillBackground(false);
   setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   auto policy = QSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   policy.setHeightForWidth(true);
   setSizePolicy(policy);
-  connect(this, &QTextEdit::textChanged, this, &ContentHintBox::scheduleGeometryUpdate);
-  connect(this, &QTextEdit::textChanged, this, &ContentHintBox::applyLineHeight);
-  connect(this, &QTextEdit::textChanged, this, &ContentHintBox::applyLinkStyle);
-  connect(&DesignSystem::instance(), &DesignSystem::changed, this, &ContentHintBox::applyLinkStyle);
-  connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, &ContentHintBox::scheduleGeometryUpdate);
+  connect(document(), &QTextDocument::contentsChanged, this, [this] {
+    invalidateHeightCache();
+    if (!m_formatting && !extraSelections().isEmpty()) setExtraSelections({});
+    formatDocument();
+    scheduleGeometryUpdate();
+  });
+  connect(&DesignSystem::instance(), &DesignSystem::changed, this, [this] {
+    syncPalette();
+    formatDocument();
+  });
+  connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, this, [this] { scheduleGeometryUpdate(); });
+}
+void ContentHintBox::invalidateHeightCache() { ++m_documentRevision; }
+void ContentHintBox::setColorRole(const design::Color role) {
+  if (m_colorRole && *m_colorRole == role) return;
+  m_colorRole = role;
+  syncPalette();
+}
+void ContentHintBox::syncPalette() {
+  if (!m_colorRole || m_syncingPalette) return;
+  const QScopedValueRollback syncing(m_syncingPalette, true);
+  QPalette pal = palette();
+  const QColor ink = DesignSystem::instance().color(*m_colorRole);
+  const QPalette themePalette = DesignSystem::instance().palette();
+  for (const auto group : {QPalette::Active, QPalette::Inactive}) {
+    pal.setColor(group, QPalette::Text, ink);
+    pal.setColor(group, QPalette::WindowText, ink);
+  }
+  pal.setColor(QPalette::Disabled, QPalette::Text, themePalette.color(QPalette::Disabled, QPalette::Text));
+  pal.setColor(QPalette::Disabled, QPalette::WindowText, themePalette.color(QPalette::Disabled, QPalette::WindowText));
+  setPalette(pal);
+  viewport()->update();
+}
+void ContentHintBox::changeEvent(QEvent* event) {
+  QTextBrowser::changeEvent(event);
+  const auto type = event->type();
+  if (type == QEvent::ApplicationPaletteChange || type == QEvent::PaletteChange) syncPalette();
+  if (type == QEvent::FontChange || type == QEvent::StyleChange || type == QEvent::ContentsRectChange || type == QEvent::LayoutDirectionChange) {
+    invalidateHeightCache();
+    scheduleGeometryUpdate();
+  }
 }
 void ContentHintBox::mouseMoveEvent(QMouseEvent* event) {
   QTextBrowser::mouseMoveEvent(event);
@@ -79,41 +118,63 @@ void ContentHintBox::leaveEvent(QEvent* event) {
   setExtraSelections({});
   QTextBrowser::leaveEvent(event);
 }
-void ContentHintBox::applyLinkStyle() {
+void ContentHintBox::wheelEvent(QWheelEvent* event) {
+  if (event->modifiers().testFlag(Qt::ControlModifier)) {
+    event->ignore();
+    return;
+  }
+  QTextBrowser::wheelEvent(event);
+}
+void ContentHintBox::formatDocument() {
   if (m_formatting) return;
   const QScopedValueRollback formatting(m_formatting, true);
   const auto accent = DesignSystem::instance().color(design::Color::Accent);
-  document()->setDefaultStyleSheet(QStringLiteral("a { color: %1; text-decoration: none; }").arg(accent.name()));
+  const QString css = QStringLiteral("a { color: %1; text-decoration: none; }").arg(accent.name());
+  if (document()->defaultStyleSheet() != css) document()->setDefaultStyleSheet(css);
+
+  bool editStarted = false;
+  QTextCursor edit(document());
+  const auto ensureEdit = [&] {
+    if (!editStarted) {
+      edit.beginEditBlock();
+      editStarted = true;
+    }
+  };
   for (auto block = document()->firstBlock(); block.isValid(); block = block.next()) {
+    if (m_lineHeight > 0) {
+      auto blockFormat = block.blockFormat();
+      if (blockFormat.lineHeightType() != QTextBlockFormat::FixedHeight || !qFuzzyCompare(blockFormat.lineHeight() + 1.0, m_lineHeight + 1.0)) {
+        ensureEdit();
+        blockFormat.setLineHeight(m_lineHeight, QTextBlockFormat::FixedHeight);
+        edit.setPosition(block.position());
+        edit.setBlockFormat(blockFormat);
+      }
+    }
     for (auto fragment = block.begin(); !fragment.atEnd(); ++fragment) {
       const auto text = fragment.fragment();
       if (!text.isValid() || !text.charFormat().isAnchor()) continue;
-      auto format = text.charFormat();
-      if (format.foreground().color() == accent && !format.fontUnderline()) continue;
-      format.setForeground(accent);
-      format.setFontUnderline(false);
-      QTextCursor cursor(document());
-      cursor.setPosition(text.position());
-      cursor.setPosition(text.position() + text.length(), QTextCursor::KeepAnchor);
-      cursor.setCharFormat(format);
+      auto charFormat = text.charFormat();
+      if (charFormat.foreground().color() == accent && !charFormat.fontUnderline()) continue;
+      ensureEdit();
+      charFormat.setForeground(accent);
+      charFormat.setFontUnderline(false);
+      edit.setPosition(text.position());
+      edit.setPosition(text.position() + text.length(), QTextCursor::KeepAnchor);
+      edit.setCharFormat(charFormat);
     }
+  }
+  if (editStarted) {
+    edit.endEditBlock();
+    invalidateHeightCache();
   }
   viewport()->update();
 }
 void ContentHintBox::setLineHeight(const qreal pixels) {
+  if (qFuzzyCompare(m_lineHeight + 1.0, pixels + 1.0)) return;
   m_lineHeight = pixels;
-  applyLineHeight();
+  formatDocument();
+  invalidateHeightCache();
   scheduleGeometryUpdate();
-}
-void ContentHintBox::applyLineHeight() {
-  if (m_formatting || m_lineHeight <= 0) return;
-  const QScopedValueRollback<bool> formatting(m_formatting, true);
-  for (auto block = document()->firstBlock(); block.isValid(); block = block.next()) {
-    auto format = block.blockFormat();
-    if (format.lineHeightType() == QTextBlockFormat::FixedHeight && qFuzzyCompare(format.lineHeight(), m_lineHeight)) continue;
-    format.setLineHeight(m_lineHeight, QTextBlockFormat::FixedHeight);
-    QTextCursor(block).setBlockFormat(format);
-  }
 }
 
 void ContentHintBox::scheduleGeometryUpdate() {
@@ -127,8 +188,17 @@ void ContentHintBox::scheduleGeometryUpdate() {
 
 int ContentHintBox::heightForWidth(const int width) const {
   const auto margins = contentsMargins();
-  const int availableWidth = width - margins.left() - margins.right();
-  return documentHeightForWidth(*document(), availableWidth, wordWrapMode()) + margins.top() + margins.bottom();
+  const int availableWidth = std::max(1, width - margins.left() - margins.right());
+  const auto wrapMode = wordWrapMode();
+  const QFont currentFont = font();
+  if (m_cachedRevision != m_documentRevision || m_cachedWidth != availableWidth || m_cachedWrapMode != wrapMode || m_cachedFont != currentFont) {
+    m_cachedHeight = documentHeightForWidth(*document(), availableWidth, wrapMode);
+    m_cachedRevision = m_documentRevision;
+    m_cachedWidth = availableWidth;
+    m_cachedWrapMode = wrapMode;
+    m_cachedFont = currentFont;
+  }
+  return m_cachedHeight + margins.top() + margins.bottom();
 }
 
 QSize ContentHintBox::sizeHint() const {

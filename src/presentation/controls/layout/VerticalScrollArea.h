@@ -9,6 +9,7 @@ namespace uwf::ui {
 // Preserves the content minimum width without imposing its full height on the window.
 // Size hints follow current font, text and banner geometry.
 class VerticalScrollArea final : public QScrollArea {
+  Q_OBJECT
  public:
   explicit VerticalScrollArea(QWidget* parent = nullptr);
   void setWidget(QWidget* content);

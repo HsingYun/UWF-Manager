@@ -77,7 +77,7 @@ QString clippedText(const QWidget& root) {
     }
   }
   for (auto buttons = root.findChildren<QAbstractButton*>(); const auto* button : std::as_const(buttons)) {
-    if (!button->isVisible() || button->text().isEmpty() || button->property("pagerNavigation").toBool()) continue;
+    if (!button->isVisible() || button->text().isEmpty()) continue;
     if (const auto* tool = qobject_cast<const QToolButton*>(button); tool && tool->toolButtonStyle() == Qt::ToolButtonIconOnly) continue;
     if (button->width() < button->sizeHint().width())
       return QStringLiteral("button needs width %1, allocated %2; text=%3").arg(button->sizeHint().width()).arg(button->width()).arg(button->text());

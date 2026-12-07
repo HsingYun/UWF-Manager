@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QStringList>
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include "application/configuration/commands/UwfmgrCommandCodec.h"
@@ -29,6 +30,91 @@ void appendSectionHeader(QString& block, const QString& title) {
   block += QStringLiteral(" --\n");
 }
 
+struct ImportWarning {
+  QString title;
+  QString body;
+};
+
+ImportWarning invalidInput() { return {PresentationText::tr("Import failed"), app::parseErrorMessage(app::ParseError::Unsupported, {})}; }
+
+struct ImportedFiles {
+  QString text;
+  QList<ImportWarning> warnings;
+};
+
+struct ImportFileTemplates {
+  QString fileTooLargeTitle;
+  QString fileTooLargePattern;
+  QString cannotReadTitle;
+  QString cannotReadPattern;
+  QString invalidEncodingPattern;
+  QString fileHeaderPattern;
+  QString noCommandsFound;
+};
+
+ImportFileTemplates captureImportFileTemplates() {
+  return {
+      .fileTooLargeTitle = PresentationText::tr("File too large"),
+      .fileTooLargePattern = PresentationText::tr("File %1 is larger than 5 MB and was not parsed. Please filter it manually first."),
+      .cannotReadTitle = PresentationText::tr("Cannot read file"),
+      .cannotReadPattern = PresentationText::tr("Could not open file %1: %2"),
+      .invalidEncodingPattern = PresentationText::tr("File %1 is not valid UTF-8 text and could not be imported."),
+      .fileHeaderPattern = PresentationText::tr("File: %1"),
+      .noCommandsFound = PresentationText::tr("No uwfmgr commands found in the input."),
+  };
+}
+
+void appendImportedFile(ImportedFiles& files, const QString& path, const app::TextFileReader& read, const ImportFileTemplates& templates) {
+  constexpr qint64 kMaxBytes = qint64{5} * 1024 * 1024;
+  const auto result = read(path, kMaxBytes);
+  const auto name = QFileInfo(path).fileName();
+  using Failure = app::TextFileReadResult::Failure;
+  if (result.failure == Failure::TooLarge) {
+    files.warnings.append({templates.fileTooLargeTitle, templates.fileTooLargePattern.arg(name)});
+    return;
+  }
+  if (result.failure != Failure::None) {
+    files.warnings.append({templates.cannotReadTitle, templates.cannotReadPattern.arg(name, result.error)});
+    return;
+  }
+  const auto& bytes = result.bytes;
+  const auto decoded = utf8ToUtf16(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
+  if (!decoded || decoded->find(u'\0') != std::u16string::npos) {
+    files.warnings.append({templates.cannotReadTitle, templates.invalidEncodingPattern.arg(name)});
+    return;
+  }
+
+  auto content = QString::fromStdU16String(*decoded);
+  if (content.startsWith(QChar::ByteOrderMark)) content.remove(0, 1);
+  const auto lines = content.split('\n');
+  // The script wrapper carries percent-escaping and encoding semantics.
+  const bool generatedScript = std::ranges::any_of(lines, [](const auto& line) { return app::isUwfmgrScriptMarker(line.toUtf8().toStdString()); });
+  files.text += QStringLiteral("# %1\n").arg(templates.fileHeaderPattern.arg(name));
+  bool found = false;
+  for (const auto& line : lines) {
+    if (generatedScript || app::isImportableUwfmgrLine(line.toUtf8().toStdString())) {
+      files.text += line;
+      files.text += u'\n';
+      found = true;
+    }
+  }
+  if (!found) files.text += QStringLiteral("# %1\n").arg(templates.noCommandsFound);
+}
+
+enum class ImportParseFailure { InvalidInput, Empty };
+
+using Commands = QList<app::UwfmgrCommand>;
+
+std::optional<Commands> parseImport(const QString& text) {
+  if (text.contains(QChar::Null) || !isValidUtf16(QStringView(text))) return std::nullopt;
+  auto parsed = app::parseUwfmgrText(text.toStdString());
+  Commands commands;
+  commands.reserve(static_cast<qsizetype>(parsed.size()));
+  for (auto& command : parsed)
+    if (command.parseError != app::ParseError::Comment) commands.append(std::move(command));
+  return commands;
+}
+
 }  // namespace
 
 void ImportViewModel::setPreparing(const bool preparing) {
@@ -37,55 +123,41 @@ void ImportViewModel::setPreparing(const bool preparing) {
   emit availabilityChanged();
 }
 
-void ImportViewModel::rejectInvalidInput() {
-  emit warningRaised(PresentationText::tr("Import failed"), app::parseErrorMessage(app::ParseError::Unsupported, {}));
+void ImportViewModel::setReviewAllowed(const bool allowed) {
+  if (m_reviewAllowed == allowed) return;
+  m_reviewAllowed = allowed;
+  emit availabilityChanged();
 }
 
-void ImportViewModel::loadFile(const QString& path) {
-  constexpr qint64 kMaxBytes = qint64{5} * 1024 * 1024;
-  const auto reader = m_textFileReader;
-  const QPointer self(this);
-  const auto result = reader ? reader(path, kMaxBytes) : app::TextFileReadResult{app::TextFileReadResult::Failure::Open, {}, {}};
-  if (!self) return;
-  using Failure = app::TextFileReadResult::Failure;
-  if (result.failure == Failure::TooLarge) {
-    emit warningRaised(
-        PresentationText::tr("File too large"),
-        PresentationText::tr("File %1 is larger than 5 MB and was not parsed. Please filter it manually first.").arg(QFileInfo(path).fileName()));
-    return;
-  }
-  if (result.failure != Failure::None) {
-    emit warningRaised(PresentationText::tr("Cannot read file"),
-                       PresentationText::tr("Could not open file %1: %2").arg(QFileInfo(path).fileName(), result.error));
-    return;
-  }
-  const auto& bytes = result.bytes;
-  const auto decoded = utf8ToUtf16(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())));
-  if (!decoded || decoded->find(u'\0') != std::u16string::npos) {
-    rejectInvalidInput();
-    return;
-  }
-
-  QStringList matched;
-  const QStringList lines = QString::fromStdU16String(*decoded).split('\n');
-  const bool generatedScript = std::ranges::any_of(lines, [](const auto& line) { return app::isUwfmgrScriptMarker(line.toUtf8().toStdString()); });
-  for (const QString& line : lines) {
-    // The script wrapper carries percent-escaping and encoding semantics.
-    if (generatedScript || line.contains(QStringLiteral("uwfmgr"), Qt::CaseInsensitive)) matched << line;
-  }
-
-  QString block = QStringLiteral("# %1\n").arg(PresentationText::tr("File: %1").arg(QFileInfo(path).fileName()));
-  if (matched.isEmpty()) {
-    // Distinguishes an empty command set from a load failure.
-    block += QStringLiteral("# %1\n").arg(PresentationText::tr("No uwfmgr commands found in the input."));
-  } else {
-    for (const auto& l : std::as_const(matched)) {
-      block += l;
-      block += QChar('\n');
-    }
-  }
-
-  emit textBlockReady(block);
+void ImportViewModel::loadFiles(const QStringList& paths) {
+  if (paths.isEmpty() || !canLoadFiles()) return;
+  auto templates = captureImportFileTemplates();
+  m_task.start(
+      [paths, reader = m_textFileReader, templates = std::move(templates)](std::stop_token stop) {
+        // Pre-captured templates allow the worker to assemble multi-file text
+        // and warnings completely off the UI thread.
+        ImportedFiles files;
+        for (const auto& path : paths) {
+          if (stop.stop_requested()) break;
+          appendImportedFile(files, path, reader, templates);
+        }
+        return files;
+      },
+      [this](AsyncResult<ImportedFiles> result) {
+        const QPointer self(this);
+        emit availabilityChanged();
+        if (!self) return;
+        if (const auto* files = std::get_if<ImportedFiles>(&result)) {
+          if (!files->text.isEmpty()) emit textBlockReady(files->text);
+          for (const auto& warning : files->warnings) {
+            if (!self) return;
+            emit warningRaised(warning.title, warning.body);
+          }
+        } else {
+          emit warningRaised(PresentationText::tr("Import failed"), PresentationText::exceptionMessage(std::get<std::exception_ptr>(result)));
+        }
+      });
+  emit availabilityChanged();
 }
 
 QList<ImportViewModel::RecommendedGroup> ImportViewModel::recommendedGroups() const {
@@ -117,41 +189,67 @@ QString ImportViewModel::defaultRulesText(const int sections) const {
   return block;
 }
 
-void ImportViewModel::importText() {
-  if (m_preparing) return;
-  if (!m_applier) {
+void ImportViewModel::importText(QString text) {
+  if (busy() || m_preparing) return;
+  auto operation = m_importSource ? m_importSource() : app::ImportOperation{};
+  if (!operation) {
     emit warningRaised(PresentationText::tr("Import failed"), PresentationText::tr("Command import is not ready."));
     return;
   }
-  const QString text = m_text;
-  if (text.contains(QChar::Null) || !isValidUtf16(QStringView(text))) {
-    rejectInvalidInput();
-    return;
-  }
-
-  const auto parsed = app::parseUwfmgrText(text.toStdString());
-  QList<app::UwfmgrCommand> realCmds;
-  realCmds.reserve(static_cast<int>(parsed.size()));
-  for (const auto& c : parsed) {
-    if (c.parseError == app::ParseError::Comment) continue;
-    realCmds.append(c);
-  }
-  if (realCmds.isEmpty()) {
-    emit warningRaised(PresentationText::tr("Nothing to import"), PresentationText::tr("No uwfmgr commands found in the input."));
-    return;
-  }
-
-  const auto apply = m_applier;
-  const QPointer self(this);
-  const auto rows = apply(realCmds);
-  if (self) appendReport(rows);
+  using Result = std::variant<ImportParseFailure, app::PreparedImport>;
+  m_task.start(
+      [text = std::move(text), operation = std::move(operation)](const std::stop_token stop) -> Result {
+        const auto commands = parseImport(text);
+        if (!commands) return ImportParseFailure::InvalidInput;
+        if (commands->isEmpty()) return ImportParseFailure::Empty;
+        return operation(*commands, stop);
+      },
+      [this](AsyncResult<Result> result) {
+        const QPointer self(this);
+        if (const auto* failure = std::get_if<std::exception_ptr>(&result)) {
+          emit availabilityChanged();
+          if (self) emit warningRaised(PresentationText::tr("Import failed"), PresentationText::exceptionMessage(*failure));
+          return;
+        }
+        auto& value = std::get<Result>(result);
+        if (const auto* parseFailure = std::get_if<ImportParseFailure>(&value)) {
+          const auto warning = *parseFailure == ImportParseFailure::InvalidInput
+                                   ? invalidInput()
+                                   : ImportWarning{PresentationText::tr("Nothing to import"), PresentationText::tr("No uwfmgr commands found in the input.")};
+          emit availabilityChanged();
+          if (self) emit warningRaised(warning.title, warning.body);
+          return;
+        }
+        if (m_preparing) {
+          emit availabilityChanged();
+          if (self) emit warningRaised(PresentationText::tr("Import failed"), PresentationText::tr("Command import is not ready."));
+          return;
+        }
+        auto report = std::get<app::PreparedImport>(value)();
+        if (!self) return;
+        if (report) {
+          publishReport(std::move(*report), true);
+        } else {
+          emit availabilityChanged();
+          if (self)
+            emit warningRaised(PresentationText::tr("Import failed"),
+                               PresentationText::tr("The configuration changed. Review the latest values and try again."));
+        }
+      });
+  emit availabilityChanged();
 }
 
-int ImportViewModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(m_rows.size()); }
+int ImportViewModel::rowCount(const QModelIndex& parent) const { return parent.isValid() || m_batchEnds.isEmpty() ? 0 : m_batchEnds.back(); }
+ImportViewModel::Row ImportViewModel::locate(int row) const {
+  const auto batch = static_cast<int>(std::upper_bound(m_batchEnds.cbegin(), m_batchEnds.cend(), row) - m_batchEnds.cbegin());
+  const auto previousEnd = batch == 0 ? 0 : m_batchEnds[batch - 1];
+  const auto firstEntry = previousEnd + (previousEnd > 0 ? 1 : 0);  // Each non-empty batch after visible rows starts with a separator.
+  return {batch, row - firstEntry};
+}
 int ImportViewModel::columnCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : 4; }
 Qt::ItemFlags ImportViewModel::flags(const QModelIndex& index) const {
   if (!index.isValid() || index.model() != this || index.row() < 0 || index.row() >= rowCount()) return Qt::NoItemFlags;
-  return m_rows[index.row()].entry < 0 ? Qt::ItemFlags(Qt::ItemIsEnabled) : Qt::ItemFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+  return locate(index.row()).entry < 0 ? Qt::ItemFlags(Qt::ItemIsEnabled) : Qt::ItemFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
 }
 QVariant ImportViewModel::headerData(int section, Qt::Orientation orientation, int role) const {
   if (orientation != Qt::Horizontal || role != Qt::DisplayRole || section < 0 || section >= 4) return {};
@@ -161,7 +259,7 @@ QVariant ImportViewModel::headerData(int section, Qt::Orientation orientation, i
 }
 QVariant ImportViewModel::data(const QModelIndex& index, int role) const {
   if (!index.isValid() || index.model() != this || index.row() < 0 || index.row() >= rowCount() || index.column() < 0 || index.column() >= 4) return {};
-  const auto location = m_rows[index.row()];
+  const auto location = locate(index.row());
   if (location.entry < 0) {
     if (role == SeparatorRole) return true;
     if (role == Qt::TextAlignmentRole) return static_cast<int>(Qt::AlignCenter);
@@ -204,44 +302,27 @@ QVariant ImportViewModel::data(const QModelIndex& index, int role) const {
   }
   return {};
 }
-void ImportViewModel::appendReport(const QList<app::ImportResult>& rows) {
-  m_pendingReports.append(rows);
-  if (m_publishingReport) return;
-  m_publishingReport = true;
-  const QPointer self(this);
-  while (!m_pendingReports.isEmpty()) {
-    const auto report = m_pendingReports.takeFirst();
-    const int batch = static_cast<int>(m_batches.size());
-    const int extra = static_cast<int>(report.size()) + (batch > 0 ? 1 : 0);
-    if (extra > 0) beginInsertRows({}, rowCount(), rowCount() + extra - 1);
+void ImportViewModel::appendReport(const QList<app::ImportResult>& rows) { publishReport(app::ImportReport(rows), false); }
+void ImportViewModel::publishReport(app::ImportReport report, const bool alwaysNotifyAvailability) {
+  m_reportGate.publish(this, PendingReport{std::move(report), alwaysNotifyAvailability}, [this](PendingReport next) {
+    const QPointer self(this);
+    const auto& rows = next.report.rows;
+    const int currentRows = rowCount();
+    const int extra = rows.isEmpty() ? 0 : static_cast<int>(rows.size()) + (currentRows > 0 ? 1 : 0);
+    if (extra > 0) beginInsertRows({}, currentRows, currentRows + extra - 1);
     if (!self) return;
-    ++m_totals.batches;
-    for (const auto& r : report) {
-      switch (r.status) {
-        case app::ImportResult::Status::Success:
-          ++m_totals.success;
-          break;
-        case app::ImportResult::Status::Duplicate:
-          ++m_totals.duplicate;
-          break;
-        case app::ImportResult::Status::Failed:
-          ++m_totals.failed;
-          break;
-        case app::ImportResult::Status::Unsupported:
-          ++m_totals.unsupported;
-          break;
-      }
-    }
-
-    m_batches.append(report);
-    if (batch > 0) m_rows.append({batch, -1});
-    for (int row = 0; row < report.size(); ++row) m_rows.append({batch, row});
+    const bool reviewCouldChange = m_totals.success == 0 && next.report.totals.success > 0;
+    m_totals += next.report.totals;
+    m_batches.append(rows);
+    m_batchEnds.append(currentRows + extra);
     if (extra > 0) endInsertRows();
     if (!self) return;
-    emit reportAppended(report);
-    if (!self) return;
-  }
-  m_publishingReport = false;
+    if (next.notifyAvailability || reviewCouldChange) {
+      emit availabilityChanged();
+      if (!self) return;
+    }
+    emit reportAppended(rows);
+  });
 }
 
 }  // namespace uwf::presentation

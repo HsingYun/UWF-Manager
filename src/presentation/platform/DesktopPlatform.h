@@ -2,17 +2,15 @@
 #pragma once
 
 #include <QByteArray>
-#include <QString>
 
-#include "application/settings/UiPreferences.h"
 class QWidget;
 
 namespace uwf::ui::platform {
 enum class CaptionCommand { Minimize, Maximize, Close };
 void configureCaptionButton(QWidget* button, CaptionCommand command);
+[[nodiscard]] int nativeCaptionHit(const QWidget* widget);
 void invokeCaptionCommand(QWidget* window, CaptionCommand command);
-app::Theme systemTheme(bool shell) noexcept;
 bool isThemeChangeEvent(const QByteArray& eventType, void* message);
 bool animationsEnabled();
-void revealFile(const QString& path);
+bool isWindowPresented(const QWidget& window);
 }  // namespace uwf::ui::platform

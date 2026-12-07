@@ -10,7 +10,7 @@
 
 #include "infrastructure/windows/compatibility/WindowsVersion.h"
 #include "infrastructure/windows/diagnostics/SystemHardwareInfo.h"
-#include "infrastructure/windows/errors/WindowsErrorText.h"
+#include "infrastructure/windows/errors/WindowsSystemError.h"
 #include "infrastructure/windows/filesystem/paths/VolumePaths.h"
 #include "infrastructure/windows/security/ProcessTokenDiagnostics.h"
 
@@ -21,10 +21,10 @@ QString systemTimeZoneText() {
   const DWORD state = GetDynamicTimeZoneInformation(&info);
   if (state == TIME_ZONE_ID_INVALID) {
     const DWORD error = GetLastError();
-    return windows::windowsErrorText(error);
+    return QString::fromStdString(windowsErrorMessage(error));
   }
 
-  const LONG seasonalBias = state == TIME_ZONE_ID_DAYLIGHT ? info.DaylightBias : info.StandardBias;
+  const LONG seasonalBias = state == TIME_ZONE_ID_DAYLIGHT ? info.DaylightBias : state == TIME_ZONE_ID_STANDARD ? info.StandardBias : 0;
   const LONG offsetMinutes = -(info.Bias + seasonalBias);
   const LONG absoluteMinutes = offsetMinutes < 0 ? -offsetMinutes : offsetMinutes;
   const QString offset = QStringLiteral("UTC%1%2:%3")
@@ -40,7 +40,7 @@ QString systemTimeZoneText() {
 uint32_t WindowsSystemInformationSource::totalRamMb() const { return systemTotalRamMb(); }
 QString WindowsSystemInformationSource::systemDriveLetter() const { return QString::fromStdString(drive::systemLetter()); }
 const app::WindowsVersionInfo& WindowsSystemInformationSource::windowsVersion() const { return windowsVersionInfo(); }
-const app::SystemHardwareInfo& WindowsSystemInformationSource::hardware() const { return systemHardwareInfo(); }
+app::SystemHardwareInfo WindowsSystemInformationSource::hardware(const std::stop_token stop) const { return systemHardwareInfo(stop); }
 app::SystemDiagnosticFacts WindowsSystemInformationSource::diagnostics() const {
   app::SystemDiagnosticFacts facts;
   facts.processId = GetCurrentProcessId();

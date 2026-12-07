@@ -25,7 +25,7 @@ inline core::UwfSnapshot configurationSnapshot(const core::SessionSnapshot& curr
   if (!result.runtime.romDisposition) result.runtime.romDisposition = 0;
   if (!result.runtime.fullCommit) result.runtime.fullCommit = false;
   if (!result.runtime.hormEnabled) result.runtime.hormEnabled = false;
-  if (!result.runtime.currentOverlayFlags) result.runtime.currentOverlayFlags = 0;
+  if (result.runtime.currentOverlayFlags.isUnknown()) result.runtime.currentOverlayFlags = core::ObservedOverlayFlags::observed(0);
   if (!result.runtime.systemVolumeProtected) {
     result.runtime.systemVolumeProtected = false;
     for (const auto& volume : result.current.volumes)
@@ -39,13 +39,16 @@ class MutableApplicationStateSource final : public app::ApplicationStateSource {
   std::vector<core::VolumeInfo> volumes;
   core::UwfSnapshot snapshot;
   app::OverlayPolicySnapshot policy;
-  std::optional<bool> hormEnabled{};
   QString failure;
   int reads = 0;
+  app::UwfCapability uwfCapability() const override {
+    return snapshot.uwfAvailable ? app::UwfCapability::Available : app::UwfCapability::Unavailable;
+  }
+  ReadOperation publishedOperation() override { return readOperation(); }
 
-  ReadOperation readOperation(uwf::app::UwfCapability) override {
+  ReadOperation readOperation() override {
     ++reads;
-    return [candidate = app::ApplicationState{volumes, snapshot, policy, hormEnabled}, error = failure](std::stop_token) {
+    return [candidate = app::ApplicationState{volumes, snapshot, policy}, error = failure](std::stop_token) {
       if (!error.isEmpty()) throw std::runtime_error(error.toStdString());
       return candidate;
     };

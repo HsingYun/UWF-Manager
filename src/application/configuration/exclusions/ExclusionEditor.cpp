@@ -13,7 +13,7 @@
 #include "application/localization/ApplicationText.h"
 #include "application/paths/ExclusionCoverage.h"
 #include "application/paths/PathPolicy.h"
-#include "application/staging/persistence/FileStagingRegistry.h"
+#include "application/staging/contracts/FileStagingTypes.h"
 #include "domain/uwf/contracts/Types.h"
 #include "foundation/paths/DriveLetter.h"
 
@@ -40,12 +40,13 @@ std::optional<ExclusionEditor::FileEntryKind> observeFileEntryKind(const std::sh
 
 }  // namespace
 
-ExclusionEditor::ExclusionEditor(Kind kind, app::FileStagingConflictPolicy* conflicts, std::shared_ptr<const FileBrowser> files, QObject* parent)
-    : ExclusionEditor(kind, std::make_shared<app::ExclusionDraft>(), conflicts, std::move(files), parent) {}
-
-ExclusionEditor::ExclusionEditor(Kind kind, std::shared_ptr<app::ExclusionDraft> state, app::FileStagingConflictPolicy* conflicts,
-                                 std::shared_ptr<const FileBrowser> files, QObject* parent)
-    : QObject(parent), m_state(std::move(state)), m_draft(*m_state), m_kind(kind), m_conflicts(conflicts), m_files(std::move(files)) {
+ExclusionEditor::ExclusionEditor(Kind kind, Dependencies dependencies, QObject* parent)
+    : QObject(parent),
+      m_state(dependencies.state ? std::move(dependencies.state) : std::make_shared<app::ExclusionDraft>()),
+      m_draft(*m_state),
+      m_kind(kind),
+      m_conflicts(dependencies.conflicts),
+      m_files(std::move(dependencies.files)) {
   if (m_kind == Kind::File) m_draft.setFileIdentityContext({}, {});
   if (m_conflicts) {
     connect(m_conflicts, &FileStagingConflictPolicy::stagedEntriesChanged, this, &ExclusionEditor::editingAvailabilityChanged);
@@ -72,21 +73,18 @@ ExclusionEditor::FileEntryKind ExclusionEditor::fileEntryKindHint(const QString&
   return directory ? FileEntryKind::Directory : FileEntryKind::File;
 }
 
-QString ExclusionEditor::absoluteFilePath(const QString& path) const { return m_kind == Kind::File ? qualifyFileExclusionPath(path, m_driveLetter) : path; }
+QString ExclusionEditor::absoluteFilePath(const QString& path) const {
+  if (m_kind != Kind::File) return path;
+  if (!m_driveLetter.isEmpty()) return qualifyFileExclusionPath(path, m_driveLetter);
+  if (!m_fileVolumeId.empty() && path.startsWith(u'\\') && !path.startsWith(QStringLiteral("\\\\"))) return paths::volumeFilePath({m_fileVolumeId, path});
+  return path;
+}
 
 QStringList ExclusionEditor::effectiveFileExclusions() const { return m_kind == Kind::File ? m_draft.effectiveFileExclusions() : QStringList{}; }
 
-ExclusionEditor::Update::Update(ExclusionEditor& editor) : EditorUpdate(editor), m_readOnly(editor.readOnly()), m_canAdd(editor.canAdd()) {}
-bool ExclusionEditor::Update::publishSnapshot(const std::function<bool()>& continuePublishing) {
-  if (!publish(continuePublishing, [&] { emit m_editor->baselineChanged(); }, [&] { emit m_editor->stateChanged(); }, [&] { emit m_editor->pendingChanged(); }))
-    return false;
-  return publishAvailability(continuePublishing);
-}
-bool ExclusionEditor::Update::publishAvailability(const std::function<bool()>& continuePublishing) {
-  if (!current(continuePublishing)) return false;
-  if (m_readOnly != m_editor->readOnly() || m_canAdd != m_editor->canAdd())
-    return publish(continuePublishing, [&] { emit m_editor->editingAvailabilityChanged(); });
-  return current(continuePublishing);
+ExclusionEditor::Update ExclusionEditor::beginUpdate() {
+  static constexpr Update::Signal snapshot[] = {&ExclusionEditor::baselineChanged, &ExclusionEditor::stateChanged, &ExclusionEditor::pendingChanged};
+  return Update::begin<snapshot, &ExclusionEditor::editingAvailabilityChanged>(*this);
 }
 
 void ExclusionEditor::setDriveLetter(const QString& dl) {
@@ -107,28 +105,30 @@ void ExclusionEditor::setFileVolumeIdentity(const std::string& volumeId) {
   emit stateChanged();
 }
 void ExclusionEditor::setSystemDriveLetter(const QString& dl) { m_systemDrive = QString::fromStdString(drive::normalize(dl.toStdString())); }
+void ExclusionEditor::setSystemVolumeIdentity(const std::string& volumeId) { m_systemVolumeId = compat::parseVolumeId(volumeId).value_or(std::string{}); }
 
-void ExclusionEditor::setBaseline(const QStringList& current, const QStringList& next) {
-  m_draft.setBaseline(current, next);
+void ExclusionEditor::setBaseline(const QStringList& current, const QStringList& next, const BaselineKnowledge known) {
+  m_draft.setBaseline(current, next, known);
   const QPointer self(this);
   emit baselineChanged();
   if (self) publishChanges();
 }
-void ExclusionEditor::setProviderBaseline(const QStringList& current, const QStringList& next) {
+void ExclusionEditor::setProviderBaseline(const QStringList& current, const QStringList& next, const BaselineKnowledge known) {
   const auto addressed = [&](const QStringList& patterns) {
     QStringList result;
     result.reserve(patterns.size());
     for (const auto& pattern : patterns) {
-      // FileExceptionsUserDefined is raw per-volume MULTI_SZ (native RVA
-      // 0x19ef0). Never infer an address from a provider pattern's contents.
+      // Provider file exclusions are raw per-volume relative patterns. Never infer
+      // a drive or volume address from a pattern's contents.
       result.append(!m_driveLetter.isEmpty() ? m_driveLetter + pattern : !m_fileVolumeId.empty() ? paths::volumeFilePath({m_fileVolumeId, pattern}) : pattern);
     }
     return result;
   };
-  setBaseline(addressed(current), addressed(next));
+  setBaseline(addressed(current), addressed(next), known);
 }
 
-void ExclusionEditor::setPersistBaseline(bool domainSecretKeyCurrent, bool domainSecretKeyNext, bool tscalCurrent, bool tscalNext) {
+void ExclusionEditor::setPersistBaseline(std::optional<bool> domainSecretKeyCurrent, std::optional<bool> domainSecretKeyNext, std::optional<bool> tscalCurrent,
+                                         std::optional<bool> tscalNext) {
   m_draft.domainSecretKey.baseCurrent = domainSecretKeyCurrent;
   m_draft.domainSecretKey.baseNext = domainSecretKeyNext;
   m_draft.domainSecretKey.pendingNext.reset();
@@ -225,28 +225,42 @@ void ExclusionEditor::setFileStagingDataProbe(std::function<bool()> probe) {
   refreshFileStagingConstraints();
 }
 
-bool ExclusionEditor::canRemoveSelection(const QStringList& paths) const {
-  if (m_readOnly) return false;
-  if (m_kind != Kind::Registry || !m_fileStagingDataProbe) return true;
-  const bool selectedRoot = std::ranges::any_of(paths, [](const QString& path) { return isFileStagingRegistryRoot(path); });
-  return !selectedRoot || !fileStagingRegistryRootRequired();
+ExclusionEditor::RemovalRestriction ExclusionEditor::removalRestriction(const QStringList& paths) const {
+  if (m_readOnly) return RemovalRestriction::ReadOnly;
+  if (m_kind == Kind::File && !m_draft.nextBaselineKnown()) {
+    if (std::ranges::any_of(paths, [&](const QString& path) { return !m_draft.isAdded(absoluteFilePath(path)); }))
+      return RemovalRestriction::UnknownNextBaseline;
+  }
+  if (m_kind == Kind::Registry && m_fileStagingDataProbe) {
+    const bool selectedRoot = std::ranges::any_of(paths, [](const QString& path) { return isFileStagingRegistryRoot(path); });
+    if (selectedRoot && fileStagingRegistryRootRequired()) return RemovalRestriction::RequiredForFileStaging;
+  }
+  return RemovalRestriction::None;
 }
+
+bool ExclusionEditor::canRemoveSelection(const QStringList& paths) const { return removalRestriction(paths) == RemovalRestriction::None; }
 
 bool ExclusionEditor::removeSelection(const QVector<Selection>& selection) {
   const auto selected = selection;
+  if (selected.isEmpty()) return false;
   QStringList paths;
+  paths.reserve(selected.size());
   for (const auto& item : selected) paths.append(item.path);
   const QPointer self(this);
   if (!canRemoveSelection(paths)) return false;
   if (!self || m_readOnly) return false;
+  bool changed = false;
   for (const auto& item : selected) {
     if (item.persistence) {
       auto& flag = *item.persistence == PersistenceItem::DomainSecretKey ? m_draft.domainSecretKey : m_draft.tscal;
-      m_draft.togglePersistence(flag);
+      const auto before = flag.pendingNext;
+      m_draft.cancelOrDisablePersistence(flag);
+      changed |= flag.pendingNext != before;
     } else {
-      static_cast<void>(m_draft.remove(m_kind == Kind::File ? absoluteFilePath(item.path) : item.path));
+      changed |= m_draft.remove(m_kind == Kind::File ? absoluteFilePath(item.path) : item.path);
     }
   }
+  if (!changed) return false;
   publishChanges();
   return true;
 }
@@ -258,7 +272,7 @@ bool ExclusionEditor::canEnablePersistence(const PersistenceItem item) const {
 void ExclusionEditor::enablePersistence(PersistenceItem item) {
   if (!canEnablePersistence(item)) return;
   auto& flag = item == PersistenceItem::DomainSecretKey ? m_draft.domainSecretKey : m_draft.tscal;
-  m_draft.enablePersistence(flag);
+  m_draft.setPersistence(flag, true);
   publishChanges();
 }
 bool ExclusionEditor::canRestoreSelection(const QVector<Selection>& selection) const { return restorationResult(selection).outcome == ImportOutcome::Applied; }
@@ -285,7 +299,7 @@ bool ExclusionEditor::restoreSelection(const QVector<Selection>& selection) {
   if (validated.result.outcome != ImportOutcome::Applied) return false;
   for (const auto& item : validated.selection) {
     if (item.persistence)
-      m_draft.enablePersistence(*item.persistence == PersistenceItem::DomainSecretKey ? m_draft.domainSecretKey : m_draft.tscal);
+      m_draft.restorePersistence(*item.persistence == PersistenceItem::DomainSecretKey ? m_draft.domainSecretKey : m_draft.tscal);
     else
       static_cast<void>(m_draft.add(item.path));
   }
@@ -317,17 +331,17 @@ ExclusionEditor::EditResult ExclusionEditor::validateAddition(const QString& raw
         result.outcome = ImportOutcome::RejectedNotOnVolume;
         return result;
       }
-      result.reason = app::FileExclusionRules::rejectionReason(m_driveLetter + address->relativePath, m_driveLetter, m_systemDrive);
+      result.reason = app::fileExclusionRejectionReason(address->relativePath, {m_driveLetter, m_systemDrive, m_fileVolumeId, m_systemVolumeId});
     }
     if (!result.reason.isEmpty()) {
       result.outcome = ImportOutcome::RejectedForbidden;
       return result;
     }
     if (m_conflicts) {
-      if (const auto conflict = m_conflicts->conflictingStagedPath(absoluteFilePath(path))) result.conflict = *conflict;
+      if (const auto conflict = m_conflicts->conflictingStagedPath(path)) result.conflict = *conflict;
     }
   } else if (!restoringConfigured) {
-    result.reason = app::RegistryExclusionRules::rejectionReason(path);
+    result.reason = app::registryExclusionRejectionReason(path);
   }
   if (!result.reason.isEmpty())
     result.outcome = ImportOutcome::RejectedForbidden;
@@ -338,12 +352,21 @@ ExclusionEditor::EditResult ExclusionEditor::validateAddition(const QString& raw
   return result;
 }
 
-ExclusionEditor::EditResult ExclusionEditor::addSelectedPath(const QString& selectedPath) {
-  // A selected object may use Qt's '/' representation. This conversion belongs
-  // only to the new object-entry boundary, never to an observed pattern.
+ExclusionEditor::EditResult ExclusionEditor::previewSelectedPath(const QString& selectedPath) const {
+  // A selected or manually entered file path may use Qt's '/' representation.
+  // This conversion belongs only to the new object-entry boundary, never to an observed pattern.
   auto result = validateAddition(m_kind == Kind::File ? paths::windowsSeparators(selectedPath) : selectedPath);
+  if (result.outcome == ImportOutcome::Applied && !m_draft.wouldAdd(result.path)) result.outcome = ImportOutcome::NoOp;
+  return result;
+}
+
+ExclusionEditor::EditResult ExclusionEditor::addSelectedPath(const QString& selectedPath) {
+  auto result = previewSelectedPath(selectedPath);
   if (result.outcome != ImportOutcome::Applied) return result;
-  result.outcome = m_draft.add(result.path) ? ImportOutcome::Applied : ImportOutcome::NoOp;
+  if (!m_draft.add(result.path)) {
+    result.outcome = ImportOutcome::NoOp;
+    return result;
+  }
   publishChanges();
   return result;
 }
@@ -356,22 +379,14 @@ ExclusionEditor::ImportOutcome ExclusionEditor::importAdd(const QString& raw) {
   return ImportOutcome::Applied;
 }
 
-ExclusionEditor::BatchUpdate::BatchUpdate(ExclusionEditor& editor) : m_editor(&editor) { ++editor.m_batchDepth; }
-ExclusionEditor::BatchUpdate::BatchUpdate(BatchUpdate&& other) noexcept : m_editor(std::exchange(other.m_editor, {})) {}
-ExclusionEditor::BatchUpdate::~BatchUpdate() {
-  if (m_editor) m_editor->finishBatch();
-}
 void ExclusionEditor::publishChanges() {
-  if (m_batchDepth > 0) {
-    m_batchChanged = true;
-    return;
-  }
+  if (m_batch.defer()) return;
   const QPointer self(this);
   emit stateChanged();
   if (self) emit pendingChanged();
 }
 void ExclusionEditor::finishBatch() {
-  if (--m_batchDepth != 0 || !std::exchange(m_batchChanged, false)) return;
+  if (!m_batch.finish()) return;
   const QPointer self(this);
   emit stateChanged();
   if (self) emit pendingChanged();

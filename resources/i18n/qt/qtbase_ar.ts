@@ -48,6 +48,61 @@
         </message>
     </context>
     <context>
+        <name>QScrollBar</name>
+        <message>
+            <source>Scroll here</source>
+            <translation>مرّر إلى هنا</translation>
+        </message>
+        <message>
+            <source>Left edge</source>
+            <translation>الحافّة اليسرى</translation>
+        </message>
+        <message>
+            <source>Top</source>
+            <translation>الأعلى</translation>
+        </message>
+        <message>
+            <source>Right edge</source>
+            <translation>الحافّة اليمنى</translation>
+        </message>
+        <message>
+            <source>Bottom</source>
+            <translation>الأسفل</translation>
+        </message>
+        <message>
+            <source>Page left</source>
+            <translation>الصّفحة اليسرى</translation>
+        </message>
+        <message>
+            <source>Page up</source>
+            <translation>الصّفحة العليا</translation>
+        </message>
+        <message>
+            <source>Page right</source>
+            <translation>الصّفحة اليمنى</translation>
+        </message>
+        <message>
+            <source>Page down</source>
+            <translation>الصّفحة السّفلى</translation>
+        </message>
+        <message>
+            <source>Scroll left</source>
+            <translation>مرّر لليسار</translation>
+        </message>
+        <message>
+            <source>Scroll up</source>
+            <translation>مرّر للأعلى</translation>
+        </message>
+        <message>
+            <source>Scroll right</source>
+            <translation>مرّر لليمين</translation>
+        </message>
+        <message>
+            <source>Scroll down</source>
+            <translation>مرّر للأسفل</translation>
+        </message>
+    </context>
+    <context>
         <name>QUnicodeControlCharacterMenu</name>
         <message>
             <source>LRM Left-to-right mark</source>

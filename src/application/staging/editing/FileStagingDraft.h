@@ -8,6 +8,7 @@
 #include <optional>
 #include <stop_token>
 
+#include "application/staging/contracts/FileStagingPersistence.h"
 #include "application/staging/contracts/FileStagingStore.h"
 
 namespace uwf::app {
@@ -15,13 +16,14 @@ class CommitTraversalSource;
 // All volume editors share one draft. Persistence uses a prepared accepted write.
 // Keep the raw stored baseline separate from the normalized object set for
 // conflict detection; normalization alone does not schedule a repair write.
-class FileStagingDraft final : public QObject {
+class FileStagingDraft final : public QObject, public FileStagingPersistence {
   Q_OBJECT
  public:
   using DriveMap = std::map<QString, QString, ObjectNameLess>;
   struct ReadSnapshot {
     QList<FileStagingEntry> entries, baseline;
     DriveMap drives, baselineDrives;
+    QList<FileStagingEntry> coveredBaseline{};
   };
   // Host resolution belongs to this shared projection; volume pages filter memory.
   [[nodiscard]] ReadSnapshot readSnapshot();
@@ -30,6 +32,7 @@ class FileStagingDraft final : public QObject {
     QList<FileStagingEntry> stored;
     Projection projection;
     std::optional<Projection> target{};
+    QList<FileStagingEntry> coveredBaseline{};
     bool retainChanges = false;
   };
   using ReadOperation = std::function<std::optional<ReadResult>(std::stop_token)>;
@@ -55,19 +58,23 @@ class FileStagingDraft final : public QObject {
   [[nodiscard]] std::optional<FileStagingChanges> changes() const;
   // Complete cached editing state, including an unchanged target. No storage
   // reads; nullopt until a successful load. During reconciliation this retains
-  // user intent, not proof of persisted state. Review requires cachedSnapshot().
+  // user intent, not proof of persisted state.
   [[nodiscard]] std::optional<FileStagingChanges> editSnapshot() const;
+  // Review requires an observed baseline, even when the target has no edits.
+  [[nodiscard]] bool hasObservedBaseline() const { return m_loadState == LoadState::Loaded && storageAvailable(); }
+  [[nodiscard]] QList<FileStagingEntry> observedEntries() const;
+  [[nodiscard]] FileStagingChanges reviewSnapshot() const;
   void reload();
   // Update observed storage while retaining the user's target and unfinished
   // persistence work. reload(), in contrast, explicitly discards that intent.
   void reconcile();
   void discardChanges();
-  [[nodiscard]] bool reconciliationRequired() const { return !m_baselineKnown; }
+  [[nodiscard]] bool reconciliationRequired() const { return m_loadState == LoadState::ReconciliationRequired; }
   // Prepared I/O outlives this facade. Deliver its receipt only to a live owner;
   // failures still propagate to the synchronous caller.
   void apply(const FileStagingChanges& changes);
-  [[nodiscard]] FileStagingWriteOperation prepareWrite(const FileStagingChanges& changes) const;
-  void acceptWrite(const FileStagingWriteResult& result);
+  [[nodiscard]] FileStagingWriteOperation prepareWrite(const FileStagingChanges& changes) const override;
+  void acceptWrite(const FileStagingWriteResult& result) override;
 
  signals:
   void changed();
@@ -75,23 +82,23 @@ class FileStagingDraft final : public QObject {
   void storageAvailabilityChanged();
 
  private:
-  bool m_busy = false;
+  enum class LoadState { Unloaded, Loaded, ReconciliationRequired };
+  void requireObservedBaseline() const;
   bool ensureLoaded();
   [[nodiscard]] std::optional<Projection> projectEntries(const QList<FileStagingEntry>& entries) const;
   bool readSynchronously(bool retainChanges);
   void replaceCached(Projection projection);
   std::shared_ptr<FileStagingStore> m_store;
   std::shared_ptr<const CommitTraversalSource> m_source;
-  bool m_loaded = false;
-  bool m_baselineKnown = true;
+  LoadState m_loadState = LoadState::Unloaded;
+  bool m_busy = false;
   bool m_persistencePending = false;
   QString m_storageError;
   QList<FileStagingEntry> m_storedBaseline;
-  QList<FileStagingEntry> m_baseline;
-  QList<FileStagingEntry> m_entries;
-  FileStagingVolumeIdentities m_volumeIdentities;
-  FileStagingVolumeIdentities m_baselineVolumeIdentities;
-  DriveMap m_drives, m_baselineDrives;
+  Projection m_baseline;
+  Projection m_target;
+  QList<FileStagingEntry> m_coveredBaseline;
   std::uint64_t m_revision = 0;
+  std::uint64_t m_baselineRevision = 0;
 };
 }  // namespace uwf::app
