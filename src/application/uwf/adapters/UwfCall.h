@@ -6,6 +6,7 @@
 #include "domain/uwf/contracts/Backend.h"
 
 namespace uwf::app {
+void setUwfServicingMode(const compat::Uwf& system, bool enabled, std::stop_token stop = {});
 [[nodiscard]] WriteEffect uwfWriteEffect(compat::Effect effect);
 [[nodiscard]] OperationFailureKind uwfFailureKind(compat::ErrorKind kind);
 [[nodiscard]] OperationFailure uwfOperationFailure(const compat::Failure& failure);

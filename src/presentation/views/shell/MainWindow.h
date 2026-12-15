@@ -86,6 +86,7 @@ class MainWindow : public QMainWindow {
   void showSystemInformation();
   void showLogs();
   void showEnhancedMode();
+  void showServicingMode();
   // Directory requests are traversed into individual file commits by the workflow.
   void commitFilePath(const QString& path, const std::optional<uwf::app::FileCommitTarget>& fileTarget = {},
                       const std::optional<uwf::app::CommitTargetKind>& expectedKind = {});

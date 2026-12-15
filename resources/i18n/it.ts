@@ -5,6 +5,16 @@
 <TS version="2.1" language="it" sourcelanguage="en">
 <context>
     <name>uwf</name>
+    <message><source>Windows Update servicing</source><translation>Modalità di manutenzione di Windows Update</translation></message>
+    <message><source>Windows temporarily suspends UWF protection during servicing and restores it after updates finish.</source><translation>Windows sospende temporaneamente la protezione UWF durante la manutenzione e la ripristina al termine degli aggiornamenti.</translation></message>
+    <message><source>Enable servicing…</source><translation>Attiva modalità di manutenzione…</translation></message>
+    <message><source>Cancel servicing…</source><translation>Annulla modalità di manutenzione…</translation></message>
+    <message><source>Enable and restart…</source><translation>Attiva e riavvia…</translation></message>
+    <message><source>Apply or discard pending changes before restarting.</source><translation>Applica o scarta le modifiche in sospeso prima di riavviare.</translation></message>
+    <message><source>Refresh and verify the next-session servicing state before restarting.</source><translation>Aggiorna e verifica lo stato della modalità di manutenzione per la prossima sessione prima di riavviare.</translation></message>
+    <message><source>Save your work before restarting. Windows may restart more than once during servicing.</source><translation>Salva il lavoro prima di riavviare. Windows potrebbe riavviarsi più volte durante la manutenzione.</translation></message>
+    <message><source>Turn off servicing mode for the next session?</source><translation>Disattivare la modalità di manutenzione per la prossima sessione?</translation></message>
+    <message><source>Could not change servicing mode. %1</source><translation>Impossibile modificare la modalità di manutenzione. %1</translation></message>
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Modalità simulazione · Le modifiche UWF vengono conservate solo in memoria</translation></message>
     <message><source>Access denied</source><translation>Accesso negato</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Testo e script (*.txt *.bat *.ps1 *.cmd);;File di testo (*.txt);;Tutti i file (*)</translation></message>

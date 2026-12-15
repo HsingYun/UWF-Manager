@@ -5,6 +5,16 @@
 <TS version="2.1" language="uk" sourcelanguage="en">
 <context>
     <name>uwf</name>
+    <message><source>Windows Update servicing</source><translation>Режим обслуговування Windows Update</translation></message>
+    <message><source>Windows temporarily suspends UWF protection during servicing and restores it after updates finish.</source><translation>Windows тимчасово призупиняє захист UWF під час обслуговування й відновлює його після завершення оновлень.</translation></message>
+    <message><source>Enable servicing…</source><translation>Увімкнути режим обслуговування…</translation></message>
+    <message><source>Cancel servicing…</source><translation>Скасувати режим обслуговування…</translation></message>
+    <message><source>Enable and restart…</source><translation>Увімкнути й перезавантажити…</translation></message>
+    <message><source>Apply or discard pending changes before restarting.</source><translation>Застосуйте або відхиліть незастосовані зміни перед перезавантаженням.</translation></message>
+    <message><source>Refresh and verify the next-session servicing state before restarting.</source><translation>Перед перезавантаженням оновіть дані та перевірте стан режиму обслуговування для наступного сеансу.</translation></message>
+    <message><source>Save your work before restarting. Windows may restart more than once during servicing.</source><translation>Збережіть роботу перед перезавантаженням. Під час обслуговування Windows може перезавантажитися кілька разів.</translation></message>
+    <message><source>Turn off servicing mode for the next session?</source><translation>Вимкнути режим обслуговування для наступного сеансу?</translation></message>
+    <message><source>Could not change servicing mode. %1</source><translation>Не вдалося змінити режим обслуговування. %1</translation></message>
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Режим симуляції · Зміни UWF зберігаються лише в пам’яті</translation></message>
     <message><source>Access denied</source><translation>Доступ заборонено</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Текст і сценарії (*.txt *.bat *.ps1 *.cmd);;Текстові файли (*.txt);;Усі файли (*)</translation></message>

@@ -14,6 +14,7 @@
 #include <QLabel>
 #include <QMap>
 #include <QMenu>
+#include <QPushButton>
 #include <QStackedWidget>
 #include <QTabBar>
 #include <QTabWidget>
@@ -30,15 +31,19 @@
 #include "presentation/appearance/ThemeManager.h"
 #include "presentation/controls/feedback/ContentState.h"
 #include "presentation/controls/feedback/TransientLabel.h"
+#include "presentation/controls/layout/FlowLayout.h"
 #include "presentation/controls/layout/VerticalScrollArea.h"
 #include "presentation/controls/navigation/CommandBar.h"
 #include "presentation/controls/navigation/CommandMenu.h"
 #include "presentation/controls/navigation/TabView.h"
 #include "presentation/controls/pagination/PagedWindowLayout.h"
 #include "presentation/controls/text/SummaryLabel.h"
+#include "presentation/controls/text/TextLabel.h"
 #include "presentation/design/theme/DesignProperties.h"
+#include "presentation/dialogs/DialogLayout.h"
 #include "presentation/dialogs/Dialogs.h"
 #include "presentation/dialogs/ModalExecution.h"
+#include "presentation/dialogs/PanelDialog.h"
 #include "presentation/platform/TrayController.h"
 #include "presentation/platform/WindowAppearance.h"
 #include "presentation/platform/WindowChromeController.h"
@@ -263,6 +268,10 @@ void MainWindow::buildUi() {
   I18n::bind(systemInformation, [target = systemInformation] { target->setText(I18n::tr("System information")); });
   systemInformation->setObjectName(QStringLiteral("systemInformationAction"));
   connect(systemInformation, &QAction::triggered, this, &MainWindow::showSystemInformation);
+  auto* servicing = moreMenu->addAction(QIcon(QStringLiteral(":/icons/settings.svg")), QString{});
+  servicing->setObjectName(QStringLiteral("servicingModeAction"));
+  I18n::bind(servicing, [servicing] { servicing->setText(I18n::tr("Windows Update servicing")); });
+  connect(servicing, &QAction::triggered, this, &MainWindow::showServicingMode);
   moreMenu->addAction(aboutAction);
   more->setMenu(moreMenu);
   commands->buttonForAction(more)->setPopupMode(QToolButton::InstantPopup);
@@ -832,6 +841,102 @@ void MainWindow::openSystemInformation(QWidget* owner) {
   OwnedModal<SystemInformationDialog> dialog(SystemInformationDialog::LiveRequest{*m_systemInformation, m_viewModel->diagnosticContext(m_compatibilityMode)},
                                              owner);
   dialog->exec();
+}
+
+void MainWindow::showServicingMode() {
+  const QPointer self(this);
+  auto& model = *m_viewModel;
+  OwnedModal<PanelDialog> dialog(this);
+  dialog->setObjectName(QStringLiteral("servicingModeDialog"));
+  dialog->setHeaderIcon(QIcon(QStringLiteral(":/icons/settings.svg")));
+  auto* layout = new DialogLayout(dialog.get(), DialogContent::Form, {560, 0});
+  layout->setAutoSizeToContent(true);
+  auto* explanation = new TextLabel({}, TextStyle::Body, dialog.get());
+  explanation->setWordWrap(true);
+  auto* sessions = new TextLabel({}, TextStyle::Body, dialog.get());
+  sessions->setWordWrap(true);
+  auto* status = new TextLabel({}, TextStyle::Caption, dialog.get());
+  status->setWordWrap(true);
+  for (auto* label : {explanation, sessions, status}) {
+    label->setTextFormat(Qt::PlainText);
+    layout->body()->addWidget(label);
+  }
+  auto* actions = new QWidget(dialog.get());
+  auto* row = new FlowLayout(actions);
+  row->setContentsMargins(0, 0, 0, 0);
+  auto* refresh = new QPushButton(actions);
+  auto* enable = new QPushButton(actions);
+  auto* disable = new QPushButton(actions);
+  auto* restart = new QPushButton(actions);
+  for (auto* button : {refresh, enable, disable, restart}) {
+    setDialogAction(button, button == restart ? DialogAction::Primary : DialogAction::Secondary);
+    button->setAutoDefault(false);
+    row->addWidget(button);
+  }
+  layout->body()->addWidget(actions);
+  dialog->closeButton()->setFocus(Qt::OtherFocusReason);
+
+  const auto title = [] { return I18n::tr("Windows Update servicing"); };
+  const auto description = [] { return I18n::tr("Windows temporarily suspends UWF protection during servicing and restores it after updates finish."); };
+  const auto stateText = [](const std::optional<bool> value) { return !value ? I18n::tr("Unavailable") : *value ? I18n::tr("Enabled") : I18n::tr("Disabled"); };
+  bool restartRequested = false;
+  QString failure;
+  const auto render = [&] {
+    if (restartRequested && !model.refreshing()) {
+      if (model.servicingMode(false) == true && model.powerActionsAllowed()) {
+        dialog->accept();
+        return;
+      }
+      restartRequested = false;
+      failure = I18n::tr("Refresh and verify the next-session servicing state before restarting.");
+    }
+    dialog->setWindowTitle(title());
+    explanation->setText(description());
+    sessions->setText(I18n::tr("Current session: %1\nNext session: %2").arg(stateText(model.servicingMode(true)), stateText(model.servicingMode(false))));
+    refresh->setText(I18n::tr("Refresh"));
+    enable->setText(I18n::tr("Enable servicing…"));
+    disable->setText(I18n::tr("Cancel servicing…"));
+    restart->setText(I18n::tr("Enable and restart…"));
+    refresh->setEnabled(model.interactionState().refreshEnabled && !model.refreshing());
+    enable->setEnabled(model.servicingChangeAllowed(true));
+    disable->setEnabled(model.servicingChangeAllowed(false));
+    restart->setEnabled(model.servicingChangeAllowed(true, true));
+    restart->setToolTip(model.pendingChangeCount() ? I18n::tr("Apply or discard pending changes before restarting.") : QString{});
+    dialog->setRejectionEnabled(!model.changingServicingMode() && !restartRequested);
+    const auto detail = model.changingServicingMode() || model.refreshing() ? I18n::tr("Please wait for the operation to finish.")
+                        : !failure.isEmpty()                                ? failure
+                        : !model.maintenanceActionsAllowed()                ? model.maintenanceActionRestriction()
+                                                                            : QString{};
+    status->setText(detail);
+    status->setVisible(!detail.isEmpty());
+  };
+  const auto confirmChange = [&](const bool enabled, const bool restartAfter) {
+    if (!model.servicingChangeAllowed(enabled, restartAfter)) return;
+    const auto message = enabled ? (description() + u'\n' + I18n::tr("Save your work before restarting. Windows may restart more than once during servicing."))
+                                 : I18n::tr("Turn off servicing mode for the next session?");
+    const auto* action = restartAfter ? restart : enabled ? enable : disable;
+    if (!dialogs::confirm(dialog.get(), {title(), message, action->text(), DialogAction::Primary}) || !self || !dialog) return;
+    failure.clear();
+    model.changeServicingMode(enabled, restartAfter);
+  };
+  connect(refresh, &QPushButton::clicked, dialog.get(), [&] {
+    failure.clear();
+    model.refresh();
+  });
+  connect(enable, &QPushButton::clicked, dialog.get(), [&] { confirmChange(true, false); });
+  connect(disable, &QPushButton::clicked, dialog.get(), [&] { confirmChange(false, false); });
+  connect(restart, &QPushButton::clicked, dialog.get(), [&] { confirmChange(true, true); });
+  connect(&model, &presentation::MainWindowViewModel::interactionAvailabilityChanged, dialog.get(), render);
+  connect(&model, &presentation::MainWindowViewModel::stateCommitted, dialog.get(), render);
+  connect(&model, &presentation::MainWindowViewModel::servicingModeFinished, dialog.get(), [&](const QString& error, const bool shouldRestart) {
+    if (!error.isEmpty()) failure = I18n::tr("Could not change servicing mode. %1").arg(error);
+    restartRequested = shouldRestart;
+    render();
+  });
+  I18n::bind(dialog.get(), render);
+  if (!model.refreshing()) model.refresh();
+  if (dialog && dialog->exec() == QDialog::Accepted && self && restartRequested)
+    QTimer::singleShot(0, this, &MainWindow::requestSafeRestart);
 }
 
 void MainWindow::showEnhancedMode() {

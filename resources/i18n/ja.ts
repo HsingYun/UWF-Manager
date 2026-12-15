@@ -5,6 +5,16 @@
 <TS version="2.1" language="ja" sourcelanguage="en">
 <context>
     <name>uwf</name>
+    <message><source>Windows Update servicing</source><translation>Windows Update のサービス モード</translation></message>
+    <message><source>Windows temporarily suspends UWF protection during servicing and restores it after updates finish.</source><translation>Windows はサービス中に UWF 保護を一時停止し、更新の完了後に復元します。</translation></message>
+    <message><source>Enable servicing…</source><translation>サービス モードを有効化…</translation></message>
+    <message><source>Cancel servicing…</source><translation>サービス モードを取り消す…</translation></message>
+    <message><source>Enable and restart…</source><translation>有効化して再起動…</translation></message>
+    <message><source>Apply or discard pending changes before restarting.</source><translation>再起動する前に保留中の変更を適用するか破棄してください。</translation></message>
+    <message><source>Refresh and verify the next-session servicing state before restarting.</source><translation>再起動する前に更新し、次回セッションのサービス モードの状態を確認してください。</translation></message>
+    <message><source>Save your work before restarting. Windows may restart more than once during servicing.</source><translation>再起動する前に作業を保存してください。サービス中に Windows が複数回再起動する場合があります。</translation></message>
+    <message><source>Turn off servicing mode for the next session?</source><translation>次回セッションのサービス モードを無効にしますか？</translation></message>
+    <message><source>Could not change servicing mode. %1</source><translation>サービス モードを変更できませんでした。%1</translation></message>
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>シミュレーションモード · UWF の変更はメモリ内にのみ保持されます</translation></message>
     <message><source>Access denied</source><translation>アクセスが拒否されました</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>テキストとスクリプト (*.txt *.bat *.ps1 *.cmd);;テキストファイル (*.txt);;すべてのファイル (*)</translation></message>

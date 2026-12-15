@@ -300,6 +300,7 @@ core::UwfSnapshot publishedUwfSnapshot(const compat::UwfStateFacts& state, const
   for (const auto session : {compat::Session::Current, compat::Session::Next}) {
     const auto& source = session == compat::Session::Current ? state.current : state.next;
     auto& target = session == compat::Session::Current ? result.current : result.next;
+    target.servicingEnabled = source.servicingEnabled;
     target.filter.enabled = requireObservedFact(source.filterEnabled, "Published UWF state has no filter state");
     target.overlay = {.type = overlayTypeFromUwf(requireObservedFact(source.overlayType, "Published UWF state has no overlay type")),
                       .maximumSizeMb = requireObservedFact(source.maximumOverlaySize, "Published UWF state has no overlay capacity"),

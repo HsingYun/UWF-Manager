@@ -5,6 +5,16 @@
 <TS version="2.1" language="es" sourcelanguage="en">
 <context>
     <name>uwf</name>
+    <message><source>Windows Update servicing</source><translation>Modo de mantenimiento de Windows Update</translation></message>
+    <message><source>Windows temporarily suspends UWF protection during servicing and restores it after updates finish.</source><translation>Windows suspende temporalmente la protección de UWF durante el mantenimiento y la restablece al terminar las actualizaciones.</translation></message>
+    <message><source>Enable servicing…</source><translation>Activar modo de mantenimiento…</translation></message>
+    <message><source>Cancel servicing…</source><translation>Cancelar modo de mantenimiento…</translation></message>
+    <message><source>Enable and restart…</source><translation>Activar y reiniciar…</translation></message>
+    <message><source>Apply or discard pending changes before restarting.</source><translation>Aplica o descarta los cambios pendientes antes de reiniciar.</translation></message>
+    <message><source>Refresh and verify the next-session servicing state before restarting.</source><translation>Actualiza y verifica el estado del modo de mantenimiento de la próxima sesión antes de reiniciar.</translation></message>
+    <message><source>Save your work before restarting. Windows may restart more than once during servicing.</source><translation>Guarda tu trabajo antes de reiniciar. Windows puede reiniciarse varias veces durante el mantenimiento.</translation></message>
+    <message><source>Turn off servicing mode for the next session?</source><translation>¿Desactivar el modo de mantenimiento para la próxima sesión?</translation></message>
+    <message><source>Could not change servicing mode. %1</source><translation>No se pudo cambiar el modo de mantenimiento. %1</translation></message>
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Modo de simulación · Los cambios de UWF solo se conservan en memoria</translation></message>
     <message><source>Access denied</source><translation>Acceso denegado</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Texto y scripts (*.txt *.bat *.ps1 *.cmd);;Archivos de texto (*.txt);;Todos los archivos (*)</translation></message>

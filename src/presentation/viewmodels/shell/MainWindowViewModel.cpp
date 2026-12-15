@@ -54,7 +54,8 @@ MainWindowViewModel::MainWindowViewModel(app::ApplicationStateSource& source, Ma
       m_staging(std::move(dependencies.staging)),
       m_models(std::move(dependencies.models)),
       m_enhancedMode(std::make_unique<EnhancedModeStatusPresenter>(std::move(dependencies.enhancedMode))),
-      m_power(std::move(dependencies.power)) {
+      m_power(std::move(dependencies.power)),
+      m_setServicingMode(std::move(dependencies.setServicingMode)) {
   if (m_staging) connect(m_staging.get(), &app::FileStagingDraft::changed, this, &MainWindowViewModel::refreshStagingConstraints);
   if (m_staging)
     connect(m_staging.get(), &app::FileStagingDraft::busyChanged, this, [this] {
@@ -416,6 +417,52 @@ void MainWindowViewModel::safeRestart() {
 void MainWindowViewModel::directRestart() {
   if (m_power && directRestartAllowed()) m_power->directRestart();
 }
+std::optional<bool> MainWindowViewModel::servicingMode(const bool current) const {
+  if (!uwfAvailable() || m_refreshFailure) return {};
+  const auto& snapshot = m_state.snapshot();
+  return (current ? snapshot.current : snapshot.next).servicingEnabled;
+}
+
+bool MainWindowViewModel::servicingChangeAllowed(const bool enabled, const bool restart) const {
+  const auto next = servicingMode(false);
+  return m_setServicingMode && maintenanceActionsAllowed() && next && *next != enabled && (!restart || (enabled && m_power && pendingChangeCount() == 0));
+}
+
+void MainWindowViewModel::changeServicingMode(const bool enabled, const bool restart) {
+  if (!servicingChangeAllowed(enabled, restart)) return;
+  m_changingServicing = true;
+  const QPointer guard(this);
+  publishInteractionAvailability();
+  if (!guard) return;
+  m_servicingTask.start(
+      [write = m_setServicingMode, enabled](std::stop_token stop) {
+        write(enabled, stop);
+        return std::monostate{};
+      },
+      [this, enabled, restart](AsyncResult<std::monostate> result) {
+        QString failure;
+        if (const auto* error = std::get_if<std::exception_ptr>(&result)) {
+          try {
+            std::rethrow_exception(*error);
+          } catch (const std::exception& exception) {
+            failure = QString::fromUtf8(exception.what());
+          } catch (...) {
+            failure = PresentationText::tr("Unavailable");
+          }
+          UWF_LOG_E("servicing") << "transition failed: enable=" << enabled << " error=" << failure.toStdString();
+        } else {
+          UWF_LOG_I("servicing") << "next-session transition confirmed: enable=" << enabled;
+        }
+        const bool restartRequested = restart && std::holds_alternative<std::monostate>(result);
+        const QPointer guard(this);
+        m_changingServicing = false;
+        // Reconcile even after errors because the provider may have changed state.
+        m_state.requireReconciliation();
+        refresh();
+        if (guard) emit servicingModeFinished(failure, restartRequested);
+      });
+}
+
 std::size_t MainWindowViewModel::pendingChangeCount() const {
   if (!m_configuration || !m_state.hasCommittedState()) return 0;
   return app::pendingConfigurationCount(m_configuration->pendingConfiguration(), m_state.snapshot(), m_staging ? m_staging->editSnapshot() : std::nullopt,
@@ -736,7 +783,7 @@ void MainWindowViewModel::refresh() { refreshImpl(ReadPurpose::Refresh); }
 void MainWindowViewModel::refreshDiscardingChanges() { refreshImpl(ReadPurpose::Discard); }
 void MainWindowViewModel::refreshPublishedState() { refreshImpl(ReadPurpose::Reconcile); }
 void MainWindowViewModel::refreshImpl(const ReadPurpose purpose) {
-  if ((refreshing() && m_resettingDrafts) || applyingConfiguration() || m_externalOperationActive || m_manualCommitActive ||
+  if ((refreshing() && m_resettingDrafts) || applyingConfiguration() || m_changingServicing || m_externalOperationActive || m_manualCommitActive ||
       (m_enhancedMode && m_enhancedMode->operationInProgress()) || (m_staging && m_staging->busy() && m_refreshScope != RefreshScope::WithStaging))
     return;
   if (purpose != ReadPurpose::Review && purpose != ReadPurpose::Rebase) m_reviewRequested = false;

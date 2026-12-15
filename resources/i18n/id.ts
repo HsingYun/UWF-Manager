@@ -5,6 +5,16 @@
 <TS version="2.1" language="id" sourcelanguage="en">
 <context>
     <name>uwf</name>
+    <message><source>Windows Update servicing</source><translation>Mode pemeliharaan Windows Update</translation></message>
+    <message><source>Windows temporarily suspends UWF protection during servicing and restores it after updates finish.</source><translation>Windows menangguhkan perlindungan UWF selama pemeliharaan dan memulihkannya setelah pembaruan selesai.</translation></message>
+    <message><source>Enable servicing…</source><translation>Aktifkan mode pemeliharaan…</translation></message>
+    <message><source>Cancel servicing…</source><translation>Batalkan mode pemeliharaan…</translation></message>
+    <message><source>Enable and restart…</source><translation>Aktifkan dan mulai ulang…</translation></message>
+    <message><source>Apply or discard pending changes before restarting.</source><translation>Terapkan atau buang perubahan yang tertunda sebelum memulai ulang.</translation></message>
+    <message><source>Refresh and verify the next-session servicing state before restarting.</source><translation>Segarkan dan periksa status mode pemeliharaan sesi berikutnya sebelum memulai ulang.</translation></message>
+    <message><source>Save your work before restarting. Windows may restart more than once during servicing.</source><translation>Simpan pekerjaan sebelum memulai ulang. Windows dapat dimulai ulang beberapa kali selama pemeliharaan.</translation></message>
+    <message><source>Turn off servicing mode for the next session?</source><translation>Nonaktifkan mode pemeliharaan untuk sesi berikutnya?</translation></message>
+    <message><source>Could not change servicing mode. %1</source><translation>Mode pemeliharaan tidak dapat diubah. %1</translation></message>
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Mode simulasi · Perubahan UWF hanya disimpan di memori</translation></message>
     <message><source>Access denied</source><translation>Akses ditolak</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Teks dan skrip (*.txt *.bat *.ps1 *.cmd);;File teks (*.txt);;Semua file (*)</translation></message>

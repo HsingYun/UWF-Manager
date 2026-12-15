@@ -5,6 +5,16 @@
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
 <context>
     <name>uwf</name>
+    <message><source>Windows Update servicing</source><translation>Windows 更新维护模式</translation></message>
+    <message><source>Windows temporarily suspends UWF protection during servicing and restores it after updates finish.</source><translation>Windows 在维护期间会暂时暂停 UWF 保护，并在更新完成后恢复保护。</translation></message>
+    <message><source>Enable servicing…</source><translation>启用维护模式…</translation></message>
+    <message><source>Cancel servicing…</source><translation>取消维护模式…</translation></message>
+    <message><source>Enable and restart…</source><translation>启用并重启…</translation></message>
+    <message><source>Apply or discard pending changes before restarting.</source><translation>重启前请应用或放弃待处理的更改。</translation></message>
+    <message><source>Refresh and verify the next-session servicing state before restarting.</source><translation>重启前请刷新并确认下次启动的维护模式状态。</translation></message>
+    <message><source>Save your work before restarting. Windows may restart more than once during servicing.</source><translation>请在重启前保存工作。Windows 在维护期间可能重启多次。</translation></message>
+    <message><source>Turn off servicing mode for the next session?</source><translation>要关闭下次启动的维护模式吗？</translation></message>
+    <message><source>Could not change servicing mode. %1</source><translation>无法更改维护模式。%1</translation></message>
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>模拟模式 · UWF 更改仅保存在内存中</translation></message>
     <message><source>Access denied</source><translation>拒绝访问</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>文本和脚本 (*.txt *.bat *.ps1 *.cmd);;文本文件 (*.txt);;所有文件 (*)</translation></message>

@@ -94,6 +94,7 @@ struct SessionSnapshot {
   // Canonical lowercase GUIDs explicitly confirmed absent in this session when
   // volumeInventoryComplete is false.
   std::set<std::string> confirmedAbsentVolumes;
+  std::optional<bool> servicingEnabled{};
 };
 
 struct UwfSnapshot {

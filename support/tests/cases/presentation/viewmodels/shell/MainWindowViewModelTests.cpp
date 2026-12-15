@@ -376,6 +376,61 @@ class WindowFixture final {
 class MainWindowViewModelTests final : public QObject {
   Q_OBJECT
  private slots:
+  void servicingUsesObservedNextStateAndReconcilesWrites() {
+    FakeStateSource source;
+    source.next = availableState();
+    source.next.snapshot.current.servicingEnabled = false;
+    std::atomic<int> writes{0};
+    bool rejectWrite = false;
+    UwfMaintenanceFixture maintenance;
+    auto store = std::make_shared<uwf::simulation::application::MemoryFileStagingStore>();
+    auto power = std::make_unique<app::PowerCoordinator>(app::PowerServices{maintenance.repository(), store, {}, {}}, app::PowerInteraction{});
+    MainWindowViewModel model(source, {.power = std::move(power), .setServicingMode = [&](bool enabled, std::stop_token) {
+                                         ++writes;
+                                         if (rejectWrite) throw std::runtime_error("Provider rejected servicing");
+                                         source.next.snapshot.next.servicingEnabled = enabled;
+                                       }});
+    QSignalSpy finished(&model, &MainWindowViewModel::servicingModeFinished);
+    model.refresh();
+    QTRY_VERIFY(!model.refreshing());
+    QCOMPARE(model.servicingMode(true), std::optional<bool>{false});
+    QVERIFY(!model.servicingMode(false));
+    QVERIFY(!model.servicingChangeAllowed(true));
+    model.changeServicingMode(true);
+    QCOMPARE(writes.load(), 0);
+
+    source.next.snapshot.next.servicingEnabled = false;
+    model.refresh();
+    QTRY_VERIFY(!model.refreshing());
+    QVERIFY(model.servicingChangeAllowed(true));
+    QVERIFY(model.servicingChangeAllowed(true, true));
+    rejectWrite = true;
+    model.changeServicingMode(true, true);
+    QTRY_COMPARE(finished.size(), 1);
+    QTRY_VERIFY(!model.refreshing());
+    QCOMPARE(finished.last().first().toString(), QStringLiteral("Provider rejected servicing"));
+    QVERIFY(!finished.last().last().toBool());
+    QCOMPARE(model.servicingMode(false), std::optional<bool>{false});
+
+    rejectWrite = false;
+    model.changeServicingMode(true, true);
+    QVERIFY(model.changingServicingMode());
+    model.changeServicingMode(true);
+    QTRY_COMPARE(finished.size(), 2);
+    QTRY_VERIFY(!model.refreshing());
+    QCOMPARE(writes.load(), 2);
+    QCOMPARE(model.servicingMode(true), std::optional<bool>{false});
+    QCOMPARE(model.servicingMode(false), std::optional<bool>{true});
+    QVERIFY(finished.last().first().toString().isEmpty());
+    QVERIFY(finished.last().last().toBool());
+
+    model.changeServicingMode(false);
+    QTRY_COMPARE(finished.size(), 3);
+    QTRY_VERIFY(!model.refreshing());
+    QCOMPARE(writes.load(), 3);
+    QCOMPARE(model.servicingMode(false), std::optional<bool>{false});
+  }
+
   void interactionPartitionsAgreeWithCommandRouting_data();
   void interactionPartitionsAgreeWithCommandRouting();
   void configurationApplyBlocksPowerActionsUntilCompletion();

@@ -126,4 +126,12 @@ WriteEffect callUwfWrite(const compat::Uwf& system, const compat::Request& reque
   if (response.failure) throwUwfOperationError(compat::Error(std::move(*response.failure), std::move(response.attempts)));
   return uwfWriteEffect(response.effect);
 }
+void setUwfServicingMode(const compat::Uwf& system, const bool enabled, const std::stop_token stop) {
+  const auto effect = callUwfWrite(system, compat::SetBoolean{compat::BooleanProperty::ServicingEnabled, enabled}, {.stop = stop});
+  const auto state = system.stateSnapshot();
+  if (!enabled && state->runtime.servicingStatus == compat::servicingStatus::failed)
+    throw OperationError(operationErrorCode(OperationFailureKind::Failed), "Servicing exit failed to restore the previous UWF filter state", effect);
+  if (state->next.servicingEnabled != enabled)
+    throw OperationError(operationErrorCode(OperationFailureKind::Unavailable), "The next-session servicing state could not be confirmed", effect);
+}
 }  // namespace uwf::app

@@ -3,7 +3,9 @@
 #pragma once
 
 #include <QObject>
+#include <functional>
 #include <optional>
+#include <stop_token>
 #include <string>
 
 #include "application/diagnostics/contracts/DiagnosticReportTypes.h"
@@ -37,6 +39,7 @@ struct MainWindowDependencies {
   std::unique_ptr<app::PowerCoordinator> power{};
   uint32_t totalRamMb = 0;
   QString systemDrive{};
+  std::function<void(bool, std::stop_token)> setServicingMode{};
 };
 class MainWindowViewModel final : public QObject {
   Q_OBJECT
@@ -90,6 +93,10 @@ class MainWindowViewModel final : public QObject {
   void safeShutdown();
   void safeRestart();
   void directRestart();
+  [[nodiscard]] std::optional<bool> servicingMode(bool current) const;
+  [[nodiscard]] bool servicingChangeAllowed(bool enabled, bool restart = false) const;
+  [[nodiscard]] bool changingServicingMode() const { return m_changingServicing; }
+  void changeServicingMode(bool enabled, bool restart = false);
   [[nodiscard]] const app::ApplicationStateSession& state() const { return m_state; }
   [[nodiscard]] const std::shared_ptr<ConfigurationViewModel>& configuration() const { return m_configuration; }
   [[nodiscard]] std::size_t pendingChangeCount() const;
@@ -126,6 +133,7 @@ class MainWindowViewModel final : public QObject {
   void stateCommitted(bool volumePagesReplaced);
   void pendingChanged();
   void refreshFailed(const std::string& reason);
+  void servicingModeFinished(const QString& failure, bool restart);
   void reviewPrepared(std::shared_ptr<uwf::presentation::ApplyPlanViewModel> plan);
   void reviewFailed(const QString& reason);
   void interactionAvailabilityChanged();
@@ -135,7 +143,7 @@ class MainWindowViewModel final : public QObject {
 
  private:
   [[nodiscard]] bool operationActive() const {
-    return applyingConfiguration() || m_externalOperationActive || m_manualCommitActive || (m_staging && m_staging->busy()) ||
+    return applyingConfiguration() || m_changingServicing || m_externalOperationActive || m_manualCommitActive || (m_staging && m_staging->busy()) ||
            (m_enhancedMode && m_enhancedMode->operationInProgress());
   }
   [[nodiscard]] app::RuntimeWriteRestriction runtimeRestriction(bool includeApplicationHorm) const;
@@ -181,6 +189,9 @@ class MainWindowViewModel final : public QObject {
   // Power releases its borrowed enhanced-mode controls before the presenter's session.
   std::unique_ptr<EnhancedModeStatusPresenter> m_enhancedMode;
   std::unique_ptr<app::PowerCoordinator> m_power;
+  std::function<void(bool, std::stop_token)> m_setServicingMode;
+  AsyncTask m_servicingTask;
+  bool m_changingServicing = false;
   bool m_resettingDrafts = false;
 };
 }  // namespace uwf::presentation

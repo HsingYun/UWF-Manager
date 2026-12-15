@@ -16,8 +16,6 @@ UWF exposes current- and next-session state separately. Changes to filter enable
 
 UWF replaces the earlier Enhanced Write Filter (EWF) and File-Based Write Filter (FBWF). It is suitable for stateless Windows kiosks, point-of-sale terminals, ATMs, medical devices, computer-lab workstations, and digital signage.
 
-> **Note**: *Servicing mode* (`uwfmgr servicing enable` / `disable`, used to suspend the filter for Windows Update or scheduled maintenance) is supported via the command-line interface; the graphical interface does not provide a dedicated entry for it.
-
 ## Features
 
 - View the current filter state and configure filter enablement for the next session
@@ -31,6 +29,7 @@ UWF replaces the earlier Enhanced Write Filter (EWF) and File-Based Write Filter
 - File staging: save a specified file / directory list in the registry and automatically commit its current contents before an in-app safe shutdown or restart
 - Overlay file-entry enumeration
 - Settings import: paste commands or select command files, then preview and apply
+- Windows Update servicing: inspect both sessions, schedule or cancel servicing, and optionally restart through the safe restart workflow ([guide](guides/windows-update-servicing.md))
 - System restart and shutdown
 - In-app log viewer; logs remain in memory and are cleared when the process exits
 - Overlay storage-location configuration

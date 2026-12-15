@@ -10,6 +10,7 @@
 #include "application/enhanced/EnhancedModeManager.h"
 #include "application/settings/UserConfig.h"
 #include "application/staging/editing/FileStagingEditor.h"
+#include "application/uwf/adapters/UwfCall.h"
 #include "application/uwf/adapters/UwfConfigurationRepository.h"
 #include "application/uwf/adapters/UwfMaintenanceRepositoryFactory.h"
 #include "application/uwf/adapters/UwfOverlayMaintenance.h"
@@ -106,10 +107,11 @@ class ApplicationViewModelFactory final : public presentation::ViewModelFactory 
 
 class ApplicationWindowWorkflowFactory final : public ui::WindowWorkflowFactory {
  public:
-  ApplicationWindowWorkflowFactory(std::shared_ptr<app::UwfMaintenanceRepository> repository, app::ApplicationStateSource& state,
-                                   std::shared_ptr<app::FileStagingStore> store, std::shared_ptr<app::EnhancedModeServiceControl> enhancedMode,
-                                   EnhancedModeAgentFactory agentFactory, std::shared_ptr<const DesktopPlatformPorts> ports)
-      : m_repository(std::move(repository)),
+  ApplicationWindowWorkflowFactory(std::shared_ptr<compat::Uwf> system, app::ApplicationStateSource& state, std::shared_ptr<app::FileStagingStore> store,
+                                   std::shared_ptr<app::EnhancedModeServiceControl> enhancedMode, EnhancedModeAgentFactory agentFactory,
+                                   std::shared_ptr<const DesktopPlatformPorts> ports)
+      : m_system(std::move(system)),
+        m_repository(app::uwfMaintenanceRepository(m_system)),
         m_state(state),
         m_store(std::move(store)),
         m_enhancedMode(std::move(enhancedMode)),
@@ -129,15 +131,16 @@ class ApplicationWindowWorkflowFactory final : public ui::WindowWorkflowFactory 
     auto power = createPowerCoordinator(
         {m_repository, m_store, m_ports->traversal, enhanced ? enhanced->preshutdownControlSource() : app::PreshutdownControlSource{}}, parent);
     auto model = std::make_unique<presentation::MainWindowViewModel>(
-        m_state,
-        presentation::MainWindowDependencies{.staging = std::make_shared<app::FileStagingDraft>(m_store, m_ports->traversal),
-                                             .resolveDrive = [volumes = m_ports->volumes](const std::string& path) { return volumes->driveForPath(path); },
-                                             .files = m_ports->files,
-                                             .models = std::move(models),
-                                             .enhancedMode = std::move(enhanced),
-                                             .power = std::move(power),
-                                             .totalRamMb = totalRamMb,
-                                             .systemDrive = std::move(systemDrive)});
+        m_state, presentation::MainWindowDependencies{
+                     .staging = std::make_shared<app::FileStagingDraft>(m_store, m_ports->traversal),
+                     .resolveDrive = [volumes = m_ports->volumes](const std::string& path) { return volumes->driveForPath(path); },
+                     .files = m_ports->files,
+                     .models = std::move(models),
+                     .enhancedMode = std::move(enhanced),
+                     .power = std::move(power),
+                     .totalRamMb = totalRamMb,
+                     .systemDrive = std::move(systemDrive),
+                     .setServicingMode = [system = m_system](bool enabled, std::stop_token stop) { app::setUwfServicingMode(*system, enabled, stop); }});
     QObject::connect(&ui::I18n::events(), &ui::LanguageEvents::changed, model.get(), &presentation::MainWindowViewModel::retranslate);
     return model;
   }
@@ -153,6 +156,7 @@ class ApplicationWindowWorkflowFactory final : public ui::WindowWorkflowFactory 
   }
 
  private:
+  std::shared_ptr<compat::Uwf> m_system;
   std::shared_ptr<app::UwfMaintenanceRepository> m_repository;
   app::ApplicationStateSource& m_state;
   std::shared_ptr<app::FileStagingStore> m_store;
@@ -186,8 +190,8 @@ ui::MainWindowServices mainWindowServices(MainWindowServicesConfig config) {
   if (!config.state) throw std::invalid_argument("main window services require an application state source");
   const auto sharedPorts = validatedPorts(std::move(config.ports));
   return {std::make_shared<ApplicationViewModelFactory>(config.system, sharedPorts, app::OverlayFileLoader{}, std::move(config.overlayFileQueries)),
-          std::make_shared<ApplicationWindowWorkflowFactory>(app::uwfMaintenanceRepository(config.system), *config.state, std::move(config.staging),
-                                                             std::move(config.enhancedMode), std::move(config.agentFactory), sharedPorts),
+          std::make_shared<ApplicationWindowWorkflowFactory>(config.system, *config.state, std::move(config.staging), std::move(config.enhancedMode),
+                                                             std::move(config.agentFactory), sharedPorts),
           sharedPorts->taskbarHubSupported, sharedPorts->fileDialogs, sharedPorts->revealFile};
 }
 

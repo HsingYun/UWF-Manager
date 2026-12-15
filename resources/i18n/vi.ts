@@ -5,6 +5,16 @@
 <TS version="2.1" language="vi" sourcelanguage="en">
 <context>
     <name>uwf</name>
+    <message><source>Windows Update servicing</source><translation>Chế độ bảo trì Windows Update</translation></message>
+    <message><source>Windows temporarily suspends UWF protection during servicing and restores it after updates finish.</source><translation>Windows tạm dừng bảo vệ UWF trong quá trình bảo trì và khôi phục bảo vệ sau khi cập nhật xong.</translation></message>
+    <message><source>Enable servicing…</source><translation>Bật chế độ bảo trì…</translation></message>
+    <message><source>Cancel servicing…</source><translation>Hủy chế độ bảo trì…</translation></message>
+    <message><source>Enable and restart…</source><translation>Bật và khởi động lại…</translation></message>
+    <message><source>Apply or discard pending changes before restarting.</source><translation>Áp dụng hoặc bỏ các thay đổi đang chờ trước khi khởi động lại.</translation></message>
+    <message><source>Refresh and verify the next-session servicing state before restarting.</source><translation>Làm mới và kiểm tra trạng thái chế độ bảo trì cho phiên tiếp theo trước khi khởi động lại.</translation></message>
+    <message><source>Save your work before restarting. Windows may restart more than once during servicing.</source><translation>Lưu công việc trước khi khởi động lại. Windows có thể khởi động lại nhiều lần trong quá trình bảo trì.</translation></message>
+    <message><source>Turn off servicing mode for the next session?</source><translation>Tắt chế độ bảo trì cho phiên tiếp theo?</translation></message>
+    <message><source>Could not change servicing mode. %1</source><translation>Không thể thay đổi chế độ bảo trì. %1</translation></message>
     <message><source>Simulation mode · UWF changes are kept in memory only</source><translation>Chế độ mô phỏng · Các thay đổi UWF chỉ được lưu trong bộ nhớ</translation></message>
     <message><source>Access denied</source><translation>Truy cập bị từ chối</translation></message>
     <message><source>Text and scripts (*.txt *.bat *.ps1 *.cmd);;Text files (*.txt);;All files (*)</source><translation>Văn bản và tập lệnh (*.txt *.bat *.ps1 *.cmd);;Tệp văn bản (*.txt);;Tất cả tệp (*)</translation></message>
